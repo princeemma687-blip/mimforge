@@ -157,3 +157,45 @@ def test_path_traversal_is_refused(tmp_path):
         project.read_media("../project.db")
     with pytest.raises(ProjectError):
         open_project(tmp_path, "../outside")
+
+
+def test_deleting_a_kinds_last_record_keeps_the_seal(tmp_path):
+    """Regression (found by the import-status scoping work,
+    2026-11-30): deleting the only record of a kind left an empty
+    bucket in memory, the manifest hash covered it, the database
+    round trip dropped it, and the project could never be opened
+    again (IntegrityError on a project the app itself had just
+    saved). Deleting the last record of a kind must keep the
+    project openable, with the record gone and the rest intact."""
+    project = create_project(tmp_path, "demo-project", "Demo")
+    project.put_record("episodes", "set", {"version": 1, "episodes": []})
+    project.put_record("draft", "current", {"steps": []})
+    project.save()
+
+    stored = open_project(tmp_path, "demo-project")
+    assert stored.delete_record("episodes", "set") is True
+    assert stored.delete_record("episodes", "set") is False
+    assert "episodes" not in stored.records
+    stored.save()
+
+    reopened = open_project(tmp_path, "demo-project")
+    assert reopened.get_record("episodes", "set") is None
+    assert reopened.get_record("draft", "current") == {"steps": []}
+    assert reopened.verify() is True
+    assert reopened.save() == reopened.content_hash()
+
+
+def test_content_hash_ignores_empty_record_buckets(tmp_path):
+    """The seal must not depend on empty buckets: a project whose
+    in-memory records hold one (however it got there) hashes
+    exactly like the same project after the database round trip
+    that drops it."""
+    project = create_project(tmp_path, "demo-project", "Demo")
+    project.put_record("draft", "current", {"steps": []})
+    project.save()
+    before = project.content_hash()
+    project.records["episodes"] = {}
+    assert project.content_hash() == before
+    project.save()
+    reopened = open_project(tmp_path, "demo-project")
+    assert reopened.content_hash() == before

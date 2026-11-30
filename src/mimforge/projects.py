@@ -18,6 +18,7 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -31,6 +32,138 @@ class ProjectError(Exception):
 
 class IntegrityError(ProjectError):
     """Raised when a stored project fails its manifest hash check."""
+
+
+def _utc_now_iso() -> str:
+    """Current UTC time as an ISO-8601 string (second precision)."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _parse_timestamp(value: Any) -> Optional[datetime]:
+    """Parse a stored ISO-8601 timestamp to an aware UTC datetime.
+
+    Anything unparseable is None, never an exception: a manifest
+    edited outside the app must not break the project list."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+@dataclass
+class ProjectSummary:
+    """One row of the saved-projects list: enough to tell
+    same-titled copies apart without opening them.
+
+    ``created_at`` is when the project was first saved;
+    ``updated_at`` is the last save. ``has_demonstration`` says
+    whether a demonstration recording was imported into the
+    project, and ``episode_count`` how many episodes it holds --
+    the copy that carries the teacher's recording is the one
+    whose replay and verification work."""
+
+    project_id: str
+    title: str
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    has_demonstration: bool = False
+    episode_count: int = 0
+
+
+def _read_manifest(root: Path) -> dict[str, Any]:
+    """A manifest as a plain dict; missing or unreadable is an
+    empty dict, never an exception -- the list shows the project
+    with its folder name and no dates rather than hiding it."""
+    try:
+        data = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _folder_mtime(root: Path) -> Optional[datetime]:
+    try:
+        return datetime.fromtimestamp(root.stat().st_mtime, tz=timezone.utc)
+    except OSError:
+        return None
+
+
+def _demonstration_counts(db_path: Path) -> tuple[bool, int]:
+    """(has demonstration, episode count) from a read-only peek
+    at the records table.
+
+    A project with an episode set counts the set's episodes; a
+    project with only demonstration records (the pre-episode
+    shape) counts those records. Any damage -- a missing table,
+    a corrupt database -- answers (False, 0): the list must
+    never break on a project the seal will refuse to open."""
+    try:
+        with closing(
+            sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        ) as conn:
+            rows = conn.execute(
+                "SELECT kind, payload FROM records "
+                "WHERE kind IN (?, ?)",
+                ("demonstration", "episodes"),
+            ).fetchall()
+    except sqlite3.Error:
+        return False, 0
+    demo_rows = sum(1 for kind, _ in rows if kind == "demonstration")
+    set_counts: list[int] = []
+    for kind, payload in rows:
+        if kind != "episodes":
+            continue
+        try:
+            episodes = json.loads(payload).get("episodes")
+        except ValueError:
+            continue
+        if isinstance(episodes, list):
+            set_counts.append(len(episodes))
+    if set_counts:
+        count = sum(set_counts)
+        return (count > 0 or demo_rows > 0), (count if count else demo_rows)
+    return demo_rows > 0, demo_rows
+
+
+def project_summary(base_dir: str | Path, project_id: str) -> ProjectSummary:
+    """Summarise one stored project for the saved-projects list.
+
+    The title comes from the manifest (folder id as fallback);
+    the dates come from the manifest stamps, falling back to the
+    folder / manifest file times for projects saved before the
+    stamps existed. The demonstration flags come from a
+    read-only peek at the records table -- this never verifies
+    the seal and never opens the project, so a tampered project
+    still lists and is refused only when opened."""
+    _check_project_id(project_id)
+    root = Path(base_dir) / project_id
+    manifest = _read_manifest(root)
+    title = manifest.get("title") or project_id
+    created = _parse_timestamp(manifest.get("created_at"))
+    if created is None:
+        created = _folder_mtime(root)
+    updated = _parse_timestamp(manifest.get("updated_at"))
+    if updated is None:
+        try:
+            updated = datetime.fromtimestamp(
+                (root / MANIFEST_NAME).stat().st_mtime, tz=timezone.utc
+            )
+        except OSError:
+            updated = created
+    has_demo, episode_count = _demonstration_counts(root / DB_NAME)
+    return ProjectSummary(
+        project_id=project_id,
+        title=title,
+        created_at=created,
+        updated_at=updated,
+        has_demonstration=has_demo,
+        episode_count=episode_count,
+    )
 
 
 def _canonical_json(payload: Any) -> bytes:
@@ -104,6 +237,13 @@ class Project:
         bucket = self.records.get(kind, {})
         if record_id in bucket:
             del bucket[record_id]
+            # A bucket left empty must go with its last record:
+            # the database round trip stores no empty buckets, so
+            # a surviving empty bucket would make the saved
+            # manifest hash differ from the reopened project's
+            # hash and the project could never be opened again.
+            if not bucket:
+                del self.records[kind]
             return True
         return False
 
@@ -143,13 +283,20 @@ class Project:
         """Hash of the canonical logical content: the project's id
         and title, its records, and its media hashes -- editing the
         title directly in the database breaks the seal exactly
-        like editing a record does."""
+        like editing a record does. Empty record buckets are
+        dropped before hashing: the database round trip stores no
+        empty buckets, so the hash must not depend on them, or a
+        save -> reopen round trip would break its own seal."""
         return _sha256(
             _canonical_json(
                 {
                     "project_id": self.project_id,
                     "title": self.title,
-                    "records": self.records,
+                    "records": {
+                        kind: bucket
+                        for kind, bucket in self.records.items()
+                        if bucket
+                    },
                     "media": self.media,
                 }
             )
@@ -171,12 +318,26 @@ class Project:
             raise ProjectError(
                 f"project database is damaged: {self.project_id} ({exc})"
             ) from None
+        # Creation / last-save stamps live in the manifest ONLY:
+        # they are bookkeeping, not sealed content, so stamping
+        # them never breaks the content hash or an older seal.
+        # ``created_at`` is set on the first save and preserved
+        # afterwards; ``updated_at`` moves on every save.
+        created_at = _parse_timestamp(
+            _read_manifest(self.root).get("created_at")
+        )
         manifest = {
             "project_id": self.project_id,
             "title": self.title,
             "content_hash": digest,
             "media": dict(sorted(self.media.items())),
             "format_version": 1,
+            "created_at": (
+                created_at.isoformat(timespec="seconds")
+                if created_at is not None
+                else _utc_now_iso()
+            ),
+            "updated_at": _utc_now_iso(),
         }
         (self.root / MANIFEST_NAME).write_text(
             json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"

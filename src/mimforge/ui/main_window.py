@@ -822,23 +822,18 @@ class MainWindow(QMainWindow):
 
         return list_templates()
 
-    def saved_projects(self) -> list[tuple[str, str]]:
-        """(project_id, title) for every project in the store."""
-        from ..projects import MANIFEST_NAME, list_projects
+    def saved_projects(self) -> list["ProjectSummary"]:
+        """One summary per project in the store, in id order: title,
+        created / last-saved dates, and whether it holds a
+        demonstration with how many episodes -- so two copies of
+        the same title can be told apart in the list, and the copy
+        carrying the teacher's recording is visible at a glance."""
+        from ..projects import ProjectSummary, list_projects, project_summary
 
-        saved = []
-        for project_id in list_projects(self.projects_dir):
-            title = project_id
-            manifest_path = self.projects_dir / project_id / MANIFEST_NAME
-            try:
-                manifest = json.loads(
-                    manifest_path.read_text(encoding="utf-8")
-                )
-                title = manifest.get("title") or project_id
-            except (OSError, ValueError):
-                pass
-            saved.append((project_id, title))
-        return saved
+        return [
+            project_summary(self.projects_dir, project_id)
+            for project_id in list_projects(self.projects_dir)
+        ]
 
     def create_project(self, template_name: str, title: str):
         """Create a project from a bundled template, build its draft
@@ -960,8 +955,51 @@ class MainWindow(QMainWindow):
         self._refresh_replay_button()
         self.projects_panel.show_first_run_guide(False)
         self.refresh_demonstration_set()
+        self._refresh_import_status()
         if self._sync_on:
             self.push_sync_metadata()
+
+    def _refresh_import_status(self) -> None:
+        """Show the Author import line for the CURRENT project only.
+
+        The line used to keep the last import's text when the user
+        opened another project, so it read as evidence about a
+        project it had nothing to do with (walk finding,
+        2026-11-29). It is now re-derived from the open project's
+        own stored episode set on every project switch: the latest
+        episode's own import summary, or a plain "none yet" line
+        when the project holds no demonstration. A set record that
+        cannot be read leaves the line blank -- the Projects panel
+        already shows that problem row, and a failed import leaves
+        no episode behind, so its failure text never survives a
+        switch either."""
+        from ..episodes import EpisodeError, demonstration_set
+
+        panel = self.author_panel
+        if self.current_project is None:
+            panel.show_import_status("")
+            return
+        try:
+            episode_set = demonstration_set(self.current_project)
+        except EpisodeError:
+            panel.show_import_status("")
+            return
+        if not episode_set.episodes:
+            panel.show_import_status(
+                "NO DEMONSTRATION IMPORTED FOR THIS PROJECT YET"
+            )
+            return
+        latest = max(episode_set.episodes, key=lambda e: e.number)
+        summary = f"DEMONSTRATION IMPORTED — EPISODE {latest.number}"
+        if latest.source_name:
+            summary += f" · {latest.source_name}"
+        if latest.coverage is None:
+            panel.show_import_status(summary)
+            return
+        panel.show_import_status(
+            f"{summary} · TRACKED {latest.coverage:.0%} "
+            "OF THE FRAMES CHECKED"
+        )
 
     def refresh_demonstration_set(self) -> None:
         """Rebuild the Projects panel's demonstration-set view from

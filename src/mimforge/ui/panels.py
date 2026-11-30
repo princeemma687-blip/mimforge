@@ -67,6 +67,31 @@ def _status(text: str) -> QLabel:
     return label
 
 
+def _project_row_text(summary) -> str:
+    """One saved-project row: title, folder id, creation date and
+    the demonstration marker -- so two copies of the same title
+    are told apart, and the copy carrying the teacher's recording
+    is visible without opening either. Dates render in the
+    machine's local time; a project with no readable date says so
+    rather than showing a blank."""
+    if summary.created_at is not None:
+        created = summary.created_at.astimezone().strftime("%d %b %Y %H:%M")
+    else:
+        created = "DATE UNKNOWN"
+    if summary.has_demonstration:
+        episodes = summary.episode_count
+        demo = (
+            "DEMONSTRATION: YES — "
+            f"{episodes} EPISODE{'S' if episodes != 1 else ''}"
+        )
+    else:
+        demo = "DEMONSTRATION: NONE"
+    return (
+        f"{summary.title}   ·   {summary.project_id}   ·   "
+        f"CREATED {created}   ·   {demo}"
+    )
+
+
 class ProjectsPanel(QWidget):
     """Project store front-end: registry-driven creation + open."""
 
@@ -249,8 +274,8 @@ class ProjectsPanel(QWidget):
 
     def refresh_projects(self) -> None:
         self.project_list.clear()
-        for project_id, title in self.host.saved_projects():
-            self.project_list.addItem(f"{title}   ·   {project_id}")
+        for summary in self.host.saved_projects():
+            self.project_list.addItem(_project_row_text(summary))
 
     def show_current(self, title: str) -> None:
         self.status_label.setText(f"STATUS: CURRENT PROJECT — {title}")
@@ -338,7 +363,7 @@ class ProjectsPanel(QWidget):
         if row < 0 or row >= len(saved):
             self.status_label.setText("STATUS: CHOOSE A SAVED PROJECT")
             return
-        self.host.open_project(saved[row][0])
+        self.host.open_project(saved[row].project_id)
 
 
 #: How far the drawn mass swings to each side, in degrees. Large
