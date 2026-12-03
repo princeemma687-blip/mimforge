@@ -569,11 +569,15 @@ def test_import_assigns_episode_1_and_shows_its_flags(
     project = _create_via_clicks(window)
     _import_episode(window, tmp_path, monkeypatch)
     lines = _episode_lines(window)
-    assert len(lines) == 1
+    # One episode row plus the performer track's own row (the
+    # dual-track upgrade gives the performer its own line, with
+    # its own figure, under its episode).
+    assert len(lines) == 2
     assert "EPISODE 1" in lines[0]
     assert "TRACKED" in lines[0]
     assert "PERIOD" in lines[0]
     assert "VERDICT: NOT SET" in lines[0]
+    assert lines[1].startswith("PERFORMER:")
     assert window.last_import_report["episode"] == 1
     # The episode survives reopen, with its measured flags.
     stored = store_open(window.projects_dir, project.project_id)
@@ -590,7 +594,7 @@ def test_import_assigns_episode_1_and_shows_its_flags(
     assert stored.get_record("demonstration", "episode-1") is not None
     assert stored.get_record("demonstration", "current") is not None
     window.open_project(project.project_id)
-    assert len(_episode_lines(window)) == 1
+    assert len(_episode_lines(window)) == 2
     assert "EPISODE 1" in _episode_lines(window)[0]
 
 
@@ -602,9 +606,12 @@ def test_second_import_assigns_episode_2_and_keeps_episode_1_media(
     first_clip = _import_episode(window, tmp_path, monkeypatch)
     _import_episode(window, tmp_path, monkeypatch)
     lines = _episode_lines(window)
-    assert len(lines) == 2
+    # Two episode rows, each followed by its performer row.
+    assert len(lines) == 4
     assert "EPISODE 1" in lines[0]
-    assert "EPISODE 2" in lines[1]
+    assert lines[1].startswith("PERFORMER:")
+    assert "EPISODE 2" in lines[2]
+    assert lines[3].startswith("PERFORMER:")
     assert window.last_import_report["episode"] == 2
     stored = store_open(window.projects_dir, project.project_id)
     first = stored.get_record("demonstration", "episode-1")

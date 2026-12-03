@@ -49,12 +49,23 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from .perception import EngineUnavailable, TrackResult, iter_frames, probe_video
+from .perception import (
+    EngineUnavailable,
+    PerformerTrack,
+    TrackResult,
+    assemble_performer_track,
+    iter_frames,
+    probe_video,
+)
 
 __all__ = [
+    "PERFORMER_PROBE_POINTS",
     "SamError",
     "SamSegmenter",
     "ensure_weights",
+    "mask_geometry",
+    "person_score",
+    "track_performer",
     "track_with_click",
     "weights_dir",
     "weights_present",
@@ -306,6 +317,39 @@ class SamSegmenter:
         }
         return self.segment_encoded(feeds, points, width, height)
 
+    def encode_image(self, frame_bgr: np.ndarray) -> dict:
+        """Run the image encoder ONCE for a frame and return the
+        decoder feeds. Probing one frame at several prompt points
+        (photo analysis, performer acquisition) reuses this instead
+        of re-encoding per prompt -- the encoder is the expensive
+        half of the model."""
+        self._load()
+        encoded = self._encoder.run(
+            None, {"image": self._prepare(frame_bgr)}
+        )
+        return {
+            "image_embed": encoded[0],
+            "high_res_0": encoded[1],
+            "high_res_1": encoded[2],
+        }
+
+    def segment_probes(
+        self,
+        frame_bgr: np.ndarray,
+        probes: list[list[tuple[float, float]]],
+    ) -> list[np.ndarray]:
+        """Segment several prompt sets on ONE frame, encoding the
+        image once. Each entry of ``probes`` is a point list for
+        one decode (a single click, or several points naming one
+        object together). Returns one mask per probe set, in
+        order."""
+        height, width = frame_bgr.shape[:2]
+        feeds = self.encode_image(frame_bgr)
+        return [
+            self.segment_encoded(feeds, points, width, height)
+            for points in probes
+        ]
+
     def segment_encoded(
         self,
         feeds: dict,
@@ -382,6 +426,31 @@ class SamSegmenter:
         return masks[index].astype(np.uint8)
 
 
+# ------------------------------------------- shared default segmenter
+#
+# Creating a SamSegmenter's ONNX sessions costs ~10 s (the
+# baseline profile's session-bind figure), paid on the first
+# segment call of each NEW instance. The track entry points below
+# used to construct a fresh segmenter per call, so every import in
+# one app run paid it again. When the caller does not inject a
+# segmenter, a module-level instance is therefore shared, keyed
+# by the resolved weights folder: repeated tracks in one process
+# reuse the already-bound sessions. Injected segmenters (tests,
+# the photo path) are untouched, and an explicit instance's own
+# sessions were already lazy and reused across its calls.
+
+_SHARED_SEGMENTERS: dict[str, "SamSegmenter"] = {}
+
+
+def _shared_segmenter(folder: str | Path | None = None) -> "SamSegmenter":
+    key = str((Path(folder) if folder is not None else weights_dir()).resolve())
+    worker = _SHARED_SEGMENTERS.get(key)
+    if worker is None:
+        worker = SamSegmenter(folder)
+        _SHARED_SEGMENTERS[key] = worker
+    return worker
+
+
 # -------------------------------------------------------------- tracking
 
 
@@ -443,7 +512,7 @@ def track_with_click(
             "OpenCV (opencv-python-headless) is required for tracking"
         ) from exc
     info = probe_video(path)
-    worker = segmenter or SamSegmenter(folder)
+    worker = segmenter or _shared_segmenter(folder)
     total_hint = info.frame_count or 0
     times, xs, ys = [], [], []
     gaps: list[tuple[int, int]] = []
@@ -499,4 +568,249 @@ def track_with_click(
         frames_total=frames_total,
         frames_tracked=len(times),
         gaps=gaps,
+    )
+
+
+# ------------------------------------------------------- performer track
+#
+# Dual tracking (Prince's order, 2026-12-03): alongside the action
+# track, follow the human demonstrator as a SECOND, distinct track.
+#
+# Prompt strategy (designed here, measured on the proving clip --
+# see the dual-tracking tests and the coordinator's progress log):
+#
+# 1. ACQUISITION probes the first examined frame two ways, with the
+#    image encoded once: single points on a coarse grid, and
+#    three-point VERTICAL COLUMN prompts (points at 30% / 50% /
+#    70% of the frame height in one column). A standing figure is a
+#    vertical extent; a single point on a person tends to return a
+#    part (a shirt, a cap), while a column of points names the
+#    whole figure. Every returned mask is scored for person-likeness
+#    by :func:`person_score`; the best mask seeds the track.
+# 2. FOLLOWING chains exactly like the click tracker: each later
+#    frame is prompted with points sampled inside the previous
+#    accepted mask.
+# 3. VALIDATION: an accepted mask must stay person-plausible (area
+#    and aspect in range, centroid within a continuity gate of the
+#    prediction). A mask that fails is a miss, not a measurement.
+#    After a loss longer than the bridge window, acquisition runs
+#    again on the current frame (the performer may have stepped
+#    back into view elsewhere).
+#
+# The per-frame measurements feed
+# ``perception.assemble_performer_track``, so bridging, failed
+# spans and the span-partition invariant are the action track's
+# own rules, applied to this track separately.
+
+#: Single-point acquisition probes, normalised (x, y).
+PERFORMER_PROBE_POINTS: tuple[tuple[float, float], ...] = (
+    (0.5, 0.5),
+    (0.5, 0.3),
+    (0.5, 0.7),
+    (0.3, 0.5),
+    (0.7, 0.5),
+    (0.3, 0.3),
+    (0.7, 0.3),
+    (0.3, 0.7),
+    (0.7, 0.7),
+)
+
+#: Columns for the vertical three-point prompts, normalised x.
+_PERFORMER_COLUMNS = (0.3, 0.5, 0.7)
+_PERFORMER_COLUMN_YS = (0.3, 0.5, 0.7)
+
+_MIN_PERSON_AREA = 0.015  # fraction of the frame
+_MAX_PERSON_AREA = 0.60
+_MIN_PERSON_HEIGHT = 0.25  # fraction of the frame height
+
+
+def mask_geometry(mask: np.ndarray) -> dict | None:
+    """Normalised geometry of one mask, or None when it is empty:
+    centroid (cx, cy), extent (w, h), bounding box and area
+    fraction, all 0..1 of the frame size."""
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return None
+    height, width = mask.shape[:2]
+    x0, x1 = float(xs.min()), float(xs.max())
+    y0, y1 = float(ys.min()), float(ys.max())
+    return {
+        "cx": float(xs.mean()) / width,
+        "cy": float(ys.mean()) / height,
+        "w": (x1 - x0 + 1.0) / width,
+        "h": (y1 - y0 + 1.0) / height,
+        "x0": x0 / width,
+        "y0": y0 / height,
+        "x1": (x1 + 1.0) / width,
+        "y1": (y1 + 1.0) / height,
+        "area_fraction": float(mask.sum()) / float(width * height),
+    }
+
+
+def person_score(geometry: dict | None) -> float:
+    """How person-like a mask's geometry is, as one score (0 = not
+    a separable standing figure). A person mask is TALL (height at
+    least its width, and at least a quarter of the frame height),
+    SUBSTANTIAL but not the scene (1.5%..60% of the frame), and
+    reasonably SOLID inside its bounding box. A mask whose box
+    spans the full frame height edge-to-edge is scenery (a wall
+    strip, a board), never a person, however tall it is. The score
+    rewards area x tallness x solidity, so among the acquisition
+    probes the whole figure beats a part of it and beats the
+    furniture."""
+    if geometry is None:
+        return 0.0
+    area = geometry["area_fraction"]
+    if not (_MIN_PERSON_AREA <= area <= _MAX_PERSON_AREA):
+        return 0.0
+    if geometry["h"] < _MIN_PERSON_HEIGHT:
+        return 0.0
+    if geometry["y0"] <= 0.01 and geometry["y1"] >= 0.99:
+        return 0.0  # a full-height strip of scenery
+    aspect = geometry["h"] / max(geometry["w"], 1e-6)
+    if aspect < 0.9:
+        return 0.0  # wider than tall: furniture, not a standing figure
+    bbox_area = geometry["w"] * geometry["h"]
+    fill = area / bbox_area if bbox_area > 0 else 0.0
+    score = float(area * min(aspect, 2.5) * (0.5 + 0.5 * fill))
+    # A standing demonstrator in a demonstration shot stands on the
+    # floor: their box reaches the bottom of the frame, and their
+    # centroid sits in the frame's lower half. A board or panel of
+    # similar size floats mid-frame with its centroid high. Both
+    # factors are needed on the proving clip: the board panel
+    # otherwise out-scores the teacher's body at acquisition and
+    # the chained prompt then holds the panel for seconds.
+    if geometry["y1"] >= 0.90:
+        score *= 2.0
+    if geometry["cy"] < 0.40:
+        score *= 0.6
+    return score
+
+
+def _probe_masks(worker, frame: np.ndarray) -> list[np.ndarray]:
+    """All acquisition masks for one frame: the single-point grid
+    plus the vertical column prompts, encoding the image once
+    when the segmenter supports it."""
+    height, width = frame.shape[:2]
+    probes: list[list[tuple[float, float]]] = [
+        [(fx * width, fy * height)] for fx, fy in PERFORMER_PROBE_POINTS
+    ]
+    for fx in _PERFORMER_COLUMNS:
+        probes.append(
+            [(fx * width, fy * height) for fy in _PERFORMER_COLUMN_YS]
+        )
+    segment_probes = getattr(worker, "segment_probes", None)
+    if segment_probes is not None:
+        return list(segment_probes(frame, probes))
+    segment_points = getattr(worker, "segment_points", None)
+    masks = []
+    for points in probes:
+        if segment_points is not None:
+            masks.append(segment_points(frame, points))
+        else:
+            masks.append(worker.segment(frame, points[0]))
+    return masks
+
+
+def _acquire_person(worker, frame: np.ndarray) -> np.ndarray | None:
+    """The best person-like mask on one frame, or None."""
+    best_mask, best_score = None, 0.0
+    for mask in _probe_masks(worker, frame):
+        score = person_score(mask_geometry(mask))
+        if score > best_score:
+            best_mask, best_score = mask, score
+    return best_mask
+
+
+def track_performer(
+    path: str | Path,
+    stride: int = 1,
+    folder: str | Path | None = None,
+    segmenter: SamSegmenter | None = None,
+    progress: ProgressFn | None = None,
+    min_pixels: int = 200,
+) -> PerformerTrack:
+    """Track the human demonstrator through a video with SAM.
+
+    Returns a :class:`~mimforge.perception.PerformerTrack` whose
+    coverage and spans are computed for THIS track alone. Frames
+    where no person-like mask can be separated are misses: brief
+    losses are bridged (and marked), longer ones are failed spans
+    with a plain reason -- the performer is never silently dropped
+    and never invented.
+    """
+    info = probe_video(path)
+    fps = info.fps or 30.0
+    worker = segmenter or _shared_segmenter(folder)
+    width, height = info.width, info.height
+    max_bridge = max(
+        2, int(round(1.5 * fps / max(1, stride)))
+    )
+    measured: dict[int, tuple[float, float, float, float, float]] = {}
+    examined: list[int] = []
+    prompt_points: list[tuple[float, float]] | None = None
+    last_centroid: tuple[float, float] | None = None
+    misses = 0
+    total_hint = info.frame_count or 0
+    for index, t, frame in iter_frames(path, stride=stride):
+        examined.append(index)
+        if not width:
+            height, width = frame.shape[:2]
+        try:
+            if prompt_points is None or misses > max_bridge:
+                mask = _acquire_person(worker, frame)
+            else:
+                segment_points = getattr(worker, "segment_points", None)
+                if segment_points is not None:
+                    mask = segment_points(frame, prompt_points)
+                else:
+                    mask = worker.segment(frame, prompt_points[0])
+        except SamError:
+            raise
+        except Exception as exc:
+            raise SamError(
+                "The click-tracking model stopped on this video."
+            ) from exc
+        geometry = mask_geometry(mask) if mask is not None else None
+        accepted = False
+        if (
+            geometry is not None
+            and int(mask.sum()) >= min_pixels
+            and person_score(geometry) > 0.0
+        ):
+            if last_centroid is None:
+                accepted = True
+            else:
+                jump = float(
+                    np.hypot(
+                        geometry["cx"] - last_centroid[0],
+                        geometry["cy"] - last_centroid[1],
+                    )
+                )
+                # Continuity gate: a person cannot teleport. A mask
+                # that jumps most of the frame is a different thing
+                # the prompt wandered onto, not the performer.
+                accepted = jump <= 0.35 * (1.0 + 0.3 * misses)
+        if accepted:
+            measured[index] = (
+                float(t),
+                geometry["cx"], geometry["cy"],
+                geometry["w"], geometry["h"],
+            )
+            last_centroid = (geometry["cx"], geometry["cy"])
+            prompt_points = _mask_prompt_points(mask) or prompt_points
+            misses = 0
+        else:
+            misses += 1
+        if progress is not None:
+            fraction = (
+                min(1.0, (index + 1) / total_hint) if total_hint else 0.0
+            )
+            progress(
+                fraction,
+                f"PERFORMER TRACKING — {len(measured)} FRAMES FOUND SO FAR",
+            )
+    return assemble_performer_track(
+        measured, examined, fps, source="sam",
+        max_bridge_frames=max_bridge,
     )

@@ -1,8 +1,8 @@
-# Makefile.qnx - QNX SDP 8.0 target build for the Mimforge timing
-# controller. NOT RUN YET: QNX SDP 8.0 is not installed on the dev
+# Makefile.qnx - QNX SDP 8.0 target build for the Mimforge machine
+# control system. NOT RUN YET: QNX SDP 8.0 is not installed on the dev
 # machine (it requires a myQNX account, which is the project owner's
-# step). This file is committed so the Phase 5 target build is a
-# documented, repeatable step rather than a future invention.
+# step). This file is committed so the target build is a documented,
+# repeatable step rather than a future invention.
 #
 # Prerequisites (owner, on the Windows/Linux build host):
 #   1. Install QNX SDP 8.0 via QNX Everywhere (free non-commercial
@@ -12,25 +12,54 @@
 #      gcc_ntox86_64 among the targets for the QEMU x86_64 image).
 #
 # Build:   make -f Makefile.qnx
-# Run:     boot the QNX 8.0 x86_64 QEMU image, transfer the binary,
-#          then:  ./mimforge_controller_qnx 1.905
-#          (argument = period in seconds for the simulated-gate
-#          timing test T5.2; the run times 20 cycles and prints the
-#          timing log the host app ingests.)
+# Run:     boot the QNX 8.0 x86_64 QEMU image, transfer the binaries,
+#          then start the safety authority first and the machine
+#          second:
+#            ./mimforge_safety_monitor_qnx
+#            ./mimforge_machine_controller_qnx 2.0
+#          (controller argument = period in seconds for the
+#          simulated-gate timing test T5.2; the run times 20 cycles
+#          under the monitor's supervision and prints the timing log
+#          plus control-loop deadline/jitter evidence.)
+#          The standalone single-process controller demo from the
+#          first phase also still builds:
+#            ./mimforge_controller_qnx 2.0
 
 QCC      ?= qcc
 TARGET   ?= gcc_ntox86_64
 CFLAGS   ?= -V$(TARGET) -Wall -Wextra -O2 -std=c99 -Iinclude
 
-BIN      := mimforge_controller_qnx
-SRC      := src/timing_controller.c src/platform_qnx.c src/main_qnx.c
+CORE     := src/timing_controller.c src/platform_qnx.c
+SAFETY   := src/safety_protocol.c src/safety_monitor.c \
+            src/transport_qnx.c src/monitor_process.c
 
-all: $(BIN)
+all: mimforge_controller_qnx mimforge_safety_monitor_qnx \
+     mimforge_machine_controller_qnx
 
-$(BIN): $(SRC) include/timing_controller.h include/platform.h
-	$(QCC) $(CFLAGS) -o $@ $(SRC)
+# Standalone single-process controller (first phase).
+mimforge_controller_qnx: $(CORE) src/main_qnx.c \
+        include/timing_controller.h include/platform.h
+	$(QCC) $(CFLAGS) -o $@ $(CORE) src/main_qnx.c
+
+# Independent safety-monitor process (SCHED_FIFO 60).
+mimforge_safety_monitor_qnx: src/platform_qnx.c $(SAFETY) \
+        src/main_monitor_qnx.c include/safety_protocol.h \
+        include/safety_monitor.h include/transport.h \
+        include/monitor_process.h include/platform.h
+	$(QCC) $(CFLAGS) -o $@ src/platform_qnx.c $(SAFETY) \
+	    src/main_monitor_qnx.c
+
+# Two-process machine controller (control thread SCHED_FIFO 50,
+# /dev/mimforge resource manager on its own thread).
+mimforge_machine_controller_qnx: $(CORE) $(SAFETY) src/rt_stats.c \
+        src/devctl_server.c src/resmgr_qnx.c src/main_controller_qnx.c \
+        include/timing_controller.h include/platform.h \
+        include/mimforge_devctl.h include/resmgr.h include/rt_stats.h
+	$(QCC) $(CFLAGS) -o $@ $(CORE) $(SAFETY) src/rt_stats.c \
+	    src/devctl_server.c src/resmgr_qnx.c src/main_controller_qnx.c -lm
 
 clean:
-	rm -f $(BIN)
+	rm -f mimforge_controller_qnx mimforge_safety_monitor_qnx \
+	    mimforge_machine_controller_qnx
 
 .PHONY: all clean

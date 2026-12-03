@@ -132,6 +132,12 @@ class _StepDrawLine(QWidget):
             painter.drawLine(width - 1, 0, width - 1, 8)
 
 
+#: Graph line colours: measured data in the app accent, the fitted
+#: line in a clearly different bright amber -- same on both graphs.
+DATA_COLOR = "#00E5FF"
+FIT_COLOR = "#FFC857"
+
+
 class ReadingsGraphView(QWidget):
     """The fitted graph, drawn drafting-style, as the inspector's
     diagnostic plot: grid, axis labels, measured points as cross
@@ -142,6 +148,9 @@ class ReadingsGraphView(QWidget):
     it on the next tick. The points, slope and intercept readouts
     are always present either way.
     """
+
+    data_color = DATA_COLOR
+    fit_color = FIT_COLOR
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -193,6 +202,7 @@ class ReadingsGraphView(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt naming
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
         painter.fillRect(self.rect(), QColor("#101216"))
         graph = self._graph
         if graph is None or len(graph.points) < 2:
@@ -238,24 +248,45 @@ class ReadingsGraphView(QWidget):
         painter.setPen(axis)
         painter.drawLine(pad_l, pad_t + h, pad_l + w, pad_t + h)
         painter.drawLine(pad_l, pad_t, pad_l, pad_t + h)
-        # Measured points as cross marks.
-        mark = QPen(QColor(TEXT))
+        # Measured data: a bright accent line through the points,
+        # with the points themselves as cross marks in the accent.
+        ordered = sorted(graph.points)
+        data_pen = QPen(QColor(self.data_color))
+        data_pen.setWidth(2)
+        painter.setPen(data_pen)
+        for a, b in zip(ordered, ordered[1:]):
+            painter.drawLine(int(px(a[0])), int(py(a[1])),
+                             int(px(b[0])), int(py(b[1])))
+        mark = QPen(QColor(self.data_color))
         mark.setWidth(2)
         painter.setPen(mark)
         for x, y in graph.points:
             cx, cy = int(px(x)), int(py(y))
             painter.drawLine(cx - 4, cy, cx + 4, cy)
             painter.drawLine(cx, cy - 4, cx, cy + 4)
-        # Fitted line, swept in from the left.
+        # Fitted line as a smooth curve evaluated at pixel
+        # resolution, swept in from the left, in amber.
         x0, x1 = min_x, max_x
-        y0 = graph.slope * x0 + graph.intercept
-        y1 = graph.slope * x1 + graph.intercept
         end_x = x0 + (x1 - x0) * self._sweep
-        end_y = graph.slope * end_x + graph.intercept
-        fit = QPen(QColor(ACCENT))
+        fit = QPen(QColor(self.fit_color))
         fit.setWidth(2)
         painter.setPen(fit)
-        painter.drawLine(int(px(x0)), int(py(y0)), int(px(end_x)), int(py(end_y)))
+        steps = max(2, int(w))
+        prev = None
+        for i in range(steps + 1):
+            x = x0 + (end_x - x0) * i / steps
+            point = (px(x), py(graph.slope * x + graph.intercept))
+            if prev is not None:
+                painter.drawLine(
+                    int(prev[0]), int(prev[1]), int(point[0]), int(point[1])
+                )
+            prev = point
+        # Plain legend: which line is which.
+        painter.setFont(mono_font(8, bold=True))
+        painter.setPen(QColor(self.data_color))
+        painter.drawText(pad_l + w - 170, 12, "— MEASURED")
+        painter.setPen(QColor(self.fit_color))
+        painter.drawText(pad_l + w - 78, 12, "— FIT")
         # Readouts -- mono, as every measurement surface is.
         painter.setPen(QColor(MUTED))
         painter.setFont(mono_font(8))
@@ -413,6 +444,7 @@ class LessonPlayer(QWidget):
         machine_layout.addWidget(self.replay_view)
         controls = QHBoxLayout()
         self.play_button = QPushButton("PLAY")
+        self.play_button.setObjectName("primary")
         self.play_button.setIcon(make_icon("play", 20))
         self.pause_button = QPushButton("PAUSE")
         self.pause_button.setIcon(make_icon("pause", 20))
@@ -653,6 +685,39 @@ class LessonPlayer(QWidget):
         self.status.setText(
             f"STATUS: LOADED — {lesson.step_count} STEPS — READY"
         )
+
+    def clear_lesson(self) -> None:
+        """Unload the lesson and return the panel to its fresh
+        no-lesson state. Called when the current project changes:
+        a lesson built from one project must never stay on screen
+        (or be exported) while another project is current."""
+        self._stop_timer()
+        self._sync_timer.stop()
+        self._release_audio()
+        self._playing = False
+        self._step_elapsed = 0.0
+        self._lesson = None
+        self._index = 0
+        self.steps.clear()
+        self.steps.addItems(
+            ["01  —  (no lesson loaded)", "02  —  open a project to load steps"]
+        )
+        self.step_title.setText("NO LESSON LOADED")
+        self.narration.setText("")
+        self.voice_label.setText("")
+        self.observation.setText("")
+        self.check.setText("")
+        self.replay_view.set_replay([], "")
+        self._set_readings(None)
+        self.graph_view.set_graph(None)
+        self._set_outcome(None)
+        from ..visuals import MachineTimeline
+
+        self.machine_view.set_timeline(
+            MachineTimeline.rest(self._machine_params)
+        )
+        self.progress_label.setText("STEP —/—")
+        self.status.setText("STATUS: IDLE — NO LESSON LOADED")
 
     def _load_machine_timeline(self, lesson: LessonPackage) -> None:
         """Feed the machine view from the lesson's replay track.

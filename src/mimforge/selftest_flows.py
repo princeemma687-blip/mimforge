@@ -339,6 +339,10 @@ def _run(results, resources, require_bundled: bool) -> None:
     _probe_assembly(results)
     _probe_library(results)
     _probe_episodes(results)
+    _probe_photo_import(results)
+    _probe_assisted_analysis(results)
+    _probe_fallback_visuals(results)
+    _probe_dual_track_record(results)
 
 
 def _probe_narration(results) -> None:
@@ -989,6 +993,284 @@ def _probe_episodes(results) -> None:
     except Exception as exc:  # noqa: BLE001
         results.append(
             ("episode set round trip", False, f"{type(exc).__name__}: {exc}")
+        )
+
+
+def _probe_photo_import(results) -> None:
+    """Gate v2 probe (2026-12-03): photo import wiring. One frame
+    is extracted from the bundled self-test clip with the app's
+    own bundled ffmpeg, then analysed with an INJECTED STUB
+    segmenter (a centre-rect oracle at the SamSegmenter seam), so
+    the probe proves the photo wiring inside the frozen app
+    without paying the SAM model's cost. The result must stay
+    honest: kind "photo", motion None, and a ONE-frame track
+    record -- a result carrying motion data, or a multi-frame
+    track, fails this probe."""
+    try:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        import numpy as np
+
+        from . import resources
+        from .photo_analysis import analyse_photo
+
+        clip = resources.sample_clip_path()
+        ffmpeg = resources.ffmpeg_path()
+        if clip is None or ffmpeg is None:
+            results.append(
+                ("photo import analysis", False, "clip/ffmpeg did not resolve")
+            )
+            return
+
+        class _StubSegmenter:
+            """Centre-rect oracle: every probe segments the
+            frame's central rectangle."""
+
+            def segment_probes(self, frame, probes):
+                height, width = frame.shape[:2]
+                mask = np.zeros((height, width), dtype=np.uint8)
+                mask[height // 4: 3 * height // 4,
+                     width // 4: 3 * width // 4] = 1
+                return [mask.copy() for _ in probes]
+
+            def segment(self, frame, point_xy):
+                return self.segment_probes(frame, [[point_xy]])[0]
+
+        with tempfile.TemporaryDirectory(prefix="mimforge-photo-") as tmp:
+            png = Path(tmp) / "frame.png"
+            proc = subprocess.run(
+                [str(ffmpeg), "-y", "-v", "error", "-i", str(clip),
+                 "-frames:v", "1", str(png)],
+                capture_output=True, timeout=60,
+            )
+            if proc.returncode != 0 or not png.is_file():
+                results.append(
+                    ("photo import analysis", False,
+                     "ffmpeg could not extract a frame from the sample clip")
+                )
+                return
+            analysis = analyse_photo(png, segmenter=_StubSegmenter())
+        track = analysis.track_record()
+        record = analysis.to_dict()
+        ok = (
+            analysis.kind == "photo"
+            and analysis.motion is None
+            and record["kind"] == "photo"
+            and record["motion"] is None
+            and analysis.primary is not None
+            and len(track["frames"]) == 1
+            and track["frames"][0]["present"] is True
+            and track["fps"] == 0.0
+        )
+        results.append(
+            (
+                "photo import analysis",
+                ok,
+                f"kind={analysis.kind}, motion={analysis.motion}, "
+                f"regions={len(analysis.regions)}, "
+                f"track frames={len(track['frames'])}",
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        results.append(
+            ("photo import analysis", False, f"{type(exc).__name__}: {exc}")
+        )
+
+
+def _probe_assisted_analysis(results) -> None:
+    """Gate v2 probe (2026-12-03): assisted-analysis honesty.
+    With NO endpoint configured, the service must report
+    not_set_up and fabricate nothing, the request entry point
+    must short-circuit before any network (no client can even
+    be built), and the offer predicate must offer assistance
+    for a low-coverage record but not for a healthy one. A
+    fabricated result while unconfigured fails this probe."""
+    try:
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from .assisted_analysis import (
+            AssistedService,
+            SampledFrame,
+            build_assisted_client,
+            request_assisted_analysis,
+            should_offer_assisted_analysis,
+        )
+
+        saved = os.environ.pop("MIMFORGE_WORKER_URL", None)
+        try:
+            no_client = build_assisted_client() is None
+            frames = [SampledFrame(t=0.0, jpeg_b64="")]
+            result = request_assisted_analysis(
+                sampled_frames=frames, duration_s=1.0, fps=30.0
+            )
+            with tempfile.TemporaryDirectory(
+                prefix="mimforge-assisted-"
+            ) as tmp:
+                service = AssistedService(
+                    Path(tmp) / "assisted-state.json", client=None
+                )
+                served = service.analyse(frames, 1.0, 30.0)
+        finally:
+            if saved is not None:
+                os.environ["MIMFORGE_WORKER_URL"] = saved
+        low = should_offer_assisted_analysis(
+            performer_track={"coverage_measured": 0.50, "spans": []},
+            action_track={"coverage_measured": 0.50, "spans": []},
+        )
+        healthy = should_offer_assisted_analysis(
+            performer_track={"coverage_measured": 1.0, "spans": []},
+            action_track={"coverage_measured": 1.0, "spans": []},
+        )
+        ok = (
+            no_client
+            and result.status == "not_set_up"
+            and result.performer_track is None
+            and result.action_track is None
+            and served.status == "not_set_up"
+            and served.performer_track is None
+            and low.offered is True
+            and healthy.offered is False
+        )
+        results.append(
+            (
+                "assisted analysis honesty",
+                ok,
+                f"unconfigured status={result.status}/{served.status}, "
+                f"no client built: {no_client}; low-coverage offered: "
+                f"{low.offered}; healthy offered: {healthy.offered}",
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        results.append(
+            ("assisted analysis honesty", False, f"{type(exc).__name__}: {exc}")
+        )
+
+
+def _probe_fallback_visuals(results) -> None:
+    """Gate v2 probe (2026-12-03): fallback visuals stay
+    DISENGAGED with no endpoint configured. The engagement
+    predicate must be False, the service must answer not_set_up
+    with no visual, and the local fallback label constant must
+    exist intact -- a fallback visual fabricated while
+    unconfigured fails this probe."""
+    try:
+        import tempfile
+        from pathlib import Path
+
+        from . import fallback_visuals
+        from .checker import CheckerService
+
+        label_ok = (
+            isinstance(fallback_visuals.FALLBACK_LABEL, str)
+            and "FALLBACK" in fallback_visuals.FALLBACK_LABEL
+        )
+        failure = fallback_visuals.LocalRenderFailure(
+            renderer="probe", reason="local render failed", view_name="front"
+        )
+        brief = fallback_visuals.VisualBrief(
+            kind="machine",
+            view_name="front",
+            scene_description="the designed machine, front view",
+        )
+        with tempfile.TemporaryDirectory(prefix="mimforge-fallback-") as tmp:
+            checker = CheckerService(
+                Path(tmp) / "checker-state.json", client=None
+            )
+            engaged = fallback_visuals.fallback_may_engage(failure, checker)
+            engaged_no_service = fallback_visuals.fallback_may_engage(
+                failure, None
+            )
+            service = fallback_visuals.FallbackVisualService(checker)
+            outcome = service.request(failure, brief)
+        ok = (
+            label_ok
+            and engaged is False
+            and engaged_no_service is False
+            and outcome.status == "not_set_up"
+            and outcome.visual is None
+        )
+        results.append(
+            (
+                "fallback visuals disengagement",
+                ok,
+                f"label present: {label_ok}; may engage: {engaged}; "
+                f"unconfigured outcome: {outcome.status}, "
+                f"visual: {outcome.visual}",
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        results.append(
+            (
+                "fallback visuals disengagement",
+                False,
+                f"{type(exc).__name__}: {exc}",
+            )
+        )
+
+
+def _probe_dual_track_record(results) -> None:
+    """Gate v2 probe (2026-12-03): the dual-track record shape.
+    A synthetic action track and performer track are serialised
+    through the record's own functions; the record must carry
+    BOTH keys (``track`` and ``performer_track``) with their own
+    DISTINCT coverage values -- a record that drops one track,
+    or blends the two coverages into one figure, fails."""
+    try:
+        import numpy as np
+
+        from .perception import (
+            TrackResult,
+            assemble_performer_track,
+            serialise_performer_track,
+            serialise_track,
+        )
+
+        action = TrackResult(
+            times=np.array([0.0, 0.1, 0.2]),
+            xs=np.array([10.0, 20.0, 30.0]),
+            ys=np.array([40.0, 40.0, 40.0]),
+            fps=10.0,
+            frames_total=4,
+            frames_tracked=3,
+        )
+        performer = assemble_performer_track(
+            {
+                0: (0.0, 0.50, 0.50, 0.20, 0.60),
+                10: (1.0, 0.52, 0.50, 0.20, 0.60),
+            },
+            examined=[0, 5, 10, 15],
+            fps=10.0,
+            source="colour",
+            max_bridge_frames=0,
+        )
+        record = {
+            "track": serialise_track(action),
+            "performer_track": serialise_performer_track(performer),
+        }
+        action_cov = record["track"]["coverage"]
+        performer_cov = record["performer_track"]["coverage"]
+        ok = (
+            set(record) == {"track", "performer_track"}
+            and action_cov == 0.75
+            and performer_cov == 0.5
+            and action_cov != performer_cov
+            and len(record["performer_track"]["frames"]) == 4
+        )
+        results.append(
+            (
+                "dual-track record shape",
+                ok,
+                f"keys={sorted(record)}; action coverage={action_cov}, "
+                f"performer coverage={performer_cov}",
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        results.append(
+            ("dual-track record shape", False, f"{type(exc).__name__}: {exc}")
         )
 
 

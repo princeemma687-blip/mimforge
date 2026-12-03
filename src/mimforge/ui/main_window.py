@@ -436,15 +436,40 @@ class MainWindow(QMainWindow):
         # Tests substitute a service over a fake client at this
         # attribute; the checker never gates anything.
         self.checker_service = self._init_checker()
+        # The assisted-analysis service (sampled-frame second look):
+        # built like the checker, from the same Worker address.
+        # Tests substitute a service over no client at this seam.
+        self.assisted_service = self._init_assisted()
+        self._last_import_path: Path | None = None
         self.setWindowTitle("MIMFORGE — TEACHING MACHINE STUDIO  ·  v0.0.1")
         self.setWindowIcon(app_icon())
         self.setMinimumSize(1100, 700)
         self.setStyleSheet(
             f"QMainWindow {{ background: {BG}; color: {TEXT}; }}"
             f"QWidget {{ background: {BG}; color: {TEXT}; }}"
-            f"QPushButton {{ background: {PANEL_BG}; color: {TEXT}; "
-            f"border: 1px solid {PANEL_BORDER}; padding: 8px 14px; }}"
-            f"QPushButton:hover {{ border-color: {ACCENT}; color: {ACCENT}; }}"
+            # Buttons are real filled surfaces, not outlines: a
+            # raised panel fill lighter than the background, a
+            # solid border, and clear hover / pressed / disabled
+            # states.
+            f"QPushButton {{ background: #2A2F36; color: {TEXT}; "
+            f"border: 1px solid {PANEL_BORDER}; border-radius: 3px; "
+            f"padding: 8px 14px; }}"
+            f"QPushButton:hover {{ border-color: {ACCENT}; "
+            f"background: #343B44; color: {TEXT}; }}"
+            f"QPushButton:pressed {{ background: #1A1D21; "
+            f"color: {ACCENT}; border-color: {ACCENT}; }}"
+            f"QPushButton:disabled {{ background: {PANEL_BG}; "
+            f"color: {MUTED}; border-color: {PANEL_BORDER}; }}"
+            # The one main action per panel: accent fill, dark text.
+            f"QPushButton#primary {{ background: {ACCENT}; "
+            f"color: {BG}; border: 1px solid {ACCENT}; "
+            f"border-radius: 3px; padding: 8px 14px; }}"
+            f"QPushButton#primary:hover {{ background: #4DEEFF; "
+            f"color: {BG}; border-color: #4DEEFF; }}"
+            f"QPushButton#primary:pressed {{ background: #00B8CC; "
+            f"color: {BG}; }}"
+            f"QPushButton#primary:disabled {{ background: {PANEL_BG}; "
+            f"color: {MUTED}; border-color: {PANEL_BORDER}; }}"
             f"QListWidget {{ background: {PANEL_BG}; border: 1px solid {PANEL_BORDER}; }}"
             f"QListWidget::item:hover {{ color: {ACCENT}; }}"
             f"QListWidget::item:selected {{ background: #2A2F36; color: {ACCENT}; }}"
@@ -512,6 +537,12 @@ class MainWindow(QMainWindow):
         self.author_panel.import_requested.connect(
             lambda: self.import_demonstration()
         )
+        self.author_panel.photo_requested.connect(
+            lambda: self.import_photo()
+        )
+        self.author_panel.assisted_requested.connect(
+            lambda: self.run_assisted_analysis()
+        )
         self.author_panel.transcript_requested.connect(
             lambda: self.import_transcript_file()
         )
@@ -534,6 +565,7 @@ class MainWindow(QMainWindow):
         self.design_panel = DesignPanel(self)
         self.simulate_panel = SimulatePanel(self)
         self.deliver_panel = DeliverPanel(self)
+        self.deliver_panel.export_button.setObjectName("primary")
         panels: dict[str, QWidget] = {
             "Projects": self.projects_panel,
             "Author": self.author_panel,
@@ -613,6 +645,17 @@ class MainWindow(QMainWindow):
             client=client,
         )
 
+    def _init_assisted(self):
+        """The assisted-analysis service: a client over the owner's
+        Worker address when one is configured, otherwise no client
+        -- requests then report NOT SET UP and send nothing."""
+        from ..assisted_analysis import AssistedService, build_assisted_client
+
+        return AssistedService(
+            self.projects_dir.parent / "assisted-state.json",
+            client=build_assisted_client(),
+        )
+
     def _refresh_checker_ui(self) -> None:
         service = self.checker_service
         if not service.configured:
@@ -671,14 +714,199 @@ class MainWindow(QMainWindow):
 
     def _refresh_replay_button(self) -> None:
         """The trajectory replay is available exactly when the
-        current project holds a demonstration with a track."""
+        current project holds a demonstration with a track. A
+        photo record has no motion, so it never enables replay."""
         available = False
         if self.current_project is not None:
             demo = self.current_project.get_record(
                 "demonstration", "current"
             )
-            available = bool(demo and demo.get("track"))
+            available = bool(
+                demo and demo.get("track") and demo.get("kind") != "photo"
+            )
         self.simulate_panel.set_replay_available(available)
+
+    # ------------------------------------------------- dual / assisted
+
+    @staticmethod
+    def _performer_line(demo) -> str:
+        """The performer track's own line, in plain words, from
+        its own measured coverage -- never blended with the
+        action track's figure."""
+        if not demo:
+            return ""
+        performer = demo.get("performer_track")
+        if not performer:
+            if demo.get("kind") == "photo":
+                return ""
+            if demo.get("performer_attempted"):
+                # The person tracker actually ran on this recording
+                # and could not separate the performer -- only then
+                # may the line say so.
+                return "PERFORMER: COULD NOT BE SEPARATED FROM THE SCENE"
+            # The person tracker never ran for this import (the
+            # colour action tracker was used, so the segmentation
+            # model was not run -- see _try_performer_track). Say
+            # exactly that; claiming a failed separation would
+            # overclaim an attempt that never happened.
+            return (
+                "PERFORMER: NOT TRACKED — THE PERSON TRACKER "
+                "DID NOT RUN FOR THIS IMPORT"
+            )
+        coverage = performer.get("coverage")
+        if isinstance(coverage, (int, float)) and not isinstance(
+            coverage, bool
+        ):
+            return (
+                f"PERFORMER: FOLLOWED IN {float(coverage):.0%} "
+                "OF THE RECORDING"
+            )
+        return "PERFORMER: FOLLOWED — COVERAGE NOT MEASURED"
+
+    @staticmethod
+    def _assisted_segment(demo) -> str:
+        """The assisted figures for a record, reported separately
+        from every measured figure, or "" when there are none."""
+        if not demo:
+            return ""
+        assisted = demo.get("assisted") or {}
+        performer = demo.get("assisted_performer_track") or assisted.get(
+            "performer_track"
+        )
+        action = demo.get("assisted_action_track") or assisted.get(
+            "action_track"
+        )
+        if not performer and not action:
+            return ""
+        def _pct(track) -> str:
+            value = (track or {}).get("coverage")
+            return f"{float(value):.0%}" if isinstance(value, (int, float)) else "—"
+
+        segment = (
+            f"CLAUDE-ASSISTED: PERFORMER {_pct(performer)}, "
+            f"ACTION {_pct(action)} (FROM SAMPLED FRAMES)"
+        )
+        dropped = assisted.get("dropped_count", 0)
+        if isinstance(dropped, int) and dropped > 0:
+            segment += f" · {dropped} ENTRIES COULD NOT BE USED"
+        return segment
+
+    def _refresh_assisted_offer(self) -> None:
+        """Show the assisted-analysis offer exactly when the offer
+        rule fires for the CURRENT project's record. Re-derived
+        on every project switch, like the import status."""
+        panel = self.author_panel
+        demo = None
+        if self.current_project is not None:
+            demo = self.current_project.get_record(
+                "demonstration", "current"
+            )
+        if not demo or demo.get("kind") == "photo" or not demo.get("track"):
+            panel.set_assisted_offer(False)
+            return
+        from ..assisted_analysis import should_offer_assisted_analysis
+
+        performer = demo.get("performer_track")
+        track = demo.get("track") or {}
+        performer_cov = (
+            performer.get("coverage") if isinstance(performer, dict) else None
+        )
+        action_cov = track.get("coverage_measured", track.get("coverage"))
+        decision = should_offer_assisted_analysis(
+            performer_track=performer,
+            action_track=track,
+            performer_coverage=(
+                float(performer_cov)
+                if isinstance(performer_cov, (int, float))
+                else None
+            ),
+            action_coverage=(
+                float(action_cov)
+                if isinstance(action_cov, (int, float))
+                else None
+            ),
+            separation_failed=not performer,
+        )
+        panel.set_assisted_offer(bool(decision.offered))
+
+    def run_assisted_analysis(self):
+        """The one place the assisted-analysis button leads: the
+        service is called through its sole sending entry point,
+        and the outcome is shown in plain words. The local,
+        measured result stands in every case."""
+        from ..assisted_analysis import AssistedResult, request_assisted_analysis
+
+        panel = self.author_panel
+        if self.current_project is None:
+            panel.show_import_status(
+                "OPEN A PROJECT BEFORE ASKING FOR ASSISTED ANALYSIS"
+            )
+            return None
+        demo = self.current_project.get_record("demonstration", "current")
+        if not demo:
+            panel.show_import_status(
+                "NO DEMONSTRATION IMPORTED FOR THIS PROJECT YET"
+            )
+            return None
+        service = getattr(self, "assisted_service", None)
+        try:
+            if service is not None and not service.configured:
+                # Nothing can be sent without an endpoint: the
+                # service itself reports that, honestly.
+                result = service.analyse([], 0.0, 30.0)
+            elif self._last_import_path is not None:
+                result = request_assisted_analysis(
+                    self._last_import_path, service=service
+                )
+            elif service is not None:
+                result = service.analyse([], 0.0, 30.0)
+            else:
+                result = request_assisted_analysis(None)
+        except Exception:
+            result = AssistedResult(status="unavailable")
+        if result.status == "ok":
+            record = dict(demo)
+            record["assisted"] = result.to_dict()
+            record["assisted_performer_track"] = result.performer_track
+            record["assisted_action_track"] = result.action_track
+            self.current_project.put_record(
+                "demonstration", "current", record
+            )
+            self.current_project.save()
+            segment = self._assisted_segment(record)
+            panel.show_import_status(
+                " · ".join(
+                    part
+                    for part in (
+                        self._base_import_status(record),
+                        segment,
+                    )
+                    if part
+                )
+            )
+        elif result.status == "not_set_up":
+            panel.show_import_status(
+                "CLAUDE ANALYSIS: NOT SET UP — THE LOCAL RESULT STANDS"
+            )
+        else:
+            panel.show_import_status(result.plain())
+        self._refresh_assisted_offer()
+        return result
+
+    def _base_import_status(self, demo) -> str:
+        """The measured import summary for one demonstration
+        record: action figure and performer figure, distinct."""
+        parts = ["DEMONSTRATION IMPORTED"]
+        track = (demo or {}).get("track") or {}
+        coverage = track.get("coverage_measured", track.get("coverage"))
+        if isinstance(coverage, (int, float)):
+            parts.append(
+                f"TRACKED {float(coverage):.0%} OF THE FRAMES CHECKED"
+            )
+        performer_line = self._performer_line(demo)
+        if performer_line:
+            parts.append(performer_line)
+        return " · ".join(parts)
 
     def _trajectory_replay(self, result):
         """The retargeted trajectory as a lesson replay (the same
@@ -717,6 +945,10 @@ class MainWindow(QMainWindow):
         if self.current_project is None:
             return None, "NO PROJECT OPEN — CREATE OR OPEN A PROJECT FIRST"
         demo = self.current_project.get_record("demonstration", "current")
+        if demo and demo.get("kind") == "photo":
+            return None, (
+                "THIS IS A PHOTO — POSITION ONLY, NO MOVEMENT TO REPLAY"
+            )
         track = (demo or {}).get("track")
         if not track:
             return None, (
@@ -952,6 +1184,12 @@ class MainWindow(QMainWindow):
             project.title, self.current_assessment()
         )
         self.last_trajectory = None
+        # The Playback lesson belongs to the project it was built
+        # from: unload it on every project switch so Playback (and
+        # the HTML / package exports, which read the loaded
+        # lesson) can never present or export the previous
+        # project's lesson under this project's name.
+        self.playback_panel.clear_lesson()
         self._refresh_replay_button()
         self.projects_panel.show_first_run_guide(False)
         self.refresh_demonstration_set()
@@ -978,28 +1216,51 @@ class MainWindow(QMainWindow):
         panel = self.author_panel
         if self.current_project is None:
             panel.show_import_status("")
+            self._refresh_assisted_offer()
+            return
+        demo = self.current_project.get_record("demonstration", "current")
+        if demo and demo.get("kind") == "photo":
+            regions = demo.get("regions") or []
+            panel.show_import_status(
+                f"PHOTO IMPORTED — {len(regions)} REGIONS FOUND · "
+                "FROM ONE PHOTO — POSITION ONLY, NO MOVEMENT."
+            )
+            self._refresh_assisted_offer()
             return
         try:
             episode_set = demonstration_set(self.current_project)
         except EpisodeError:
             panel.show_import_status("")
+            self._refresh_assisted_offer()
             return
         if not episode_set.episodes:
             panel.show_import_status(
                 "NO DEMONSTRATION IMPORTED FOR THIS PROJECT YET"
             )
+            self._refresh_assisted_offer()
             return
         latest = max(episode_set.episodes, key=lambda e: e.number)
         summary = f"DEMONSTRATION IMPORTED — EPISODE {latest.number}"
         if latest.source_name:
             summary += f" · {latest.source_name}"
-        if latest.coverage is None:
-            panel.show_import_status(summary)
-            return
-        panel.show_import_status(
-            f"{summary} · TRACKED {latest.coverage:.0%} "
-            "OF THE FRAMES CHECKED"
-        )
+        if latest.coverage is not None:
+            summary += (
+                f" · TRACKED {latest.coverage:.0%} "
+                "OF THE FRAMES CHECKED"
+            )
+        # The performer figure is this record's own, reported
+        # distinctly -- never blended into the action figure.
+        latest_demo = self.current_project.get_record(
+            "demonstration", latest.demonstration_id
+        ) or demo
+        performer_line = self._performer_line(latest_demo)
+        if performer_line:
+            summary += f" · {performer_line}"
+        assisted_segment = self._assisted_segment(latest_demo)
+        if assisted_segment:
+            summary += f" · {assisted_segment}"
+        panel.show_import_status(summary)
+        self._refresh_assisted_offer()
 
     def refresh_demonstration_set(self) -> None:
         """Rebuild the Projects panel's demonstration-set view from
@@ -1050,6 +1311,14 @@ class MainWindow(QMainWindow):
             if episode.number in missing:
                 parts.append("DEMONSTRATION RECORD MISSING")
             rows.append((episode.number, " · ".join(parts)))
+            # The performer track gets its own line, with its own
+            # figure -- the two coverages are never blended.
+            episode_demo = self.current_project.get_record(
+                "demonstration", episode.demonstration_id
+            )
+            performer_line = self._performer_line(episode_demo)
+            if performer_line:
+                rows.append((episode.number, performer_line))
         panel.show_episodes(rows)
 
     def set_episode_verdict(self, number, verdict: str) -> None:
@@ -2084,9 +2353,164 @@ class MainWindow(QMainWindow):
             )
         return track, coverage, note
 
+    def _try_performer_track(self, path, performer_tracker_fn=None,
+                             sam_in_use: bool = False):
+        """Follow the performer with the segmentation tracker, as
+        a second, distinct track. Returns the serialised performer
+        track, or None when the model is not available for this
+        import or could not separate the performer -- the record
+        then simply has no performer track and the status says so.
+
+        The segmentation model is only run when it is already in
+        use for this import (the teacher chose the click tracker,
+        so the model is loaded and its cost already accepted) or
+        an explicit performer seam was supplied: measured on this
+        machine, a full segmentation pass over one short clip does
+        not finish within several minutes on CPU, so running it
+        silently behind every colour import would hang the import
+        the teacher actually asked for. (Verify-and-complete
+        re-check, 2026-12-03: ungating this was tried and reverted
+        -- the bundled weights ARE present here, and the prescribed
+        UI subset went from ~21 s/file to a 900 s timeout.)"""
+        from ..config import LEAN_PROFILE
+
+        stride = max(1, LEAN_PROFILE.keyframe_stride)
+        # Whether the person tracker was actually run for this
+        # import -- the status line's wording depends on it (an
+        # attempted-and-failed separation may say so; an import
+        # where the tracker never ran must not claim it did).
+        self._performer_attempted = False
+        try:
+            if performer_tracker_fn is not None:
+                self._performer_attempted = True
+                result = performer_tracker_fn(path, stride=stride)
+            elif sam_in_use:
+                from ..sam_tracker import track_performer, weights_present
+
+                folder = self._sam_model_dir()
+                if not weights_present(folder):
+                    return None
+                self._performer_attempted = True
+                result = track_performer(path, stride=stride, folder=folder)
+            else:
+                return None
+        except Exception:  # performer tracking reports, it never blocks
+            return None
+        if result is None:
+            return None
+        if isinstance(result, dict):
+            return result
+        from ..perception import serialise_performer_track
+
+        try:
+            return serialise_performer_track(result)
+        except Exception:
+            return None
+
+    def _present_imported_machine(self, track):
+        """Upload-to-robot: after a video import with an action
+        track, present the created machine first -- Simulate, with
+        the trajectory replay loaded. When the replay refuses, the
+        teacher stays on Author and the plain reason is shown
+        there (the Simulate status alone would be invisible while
+        Author is on screen); nothing is faked."""
+        if track is None:
+            return None
+        result = self.run_trajectory_replay()
+        if result is None:
+            reason = self.simulate_panel.status_label.text()
+            for prefix in ("STATUS: ", "TRAJECTORY REPLAY — "):
+                if reason.startswith(prefix):
+                    reason = reason[len(prefix):]
+            if reason:
+                current = self.author_panel.import_status_label.text()
+                self.author_panel.show_import_status(
+                    f"{current} · {reason}" if current else reason
+                )
+                self.statusBar().showMessage(reason)
+            return None
+        message = (
+            "YOUR MACHINE FROM THIS VIDEO — "
+            "WATCH IT PERFORM IN SIMULATE"
+        )
+        self.simulate_panel.status_label.setText(f"STATUS: {message}")
+        self.statusBar().showMessage(message)
+        self.nav.setCurrentRow(SECTIONS.index("Simulate"))
+        return result
+
+    def import_photo(self, path=None, segmenter=None):
+        """Import one still photo: locate what is in it, build the
+        draft from the photo scaffold, and save a photo record.
+        A photo has no movement, so no replay is offered."""
+        from ..photo_analysis import PhotoError, analyse_photo
+        from ..structuring import AuthoringDraft
+
+        panel = self.author_panel
+        if self.current_template is None:
+            panel.show_import_status(
+                "OPEN A PROJECT BEFORE IMPORTING A PHOTO"
+            )
+            return None
+        if path is None:
+            chosen, _selected = QFileDialog.getOpenFileName(
+                self,
+                "Import photo",
+                "",
+                "Images (*.png *.jpg *.jpeg *.bmp *.webp);;All files (*)",
+            )
+            if not chosen:
+                panel.show_import_status("IMPORT CANCELLED")
+                return None
+            path = chosen
+        path = Path(path)
+        try:
+            analysis = analyse_photo(
+                path, segmenter=segmenter, template=self.current_template
+            )
+        except PhotoError as exc:
+            panel.show_import_status(
+                f"{str(exc).upper()} — NOTHING WAS IMPORTED"
+            )
+            return None
+        except Exception:
+            panel.show_import_status(
+                "THAT PHOTO COULD NOT BE READ — NOTHING WAS IMPORTED"
+            )
+            return None
+        data = analysis.to_dict(template=self.current_template)
+        scaffold = data.get("scaffold") or {}
+        try:
+            draft = AuthoringDraft.from_dict(scaffold)
+        except Exception:
+            panel.show_import_status(
+                "THAT PHOTO COULD NOT BE USED — NOTHING WAS IMPORTED"
+            )
+            return None
+        self.author_panel.load_draft(draft)
+        if self.current_project is not None:
+            record = dict(data)
+            record["source_name"] = path.name
+            record["tracker"] = "photo"
+            self.current_project.put_record(
+                "demonstration", "current", record
+            )
+            self.current_project.put_record(
+                "draft", "current", draft.to_dict()
+            )
+            self.current_project.save()
+            self.refresh_demonstration_set()
+        self._refresh_replay_button()
+        self._refresh_assisted_offer()
+        panel.show_import_status(
+            f"PHOTO IMPORTED — {len(data.get('regions') or [])} "
+            "REGIONS FOUND · FROM ONE PHOTO — POSITION ONLY, "
+            "NO MOVEMENT."
+        )
+        return draft
+
     def import_demonstration(
         self, path=None, transcriber=None, tracker=None, sam_point=None,
-        sam_tracker_fn=None,
+        sam_tracker_fn=None, performer_tracker_fn=None,
     ):
         """Import a demonstration recording for the current project:
         read the video, track the object (the template's colour
@@ -2148,6 +2572,7 @@ class MainWindow(QMainWindow):
                     "NOTHING WAS IMPORTED"
                 )
             return None
+        self._last_import_path = path
 
         # Tracking: the teacher's chosen tracker. The click tracker
         # segments the object the teacher clicks; the colour
@@ -2190,6 +2615,29 @@ class MainWindow(QMainWindow):
             except Exception:  # tracking reports, it never blocks
                 track = None
                 tracking_note = "TRACKING: COULD NOT RUN ON THIS VIDEO"
+
+        # Dual tracking: the performer is followed as a SECOND
+        # track, with its own coverage, whenever the segmentation
+        # model is available. Its figure is reported distinctly,
+        # never blended into the action track's figure.
+        performer_track = self._try_performer_track(
+            path,
+            performer_tracker_fn,
+            sam_in_use=(
+                tracker_kind == "sam" and sam_tracker_fn is None
+            ),
+        )
+        performer_note = ""
+        if track is not None:
+            performer_note = " · " + self._performer_line(
+                {
+                    "performer_track": performer_track,
+                    "kind": "video",
+                    "performer_attempted": bool(
+                        getattr(self, "_performer_attempted", False)
+                    ),
+                }
+            )
 
         engine = transcriber or self.transcriber or WhisperTranscriber(
             model=LEAN_PROFILE.speech_model
@@ -2321,6 +2769,7 @@ class MainWindow(QMainWindow):
             from ..perception import serialise_track
 
             demo_record = {
+                "kind": "video",
                 "source_name": path.name,
                 "tracker": tracker_kind,
                 "stored_media": stored_media,
@@ -2334,6 +2783,10 @@ class MainWindow(QMainWindow):
                     serialise_track(track)
                     if track is not None
                     else None
+                ),
+                "performer_track": performer_track,
+                "performer_attempted": bool(
+                    getattr(self, "_performer_attempted", False)
                 ),
                 "periodic": periodic,
                 "transcript": {
@@ -2391,10 +2844,16 @@ class MainWindow(QMainWindow):
             "transcript_engine": transcript.engine,
             "steps": len(draft.steps),
             "periodic": periodic,
+            "performer_coverage": (
+                performer_track.get("coverage")
+                if isinstance(performer_track, dict)
+                else None
+            ),
         }
         panel.show_import_status(
             f"DEMONSTRATION IMPORTED — {len(draft.steps)} STEPS "
-            f"DRAFTED FROM THE RECORDING · {tracking_note}{saved_note}"
+            f"DRAFTED FROM THE RECORDING · {tracking_note}"
+            f"{performer_note}{saved_note}"
             + (
                 f" · EPISODE {episode_number}"
                 if episode_number is not None
@@ -2402,6 +2861,7 @@ class MainWindow(QMainWindow):
             )
         )
         self._refresh_replay_button()
+        self._refresh_assisted_offer()
         self._run_checker(
             "draft",
             {
@@ -2412,6 +2872,8 @@ class MainWindow(QMainWindow):
                 "transcript_engine": transcript.engine,
             },
         )
+        # Upload-to-robot: the created machine comes first.
+        self._present_imported_machine(track)
         return draft
 
     def import_transcript_file(self, path=None):

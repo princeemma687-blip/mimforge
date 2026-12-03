@@ -48,6 +48,13 @@ class AuthoringPanel(QWidget):
     #: recording. The shell owns the file dialog and the pipeline.
     import_requested = Signal()
 
+    #: Emitted when the teacher asks to import one still photo.
+    photo_requested = Signal()
+
+    #: Emitted when the teacher asks for the assisted analysis of
+    #: the current video. Nothing is sent before this signal.
+    assisted_requested = Signal()
+
     #: Emitted when the teacher asks to draft from a transcript
     #: file instead (the fallback when a recording's speech cannot
     #: be read on this computer). The shell owns the pipeline.
@@ -91,11 +98,19 @@ class AuthoringPanel(QWidget):
         self.tracker_combo.addItem("TRACKER: CLICK (SAM 2.1)", "sam")
         import_row.addWidget(self.tracker_combo)
         self.import_button = QPushButton("⇓  IMPORT DEMONSTRATION VIDEO")
+        self.import_button.setObjectName("primary")
         self.import_button.setFont(mono_font(10, bold=True))
         self.import_button.setIcon(make_icon("import", 18))
         self.import_button.setIconSize(QSize(18, 18))
         self.import_button.clicked.connect(self.import_requested.emit)
         import_row.addWidget(self.import_button)
+        self.photo_button = QPushButton("⇓  IMPORT PHOTO")
+        self.photo_button.setObjectName("primary")
+        self.photo_button.setFont(mono_font(10, bold=True))
+        self.photo_button.setIcon(make_icon("import", 18))
+        self.photo_button.setIconSize(QSize(18, 18))
+        self.photo_button.clicked.connect(self.photo_requested.emit)
+        import_row.addWidget(self.photo_button)
         self.transcript_button = QPushButton("⇓  USE A TRANSCRIPT FILE")
         self.transcript_button.setFont(mono_font(10, bold=True))
         self.transcript_button.setIcon(make_icon("file", 18))
@@ -110,6 +125,23 @@ class AuthoringPanel(QWidget):
         self.import_status_label.setWordWrap(True)
         import_row.addWidget(self.import_status_label, stretch=1)
         layout.addLayout(import_row)
+
+        assisted_row = QHBoxLayout()
+        self.assisted_button = QPushButton("ASK CLAUDE TO ANALYSE THIS VIDEO")
+        self.assisted_button.setFont(mono_font(10, bold=True))
+        self.assisted_button.clicked.connect(self.assisted_requested.emit)
+        assisted_row.addWidget(self.assisted_button)
+        self.assisted_note_label = QLabel(
+            "FRAMES FROM THIS VIDEO WILL BE SENT FOR ANALYSIS "
+            "IF YOU ASK."
+        )
+        self.assisted_note_label.setFont(mono_font(9))
+        self.assisted_note_label.setStyleSheet(f"color: {MUTED};")
+        self.assisted_note_label.setWordWrap(True)
+        assisted_row.addWidget(self.assisted_note_label, stretch=1)
+        layout.addLayout(assisted_row)
+        self.assisted_button.setVisible(False)
+        self.assisted_note_label.setVisible(False)
 
         body = QHBoxLayout()
         self.step_list = QListWidget()
@@ -256,6 +288,13 @@ class AuthoringPanel(QWidget):
 
     def show_import_status(self, text: str) -> None:
         self.import_status_label.setText(text)
+
+    def set_assisted_offer(self, visible: bool) -> None:
+        """Show or hide the assisted-analysis offer. The host
+        re-derives this from the current project's own record on
+        every project switch, exactly like the import status."""
+        self.assisted_button.setVisible(bool(visible))
+        self.assisted_note_label.setVisible(bool(visible))
 
     def tracker_choice(self) -> str:
         """Which tracker the import should use: ``colour`` (the

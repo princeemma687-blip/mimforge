@@ -1,7 +1,22 @@
 # Mimforge
 
+**Mimforge Studio designs the machine; QNX runs it.**
+
 **Teachers demonstrate. Students watch once — then the apparatus is packed away.
 Mimforge turns one demonstration into a machine that can teach it again, safely.**
+
+The control system Mimforge generates for a machine is a **full QNX
+control system**: a machine-controller process and an **independent
+safety-monitor process** talking over **native QNX message passing**,
+with a **`/dev/mimforge` resource manager**, SCHED_FIFO scheduling
+(monitor 60, heartbeat 51, control 50), and a latching safety
+protocol — all under `qnx/`, host-verified by **220 checks, 0
+failures** (93 timing + 127 safety, including fault injection
+between two real processes). Status, stated plainly:
+**host-verified; the QNX target files are written against the QNX
+8.0 API but have not been compiled with qcc and have not been
+executed on QNX or under QEMU — the on-target QEMU evidence step is
+pending the QNX SDP 8.0 session** (see `qnx/README.md`).
 
 Mimforge is a Windows-first, offline-first desktop application that creates
 **teaching machines** from videos of teachers demonstrating practicals and
@@ -107,9 +122,18 @@ engine), transcript-to-template step segmentation with an offline
 drafting fallback (Muse Spark advisor optional, never required), and
 the teacher authoring editor (approve / reject / edit each draft step).
 
-**Phase 5 (QNX) — controller (done, in parallel).** The timing
-controller in C under `qnx/` (host build + 93-check test suite); the
-QEMU / SDP cross-build step is still to be run on the Windows host.
+**Phase 5 (QNX) — full control system (host-verified).** The
+two-process QNX control system in C under `qnx/`: timing controller
++ independent safety monitor over native message passing, the
+`/dev/mimforge` resource manager, SCHED_FIFO priorities, and the
+220-check host suite (93 timing + 127 safety, fault injection
+included). The signed package the app exports now carries the full
+system for the designed machine — controller configuration,
+independent safety-monitor configuration (speed cap and heartbeat
+derived from the design's own safety parameters), the
+safety-protocol definitions, and the Makefile.qnx build/run route.
+The SDP cross-build + QEMU evidence step is still pending Prince's
+myQNX sign-in session.
 
 **Phase 3 — gantry CAD + BOM (done).** Parametric bench gantry via
 build123d (STEP re-import verified), three-tier bill of materials
@@ -141,10 +165,11 @@ Windows build script + Inno Setup installer script
 (`setup/build-windows.ps1`, `setup/mimforge.iss`), packaging doc
 with honest verification status. Submission: Devpost draft +
 checklist (`docs/SUBMISSION.md`) and the demo-video script
-(`docs/DEMO_VIDEO_SCRIPT.md`). **Phase 5 (QNX) stays parked:**
-the SDP 8.0 install + first real `qcc` cross-build + QEMU run
-need Prince's one-time myQNX sign-in; the C controller, host
-build and 93-check suite are done and in the repo.
+(`docs/DEMO_VIDEO_SCRIPT.md`). **Phase 5 (QNX) evidence stays
+pending:** the SDP 8.0 install + first `qcc` cross-build + QEMU
+run need Prince's one-time myQNX sign-in; the full two-process
+C control system, its host build and its 220-check suite are
+done and in the repo.
 
 **Full spec audit (2026-11-26, done).** Every panel wired to its
 engine and click-tested; the seven engine-only features surfaced
@@ -206,15 +231,63 @@ python -m pytest              # the full acceptance suite
 
 ## QNX target
 
-The timing-critical controller loop exists as portable C under
-`qnx/`: a generic kernel (cycle counting, watchdogs, latching
-E-stop) with a host build and a 93-check test suite that runs
-anywhere (`make -C qnx`), plus `Makefile.qnx` for the SDP 8.0
-cross-build. The cross-build and the QEMU run are the one step
-still outstanding: they need the free QNX SDP 8.0 installed from a
-signed-in myQNX session (see `qnx/README.md`). Only the controller
-loop targets QNX — by design; the desktop app itself never needs
-QNX to run.
+Mimforge Studio designs the machine; QNX runs it. The machine's
+control system is portable C under `qnx/`, in three layers:
+
+- **Timing controller** — a generic cycle-counting/timing kernel
+  (watchdogs, plausibility window, latching monitored stop).
+- **Two-process safety architecture** — the controller process
+  runs the machine; a separate, independent safety-monitor
+  process holds the 250 mm/s speed cap (the design's own safety
+  limit) and the stop authority. They talk over native QNX
+  message passing (requests `MsgSend`/`MsgReceive`/`MsgReply`,
+  heartbeats as pulses): `MOTION_START` before motion, heartbeat
+  pulses during it, `MOTION_END` after it. The monitor validates
+  every motion command, supervises the heartbeat (deadline 3x the
+  declared interval), and latches a stop on its own. Scheduling
+  is SCHED_FIFO: monitor 60, heartbeat thread 51, control thread
+  50, simulated-gate thread 45, resource-manager thread 40.
+- **Resource manager** — the controller registers
+  `/dev/mimforge` and serves `devctl()` commands (set target,
+  read state, trigger stop).
+
+Host build and tests run anywhere (`make -C qnx`): **220 checks,
+0 failures** (93 timing + 127 safety), including fault injection
+between two real host processes — a controller killed mid-motion
+latches `CONTROLLER_LOST`, an out-of-envelope command latches
+`ENVELOPE`, a heartbeat stall latches `HEARTBEAT_LOST`. That is
+host verification of the logic and the protocol. `Makefile.qnx`
+documents the SDP 8.0 cross-build route (QNX 8.0, x86_64 QEMU
+target, `qcc`). The cross-build and the QEMU run are the one step
+still outstanding — pending the free QNX SDP 8.0 install in a
+signed-in myQNX session (see `qnx/README.md`). The desktop app is
+the design studio and operator console for this QNX system; the
+machines themselves are specified to run their control on QNX,
+with the Linux/Python controller as the non-QNX fallback the
+licence note in `qnx/README.md` describes.
+
+## Competitive specification — QNX Global Hackathon 2026
+
+Drawn only from the project's competitive-landscape research
+(2026-11-28). Honest hedges kept: **2,824 was the registrant
+count verified live on Devpost on 28 Nov 2026 — registrants, not
+submissions; the 2026 project gallery was unpublished**, so no
+submission count exists. Every Mimforge claim below is true of
+the shipped code, with host verification labelled as such.
+
+| | Mimforge | wamr-qnx | QNX SensorHub | relmw-qnx | rtcollector-qnx | Sentinel for QNX |
+|---|---|---|---|---|---|---|
+| Shape | Design studio (Windows app) that generates a full QNX control system for a teaching machine | WebAssembly Micro Runtime ported to QNX 8.0, with a QNX-native binding library for Wasm modules | QNX-native virtual-sensor resource manager | 1 kHz zero-allocation safety shield for robot manipulation | C11 telemetry collector running on QNX (Basekick Labs, a company/team) | Python host tool auditing QNX image buildfiles/startup scripts, with auto-fix |
+| Category | Robotics & Medical | Open-Source Ports / low-level grade depth | Low-level Software | Robotics & Medical | Developer Tooling | Host tool |
+| QNX-native mechanisms | Two processes over native message passing (MsgSend/MsgReceive/MsgReply, heartbeat pulses); `/dev/mimforge` resource manager with devctl; SCHED_FIFO 60/51/50/45/40 — **host-verified; QNX transport/resmgr code written, not compiled** | `name_attach`, `MsgReceive`/`MsgReply`, `name_open`/`MsgSend`, pulse timers, `CLOCK_MONOTONIC`, `SCHED_FIFO` exposed to Wasm modules | `resmgr_attach`, `dispatch_create`, `iofunc_*`; `/dev/sensor0`/`/dev/sensor1`; devctl configuration; threshold pulses; POSIX timer; bootable IFS via `mkifs` | `MsgReceivePulse` loop; `/dev/relmw` resource manager; HAM self-healing of a crashed driver; `secpol` policy; `slog2` | Kernel trace via `libtracelog`/`libtraceparser` for per-thread scheduling latency; `/dev/rtcollector` resource manager | Its QNX proof is `qcc` cross-compiling a real QNX binary |
+| On-target evidence (as published by each project) | **None yet — pending the SDP session.** Host: 220 checks, 0 failures, incl. two-process fault injection | QNX 8.0 x86_64 image via `mkqnximage` booted in QEMU; upstream unit tests 133/137 passing on target; ~1 ms task jitter (~26 µs median at priority 50 vs ~999 µs at priority 10) | Verified booting under QEMU aarch64 on 16 Nov 2026 (sensors simulated) | Its own "Engineering Honesty Notice" states much verification is host simulation against QNX API stubs, with live QEMU execution script-automated rather than shown as completed hardware timing | Runs on Raspberry Pi 4 and QEMU | QEMU boot described as a separate manual validation step, not part of the demo script |
+| Safety story | Independent safety-monitor process holds the cap + stop authority; three latched fault scenarios host-verified (CONTROLLER_LOST / ENVELOPE / HEARTBEAT_LOST) | not published | not published | Safety shield is the product; HAM restarts a crashed driver | not published | Audits for production-unsafe settings |
+
+Mimforge's gap is stated in its own row: the deep QNX
+architecture is built and host-verified, and the on-target QEMU
+evidence is the pending step — the same step Sentinel's page
+concedes is separate, and that relmw-qnx's honesty notice flags
+in its own verification.
 
 ## Licence
 

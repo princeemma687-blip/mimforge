@@ -1,10 +1,14 @@
 # QNX Global Hackathon — submission package (draft, Phase 6.3)
 
-**Status: DRAFT — do not submit yet.** The app build is complete;
-two items remain before submission: (1) the QNX SDP 8.0 install +
-first real `qcc` cross-build + QEMU run (needs Prince's one-time
-myQNX sign-in — Phase 5, parked), and (2) the demo video recording
-(on Prince's Windows laptop, script in `docs/DEMO_VIDEO_SCRIPT.md`).
+**Mimforge Studio designs the machine; QNX runs it.**
+
+**Status: DRAFT — do not submit yet.** The app build and the full
+QNX control system are complete and host-verified (220 host
+checks, 0 failures); two items remain before submission: (1) the
+QNX SDP 8.0 install + first `qcc` cross-build + QEMU run (needs
+Prince's one-time myQNX sign-in — the on-target evidence step,
+pending), and (2) the demo video recording (on Prince's Windows
+laptop, script in `docs/DEMO_VIDEO_SCRIPT.md`).
 Prince registers and submits himself from 10 December 2026 (age
 rule: 18+ at entry). Internal submit-by date: **14 December 2026**
 (deadline 15 Dec 2026, 2:00 pm ET = 20:00 WAT).
@@ -45,22 +49,42 @@ safely.
 > A conical swing is flagged with the examiner's own diagnosis;
 > a seeded length error is caught and auto-corrected.
 >
-> **QNX evidence:** the timing-critical controller — the
-> release / count / time loop — is implemented in C in `qnx/`,
-> with a host build and a 93-check test suite passing. It is
-> cross-built with the free QNX SDP 8.0 and run under QEMU from
-> the Windows app, which builds, deploys and tests the target
-> and ingests its timing log (host-tool route). The timing log
-> with measured jitter is in `qnx/` (pending the SDP install
-> step — see below).
+> **QNX evidence:** the machine's control system is a full QNX
+> control system in C in `qnx/`, in three layers: a generic
+> timing controller; a **two-process safety architecture** — a
+> machine-controller process and an **independent
+> safety-monitor process** over **native QNX message passing**
+> (MsgSend / MsgReceive / MsgReply, heartbeats as pulses), the
+> monitor holding the 250 mm/s speed cap and the stop authority,
+> validating every motion command and supervising the heartbeat
+> (deadline 3x the declared 100 ms interval); and a **resource
+> manager, `/dev/mimforge`**, serving devctl commands (set
+> target, read state, trigger stop). Scheduling is SCHED_FIFO:
+> monitor 60, heartbeat thread 51, control thread 50,
+> simulated-gate thread 45, resource-manager thread 40. Host
+> verification: **220 checks, 0 failures** (93 timing + 127
+> safety), including fault injection between two real host
+> processes — a controller killed mid-motion latches
+> `CONTROLLER_LOST`, an out-of-envelope command latches
+> `ENVELOPE`, a heartbeat stall latches `HEARTBEAT_LOST`. The
+> signed package the app exports carries the full system for
+> the designed machine (controller + monitor configurations
+> derived from the design's own safety parameters, the
+> safety-protocol definitions, the Makefile.qnx build/run
+> route). **Stated plainly: host-verified only. The QNX target
+> files are written against the QNX 8.0 API but have not been
+> compiled with qcc and have not been executed on QNX or under
+> QEMU; the on-target QEMU evidence step is pending the SDP
+> install session — see below.**
 >
-> **What QNX is for, honestly:** the product does not need QNX
-> to run — the V1 machines can run the Linux/Python controller.
-> QNX is where the deterministic part lives: the release/count/
-> time loop is a real real-time workload, and the hackathon is
-> the deadline that forced V1 to exist. Only the controller loop
-> is ported, by design; porting the whole app would sink the
-> deadline.
+> **What QNX is for, honestly:** Mimforge Studio designs the
+> machine; QNX runs it. The desktop app is the design studio
+> and operator console; the deterministic, safety-critical
+> control — the part that must not be late and must stop when
+> anything misbehaves — is the QNX system above. Shipped
+> machines can fall back to the Linux/Python controller (the
+> QNX SDP free licence is non-commercial; that decision is the
+> owner's, per `qnx/README.md`).
 >
 > Built for Nigerian schools first: offline-first, lean mode for
 > Core i3 / 4 GB machines, $0 services throughout, Apache-2.0.
@@ -95,8 +119,10 @@ cd qnx && make test
 - [x] Public repo, OSI licence visible (Apache-2.0, `LICENSE`)
 - [x] Build/run instructions state QNX version (8.0), QEMU target,
       toolchain (`qcc` via SDP 8.0) — in `qnx/README.md`
-- [x] QNX evidence in repo: `qnx/` C controller + host build +
-      93-check test suite (all passing, `make test`)
+- [x] QNX evidence in repo: `qnx/` full C control system
+      (two processes, native message passing, `/dev/mimforge`
+      resource manager) + host build + 220-check test suite
+      (all passing, `make test`) — host-verified, labelled as such
 - [ ] QNX cross-build + QEMU run with measured timing log
       (Phase 5 — needs Prince's myQNX sign-in; then `qnx/` log
       file is linked here)
@@ -113,9 +139,26 @@ cd qnx && make test
 | Recovered constant, MuJoCo gantry sim | 9.796 (−0.14%), slope 4.030 | Phase 4, test T4.2 |
 | Real-footage tracker coverage | 100% (600/600 frames, 0 gaps) | `experiments/real_footage_track.py` |
 | Test suite | 120 tests passing | `pytest` |
-| QNX C controller checks | 93 checks passing | `qnx/tests/`, `make test` |
+| QNX C control-system checks (host) | 220 checks passing, 0 failures (93 timing + 127 safety) | `qnx/tests/`, `make test` |
+| QNX fault injection (host, two real processes) | 3 latched scenarios: CONTROLLER_LOST / ENVELOPE / HEARTBEAT_LOST | `qnx/tests/test_safety.c`, `qnx/README.md` |
 | Allow-list checker | fails 12 seeded malicious samples | `tests/test_allowlist.py` |
-| QNX timing jitter | **TBD — pending QEMU run** | Phase 5 |
+| QNX timing jitter (on target) | **TBD — pending the QEMU evidence step in the SDP session** | Phase 5 |
 
 No number in the submission text is invented: anything marked TBD
 stays TBD until the QEMU run measures it.
+
+## Competitive specification (research, 2026-11-28)
+
+Source: the project's competitive-landscape research report
+only. Hedges kept: **2,824 was the registrant count verified
+live on Devpost on 28 Nov 2026 — registrants, not submissions;
+the 2026 project gallery was unpublished**, so no submission
+count exists. Mimforge claims are true of the shipped code,
+host verification labelled.
+
+| | Mimforge | wamr-qnx | QNX SensorHub | relmw-qnx | rtcollector-qnx | Sentinel for QNX |
+|---|---|---|---|---|---|---|
+| Shape | Design studio generating a full QNX control system for a teaching machine | Wasm runtime ported to QNX 8.0 + QNX-native Wasm binding library | QNX-native virtual-sensor resource manager | 1 kHz zero-allocation safety shield for robot manipulation | C11 on-QNX telemetry collector (Basekick Labs) | Python host tool auditing QNX image buildfiles, with auto-fix |
+| Category | Robotics & Medical | Open-Source Ports / low-level grade | Low-level Software | Robotics & Medical | Developer Tooling | Host tool |
+| QNX-native mechanisms | Two processes, native message passing + heartbeat pulses; `/dev/mimforge` resmgr/devctl; SCHED_FIFO 60/51/50/45/40 — host-verified; target transport/resmgr written, not compiled | `name_attach`, MsgReceive/MsgReply, `name_open`/MsgSend, pulse timers, SCHED_FIFO for Wasm modules | `resmgr_attach`/`iofunc_*`, `/dev/sensor0`/`/dev/sensor1`, devctl, threshold pulses, `mkifs` IFS | `MsgReceivePulse` loop, `/dev/relmw` resmgr, HAM, `secpol`, `slog2` | `libtracelog`/`libtraceparser` kernel trace, `/dev/rtcollector` resmgr | `qcc` cross-compilation of a real QNX binary as its QNX proof |
+| On-target evidence (as published) | None yet — pending SDP session; host 220/220 incl. fault injection | QEMU x86_64 via `mkqnximage`; upstream tests 133/137 on target; ~26 µs median jitter at priority 50 | Verified booting under QEMU aarch64, 16 Nov 2026 | Own honesty notice: much verification is host simulation vs API stubs; live QEMU execution script-automated rather than shown | Raspberry Pi 4 and QEMU | QEMU boot a separate manual validation step, not part of the demo script |

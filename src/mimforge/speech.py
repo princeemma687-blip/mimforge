@@ -317,6 +317,38 @@ _G2P_RULES: list[tuple[str, list[str]]] = [
     ("w", ["w"]), ("x", ["k", "s"]), ("z", ["z"]),
 ]
 
+# ------------------------------------------------------- phonemizer cache
+#
+# Building a LexiconPhonemizer re-reads and re-parses the voice's
+# lexicon JSON (~2 s per 9-step lesson in the baseline profile,
+# paid once per synthesize call by the Kokoro engine). The
+# phonemizer is read-only after construction, so one instance per
+# voice directory is cached at module level and shared by every
+# engine. Cache key: the voice directory's absolute path string
+# (``str(Path(voice_dir).resolve())``) -- two spellings of the
+# same directory share one entry, different voice directories
+# never collide. A plain dict + lock is thread-safe enough for
+# this app's usage (construction is idempotent; the lock only
+# prevents duplicate concurrent builds).
+
+import threading as _threading
+
+_PHONEMIZER_CACHE: dict[str, "LexiconPhonemizer"] = {}
+_PHONEMIZER_CACHE_LOCK = _threading.Lock()
+
+
+def _phonemizer_for_voice_dir(voice_dir: Path) -> "LexiconPhonemizer":
+    """The shared :class:`LexiconPhonemizer` for ``voice_dir``,
+    built on first use and returned identically thereafter."""
+    key = str(Path(voice_dir).resolve())
+    with _PHONEMIZER_CACHE_LOCK:
+        cached = _PHONEMIZER_CACHE.get(key)
+        if cached is None:
+            cached = LexiconPhonemizer.from_voice_dir(Path(voice_dir))
+            _PHONEMIZER_CACHE[key] = cached
+        return cached
+
+
 _TOKEN_RE = re.compile(
     r"(?P<num>\d+(?:\.\d+)?)(?P<ord>st|nd|rd|th)?(?P<pct>\s?%)?"
     r"|(?P<word>[A-Za-z]+(?:['’][a-z]+)?)"
@@ -467,7 +499,7 @@ class PiperEngine:
             return
         import onnxruntime as ort
 
-        self._phonemizer = LexiconPhonemizer.from_voice_dir(self.voice_dir)
+        self._phonemizer = _phonemizer_for_voice_dir(self.voice_dir)
         self._session = ort.InferenceSession(
             str(self.voice_dir / "model.onnx"),
             providers=["CPUExecutionProvider"],
@@ -579,7 +611,7 @@ class KokoroEngine:
         voice_dir = resources.piper_voice_dir()
         if voice_dir is None:
             raise SpeechUnavailable("No phoneme lexicon available.")
-        phonemizer = LexiconPhonemizer.from_voice_dir(voice_dir)
+        phonemizer = _phonemizer_for_voice_dir(voice_dir)
         style_table = np.frombuffer(
             (self.model_dir / "voices" / "af_heart.bin").read_bytes(),
             dtype=np.float32,

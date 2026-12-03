@@ -406,7 +406,13 @@ class MachineViewWidget(QWidget):
         self._force_fallback = force_fallback
         self._renderer: MachineRenderer | None = None
         self._renderer_failed = False
-        self._scale_index = 0
+        # Start at the SMALLEST render scale (0.5): the baseline
+        # profile showed full-scale 640x480 frames cost ~112 ms
+        # under contention vs ~20 ms at half scale, and the old
+        # start-at-1.0 paid those slow frames first and only then
+        # adapted down. _adapt_scale steps the scale back UP
+        # toward 1.0 when measured frames are comfortably fast.
+        self._scale_index = len(_SCALE_STEPS) - 1
         self._frame_ema_ms: float | None = None
         self._good_ticks = 0
         self._clock = QTimer(self)
@@ -682,7 +688,7 @@ class MachineViewWidget(QWidget):
             self._scale_index += 1
             self._renderer = None
             self._good_ticks = 0
-        elif self._frame_ema_ms < 10.0 and self._scale_index > 0:
+        elif self._frame_ema_ms < 8.0 and self._scale_index > 0:
             self._good_ticks += 1
             if self._good_ticks >= 60:
                 self._scale_index -= 1

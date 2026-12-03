@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QPlainTextEdit,
     QPushButton,
-    QStackedLayout,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -143,6 +143,7 @@ class ProjectsPanel(QWidget):
         self.title_edit.setPlaceholderText("Project title")
         layout.addWidget(self.title_edit)
         self.create_button = QPushButton("＋  CREATE PROJECT")
+        self.create_button.setObjectName("primary")
         self.create_button.setFont(mono_font(10, bold=True))
         self.create_button.clicked.connect(self._on_create)
         layout.addWidget(self.create_button)
@@ -643,18 +644,24 @@ class DesignPanel(QWidget):
             view_row.addWidget(button)
         view_row.addStretch(1)
         layout.addLayout(view_row)
-        self.views = QStackedLayout()
+        # A QStackedWidget (a real widget) — NOT a QStackedLayout:
+        # the bare stacked layout reported a (0, 0) size hint inside
+        # this vbox, was allocated no height, and the widgets below
+        # painted over the views (caught by the 2026-12-03 pre-ship
+        # screenshot audit; regression-tested in test_upgrade_ui).
+        self.views = QStackedWidget()
         self.elevation = GantryElevationView()
         self.wiring_view = WiringView()
         self.panel_view = PanelLayoutView()
         self.views.addWidget(self.elevation)
         self.views.addWidget(self.wiring_view)
         self.views.addWidget(self.panel_view)
-        layout.addLayout(self.views)
+        layout.addWidget(self.views, stretch=1)
         self.view_buttons["elevation"].setChecked(True)
         self.build_it_button = QPushButton(
             "▶  BUILD IT — STEP-BY-STEP COUPLING"
         )
+        self.build_it_button.setObjectName("primary")
         self.build_it_button.setFont(mono_font(11, bold=True))
         self.build_it_button.setIcon(make_icon("build", 20))
         self.build_it_button.setIconSize(QSize(20, 20))
@@ -858,9 +865,18 @@ class DesignPanel(QWidget):
         self._refresh_drawings()
 
 
+#: Graph line colours: the measured data in the app accent, the
+#: fitted line in a clearly different bright amber, on both graphs.
+DATA_COLOR = "#00E5FF"
+FIT_COLOR = "#FFC857"
+
+
 class FitGraphView(QWidget):
     """The fitted graph: the readings as points, the line of best
     fit drawing itself in from the left when a run completes."""
+
+    data_color = DATA_COLOR
+    fit_color = FIT_COLOR
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -896,6 +912,7 @@ class FitGraphView(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt naming
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
         painter.fillRect(self.rect(), self.palette().window().color())
         if len(self._points) < 2:
             painter.setPen(QColor(MUTED))
@@ -922,23 +939,57 @@ class FitGraphView(QWidget):
         def py(y: float) -> float:
             return self.height() - pad - (y - min_y) / span_y * h
 
-        # Fit line, swept in by the progress fraction.
+        # Faint gridlines.
+        grid = QPen(QColor("#262B31"))
+        grid.setWidth(1)
+        painter.setPen(grid)
+        for i in range(1, 4):
+            gx = pad + w * i / 4
+            painter.drawLine(int(gx), pad, int(gx), pad + h)
+            gy = pad + h * i / 4
+            painter.drawLine(pad, int(gy), pad + w, int(gy))
+        # Fit line as a smooth curve evaluated at pixel resolution,
+        # swept in by the progress fraction.
         x_end = min_x + span_x * self._progress
-        line = QPen(QColor(ACCENT))
+        line = QPen(QColor(self.fit_color))
         line.setWidth(2)
         painter.setPen(line)
-        painter.drawLine(
-            int(px(min_x)), int(py(self._slope * min_x + self._intercept)),
-            int(px(x_end)), int(py(self._slope * x_end + self._intercept)),
-        )
-        # Readings as points.
-        painter.setBrush(QColor(TEXT))
+        steps = max(2, int(w))
+        prev = None
+        for i in range(steps + 1):
+            x = min_x + (x_end - min_x) * i / steps
+            point = (px(x), py(self._slope * x + self._intercept))
+            if prev is not None:
+                painter.drawLine(
+                    int(prev[0]), int(prev[1]), int(point[0]), int(point[1])
+                )
+            prev = point
+        # Measured data: a bright line through the readings, in the
+        # accent colour, with the readings themselves as points.
+        ordered = sorted(self._points)
+        data_pen = QPen(QColor(self.data_color))
+        data_pen.setWidth(2)
+        painter.setPen(data_pen)
+        for a, b in zip(ordered, ordered[1:]):
+            painter.drawLine(int(px(a[0])), int(py(a[1])),
+                             int(px(b[0])), int(py(b[1])))
+        painter.setBrush(QColor(self.data_color))
         painter.setPen(Qt.NoPen)
         for x, y in self._points:
             painter.drawEllipse(int(px(x)) - 3, int(py(y)) - 3, 6, 6)
+        # Plain legend: which line is which.
+        painter.setFont(mono_font(8, bold=True))
+        painter.setPen(QColor(self.data_color))
+        painter.drawText(pad, 12, "— MEASURED")
+        painter.setPen(QColor(self.fit_color))
+        painter.drawText(pad + 92, 12, "— FIT")
+        # Muted readout of the fitted line, in plain figures.
         painter.setPen(QColor(MUTED))
         painter.setFont(mono_font(8))
-        painter.drawText(pad, 12, "LINE OF BEST FIT — READINGS AS POINTS")
+        painter.drawText(
+            pad, self.height() - 4,
+            f"FIT: y = {self._slope:.3g} x + {self._intercept:.3g}",
+        )
 
 
 class SimulatePanel(QWidget):
@@ -956,6 +1007,7 @@ class SimulatePanel(QWidget):
         self.project_label = _status("PROJECT: —")
         layout.addWidget(self.project_label)
         self.run_button = QPushButton("▶  RUN VERIFICATION")
+        self.run_button.setObjectName("primary")
         self.run_button.setFont(mono_font(11, bold=True))
         self.run_button.setIcon(make_icon("play", 20))
         self.run_button.setIconSize(QSize(20, 20))

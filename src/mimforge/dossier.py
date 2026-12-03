@@ -33,6 +33,11 @@ from typing import Optional
 from . import risk
 from .assembly import AssemblyPlan, build_assembly_plan
 from .bom import TIERS, Bom, PartsDB
+from .codegen import (
+    QNX_FAULT_SCENARIOS,
+    QNX_PRIORITY_TABLE,
+    qnx_safety_parameters,
+)
 from .delivery import CodeBundle, design_parameters
 from .design import GantryParameters, PLATFORM_ID
 from .risk import RiskAssessment
@@ -48,7 +53,75 @@ __all__ = [
     "build_dossier_html",
     "export_production_document",
     "machine_image_data_uris",
+    "qnx_section_html",
 ]
+
+
+def qnx_section_html() -> str:
+    """The QNX control-system section of the production document.
+
+    Truthful framing only, grounded in the qnx/ tree: two
+    processes over native QNX message passing, the /dev/mimforge
+    resource manager, the SCHED_FIFO priority table from the QNX
+    entry points, and the three host-verified fault-injection
+    scenarios with their latched stop reasons. The section is
+    labelled host-verified, with the on-target QEMU evidence step
+    pending the QNX SDP session; it claims no compile with qcc and
+    no execution on QNX or under QEMU.
+    """
+    params = qnx_safety_parameters()
+    priority_rows = "".join(
+        f"<tr><td>{_esc(name)}</td>"
+        f'<td class="num">{prio}</td></tr>'
+        for name, prio in QNX_PRIORITY_TABLE
+    )
+    fault_rows = "".join(
+        f"<tr><td>{_esc(scenario)}</td><td>{_esc(reason)}</td></tr>"
+        for scenario, reason in QNX_FAULT_SCENARIOS
+    )
+    return f"""
+<h2>QNX CONTROL SYSTEM — HOST-VERIFIED, ON-TARGET PENDING</h2>
+<p><b>Status: host-verified.</b> The on-target QEMU evidence step
+is <b>PENDING the QNX SDP 8.0 session</b>. The QNX target files are
+written against the QNX 8.0 API; they have not been compiled with
+qcc and have not been executed on QNX or under QEMU.</p>
+<p>Mimforge Studio designs the machine; QNX runs it. The control
+system for this machine is two processes over native QNX message
+passing (MsgSend / MsgReceive / MsgReply, heartbeats as pulses):
+a machine controller process that runs the machine, and an
+independent safety-monitor process that never moves anything. The
+monitor holds the speed cap ({params['speed_cap_mm_s']:.0f} mm/s)
+and the stop authority: it validates every motion command
+(MOTION_START before motion, heartbeat pulses during it,
+MOTION_END after it), supervises the controller heartbeat
+(interval {params['heartbeat_interval_ms']} ms, deadline
+{params['heartbeat_deadline_ms']} ms — 3x the declared interval),
+and latches a stop on its own. The first stop reason wins; only a
+deliberate RESET clears the latch.</p>
+<p>The controller also registers the resource manager
+<b>/dev/mimforge</b>: operators set a target, read the state
+snapshot, or trigger a stop with devctl() commands (SET_TARGET,
+GET_STATE, TRIGGER_STOP). A devctl stop stops the local machine
+and notifies the monitor, so both halves latch together. Target
+setting validates against the same cap — defence in depth.</p>
+<h3>SCHEDULING — SCHED_FIFO PRIORITIES</h3>
+<table><thead><tr><th>ROLE</th><th class="num">PRIORITY</th></tr></thead>
+<tbody>{priority_rows}</tbody></table>
+<p class="meta">The safety authority (60) runs strictly above the
+heartbeat thread (51) and the control thread (50), so it can
+preempt the thing it supervises at any moment.</p>
+<h3>FAULT INJECTION — HOST-VERIFIED RESULTS</h3>
+<p>Host verification: 220 checks, 0 failures (93 timing + 127
+safety), including fault injection between two real host
+processes over the host transport:</p>
+<table><thead><tr><th>SCENARIO</th><th>LATCHED STOP REASON</th></tr></thead>
+<tbody>{fault_rows}</tbody></table>
+<p class="meta">The signed package carries this machine's full
+QNX control system: controller configuration, independent
+safety-monitor configuration, the safety-protocol definitions,
+and the QEMU build/run instructions that follow the Makefile.qnx
+route (QNX SDP 8.0, x86_64 QEMU target).</p>
+"""
 
 
 def _esc(text) -> str:
@@ -560,6 +633,7 @@ at this tier: {_money(plan.total_ngn)}.</p>
 <p class="meta">SIGN-OFF: {_esc(signoff)} · DESIGN FINGERPRINT {_esc((assessment.design_fingerprint or '')[:16])}</p>
 <table><thead><tr><th>HAZARD</th><th>SEVERITY / LIKELIHOOD</th><th>CONTROL</th></tr></thead>
 <tbody>{hazards_html}</tbody></table>
+{qnx_section_html()}
 <h2>CONTROLLER CODE</h2>
 {code_summary}
 <h3>DESIGN PARAMETERS</h3>

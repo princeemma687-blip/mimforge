@@ -156,14 +156,26 @@ def iter_frames(
     if not cap.isOpened():
         raise IngestError(f"could not open video {path}")
     fps = float(cap.get(cv2.CAP_PROP_FPS)) or 30.0
+    stride = max(1, int(stride))
     index = 0
     try:
         while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
             if index % stride == 0:
+                # Examined frame: fully decode it.
+                ok, frame = cap.read()
+                if not ok:
+                    break
                 yield index, index / fps, frame
+            else:
+                # Skipped frame: grab() advances the capture
+                # WITHOUT retrieving/decoding the pixels (the
+                # baseline profile showed read() decoding every
+                # frame was 35-39% of colour-track time, for
+                # frames the tracker never looks at). Frame
+                # indices and timestamps of the examined frames
+                # are exactly those of the read()-only version.
+                if not cap.grab():
+                    break
             index += 1
     finally:
         cap.release()
@@ -301,12 +313,29 @@ _MISS_TEXT = {
 def _band_mask(
     frame: np.ndarray, low: np.ndarray, high: np.ndarray
 ) -> np.ndarray:
-    """Binary mask (uint8 0/1) of pixels inside a BGR band."""
-    mask = np.ones(frame.shape[:2], dtype=bool)
-    for c in range(3):
-        channel = frame[:, :, c].astype(np.float32)
-        mask &= (channel >= low[c]) & (channel <= high[c])
-    return mask.astype(np.uint8)
+    """Binary mask (uint8 0/1) of pixels inside a BGR band.
+
+    Implemented with ``cv2.inRange`` (the baseline profile showed
+    the previous per-channel float copies cost ~15% of tracker
+    time plus ~11-15% in ``astype``). Equivalence: frame channels
+    are uint8 integers, so ``low[c] <= v <= high[c]`` for integer
+    ``v`` is exactly ``ceil(low[c]) <= v <= floor(high[c])`` --
+    the integer bounds inRange is fed here. Bounds outside
+    0..255 clamp the same way the float comparisons do (a low
+    below 0 admits 0; a high above 255 admits 255; an empty
+    interval admits nothing).
+    """
+    import cv2
+
+    low_f = np.asarray(low, dtype=np.float64).reshape(-1)[:3]
+    high_f = np.asarray(high, dtype=np.float64).reshape(-1)[:3]
+    low_i = np.ceil(low_f)
+    high_i = np.floor(high_f)
+    if np.any(low_i > high_i) or np.any(high_i < 0) or np.any(low_i > 255):
+        return np.zeros(frame.shape[:2], dtype=np.uint8)
+    lower = np.clip(low_i, 0, 255).astype(np.uint8)
+    upper = np.clip(high_i, 0, 255).astype(np.uint8)
+    return (cv2.inRange(frame, lower, upper) // 255).astype(np.uint8)
 
 
 def _blob_candidates(
@@ -1076,6 +1105,432 @@ def split_period_estimates(intervals: np.ndarray) -> tuple[float, float]:
         return only, only
     half = intervals.size // 2
     return float(intervals[:half].mean()), float(intervals[half:].mean())
+
+
+# ------------------------------------------- performer (dual) tracking
+#
+# Dual tracking (Prince's order, 2026-12-03): a demonstration holds
+# TWO distinct tracks. The ACTION track is the object track above,
+# stored under the record's existing "track" key, unchanged. The
+# PERFORMER track follows the human demonstrator -- a separate
+# series with its own coverage and its own spans, computed
+# SEPARATELY and never blended with the action track's figures.
+# If the performer cannot be separated, or leaves the frame, the
+# performer spans say so plainly, exactly like the action track's
+# failed spans.
+#
+# A performer frame carries the mask's centroid and extent,
+# normalised to 0..1 of the frame size, plus a COARSE facing value:
+# facing is derived from the smoothed horizontal centroid motion
+# (+1 moving right, -1 moving left, 0 still or unknown). It is a
+# motion direction, NOT a head-pose or gaze estimate, and must
+# never be presented as one.
+
+
+@dataclass(frozen=True)
+class PerformerFrame:
+    """One examined frame of the performer track."""
+
+    i: int
+    t: float
+    present: bool
+    cx: float  # centroid, 0..1 of frame width
+    cy: float
+    w: float  # extent, 0..1 of frame width
+    h: float
+    facing: int = 0  # -1 / 0 / +1, coarse motion direction (see above)
+    bridged: bool = False
+
+
+@dataclass(frozen=True)
+class PerformerSpan:
+    """One run of examined frames with a single performer outcome.
+
+    ``status`` is ``"tracked"``, ``"bridged"`` or ``"failed"`` --
+    the same three outcomes as the action track's spans. Spans
+    partition the examined frames of THIS track: every frame the
+    performer tracker looked at belongs to exactly one span."""
+
+    start_i: int
+    end_i: int  # inclusive
+    status: str
+    reason: str = ""
+
+
+@dataclass
+class PerformerTrack:
+    """The demonstrator's track: per-frame presence, centroid and
+    extent, plus this track's own coverage and spans."""
+
+    source: str  # "sam" | "colour"
+    fps: float
+    frames: list[PerformerFrame] = field(default_factory=list)
+    spans: list[PerformerSpan] = field(default_factory=list)
+
+    @property
+    def frames_total(self) -> int:
+        return len(self.frames)
+
+    @property
+    def frames_present(self) -> int:
+        """Frames with a position (measured or bridged)."""
+        return sum(1 for f in self.frames if f.present)
+
+    @property
+    def frames_measured(self) -> int:
+        return sum(1 for f in self.frames if f.present and not f.bridged)
+
+    @property
+    def coverage(self) -> float:
+        """Fraction of examined frames with a position (measured or
+        bridged) -- this track's own number, never blended with the
+        action track's."""
+        if not self.frames:
+            return 0.0
+        return self.frames_present / len(self.frames)
+
+    @property
+    def measured_coverage(self) -> float:
+        if not self.frames:
+            return 0.0
+        return self.frames_measured / len(self.frames)
+
+
+def _performer_failed_reason(
+    start_i: int, measured: dict, examined: list[int]
+) -> str:
+    if not measured or start_i < min(measured):
+        return (
+            "the performer could not be picked out at the start "
+            "of the recording"
+        )
+    if start_i > max(measured):
+        return (
+            "the performer could not be seen again before the "
+            "recording ended — they may have left the frame"
+        )
+    return (
+        "the performer could not be separated from the scene here — "
+        "they may have been hidden or have left the frame"
+    )
+
+
+def assemble_performer_track(
+    measured: dict[int, tuple[float, float, float, float, float]],
+    examined: list[int],
+    fps: float,
+    source: str,
+    max_bridge_frames: int,
+) -> PerformerTrack:
+    """Build a :class:`PerformerTrack` from raw per-frame mask
+    measurements, applying the same honesty rules as the action
+    track: a brief loss (up to ``max_bridge_frames`` examined
+    frames) is bridged by interpolation and its span is marked
+    ``"bridged"``; a longer loss is a ``"failed"`` span with a
+    plain reason and NO invented positions (``present`` is False
+    and the position fields are 0.0). Every examined frame appears
+    exactly once in ``frames`` and in exactly one span.
+
+    ``measured`` maps frame index -> (t, cx, cy, w, h) with the
+    position/extent already normalised to 0..1.
+    """
+    frames: list[PerformerFrame] = []
+    spans: list[PerformerSpan] = []
+    if not examined:
+        return PerformerTrack(source=source, fps=float(fps))
+
+    # Decide each examined frame's outcome, in order.
+    outcomes: dict[int, tuple[str, tuple | None]] = {}
+    measured_idx = sorted(measured)
+    for pos, index in enumerate(examined):
+        if index in measured:
+            outcomes[index] = ("tracked", measured[index])
+            continue
+        prev_m = max((m for m in measured_idx if m < index), default=None)
+        next_m = min((m for m in measured_idx if m > index), default=None)
+        if prev_m is None or next_m is None:
+            outcomes[index] = ("failed", None)
+            continue
+        # Gap length in EXAMINED frames between the measurements.
+        gap = sum(1 for e in examined if prev_m < e < next_m)
+        if gap <= max_bridge_frames:
+            frac = (index - prev_m) / (next_m - prev_m)
+            a, b = measured[prev_m], measured[next_m]
+            interp = tuple(
+                float(a[k] + (b[k] - a[k]) * frac) for k in range(5)
+            )
+            outcomes[index] = ("bridged", interp)
+        else:
+            outcomes[index] = ("failed", None)
+
+    # Coarse facing from smoothed horizontal centroid motion: the
+    # mean step over the neighbouring present frames. A step above
+    # ~0.4% of the frame width per examined frame counts as moving.
+    present_series = [
+        (idx, outcomes[idx][1][1]) for idx in examined if outcomes[idx][1]
+    ]
+    facing_by_index: dict[int, int] = {}
+    for k, (idx, cx) in enumerate(present_series):
+        lo = present_series[max(0, k - 2)][1]
+        hi = present_series[min(len(present_series) - 1, k + 2)][1]
+        span_steps = min(len(present_series) - 1, k + 2) - max(0, k - 2)
+        step = (hi - lo) / span_steps if span_steps else 0.0
+        facing_by_index[idx] = 1 if step > 0.002 else (-1 if step < -0.002 else 0)
+
+    run_status: str | None = None
+    run_start = examined[0]
+    prev_index = examined[0]
+
+    def _close(end_index: int) -> None:
+        if run_status is None:
+            return
+        reason = ""
+        if run_status == "bridged":
+            reason = (
+                "the performer was lost briefly and the position was "
+                "bridged from the motion either side — those frames "
+                "are marked as bridged, not measured"
+            )
+        elif run_status == "failed":
+            reason = _performer_failed_reason(run_start, measured, examined)
+        spans.append(
+            PerformerSpan(
+                start_i=int(run_start),
+                end_i=int(end_index),
+                status=run_status,
+                reason=reason,
+            )
+        )
+
+    for index in examined:
+        status, values = outcomes[index]
+        if values is None:
+            frames.append(
+                PerformerFrame(
+                    i=int(index),
+                    t=float(index / fps) if fps else 0.0,
+                    present=False,
+                    cx=0.0, cy=0.0, w=0.0, h=0.0,
+                    facing=0,
+                )
+            )
+        else:
+            t, cx, cy, w, h = values
+            frames.append(
+                PerformerFrame(
+                    i=int(index),
+                    t=float(t),
+                    present=True,
+                    cx=float(cx), cy=float(cy),
+                    w=float(w), h=float(h),
+                    facing=int(facing_by_index.get(index, 0)),
+                    bridged=(status == "bridged"),
+                )
+            )
+        if status != run_status:
+            _close(prev_index)
+            run_status, run_start = status, index
+        prev_index = index
+    _close(prev_index)
+    return PerformerTrack(
+        source=source, fps=float(fps), frames=frames, spans=spans
+    )
+
+
+def serialise_performer_track(track: PerformerTrack) -> dict:
+    """JSON-safe form of a performer track for a demonstration
+    record, stored under the record's ``"performer_track"`` key --
+    distinct from the action track's ``"track"`` key. The shape is
+    fixed (another workstream consumes it exactly):
+
+    ``{"source", "fps", "frames": [{"i", "t", "present", "cx",
+    "cy", "w", "h", "facing"}], "coverage", "spans": [{"start_i",
+    "end_i", "status", "reason"}]}``
+    """
+    return {
+        "source": str(track.source),
+        "fps": float(track.fps),
+        "frames": [
+            {
+                "i": int(f.i),
+                "t": round(float(f.t), 3),
+                "present": bool(f.present),
+                "cx": round(float(f.cx), 4),
+                "cy": round(float(f.cy), 4),
+                "w": round(float(f.w), 4),
+                "h": round(float(f.h), 4),
+                "facing": int(f.facing),
+            }
+            for f in track.frames
+        ],
+        "coverage": float(track.coverage),
+        "spans": [
+            {
+                "start_i": int(s.start_i),
+                "end_i": int(s.end_i),
+                "status": str(s.status),
+                "reason": str(s.reason),
+            }
+            for s in track.spans
+        ],
+    }
+
+
+def track_performer_colour(
+    path: str | Path, prompt: ColourPrompt, stride: int = 1
+) -> PerformerTrack:
+    """Track the performer by a caller-supplied colour band.
+
+    The performer is a tall figure: among the band's blobs the
+    tracker follows the tall, substantial one by continuity (a
+    constant-velocity prediction, like the action tracker), so a
+    same-colour object elsewhere in frame does not steal the
+    track. Used where a colour band separates the demonstrator,
+    and by the synthetic dual-track tests; the SAM route
+    (``sam_tracker.track_performer``) is the one for footage where
+    no colour band separates the person.
+    """
+    try:
+        import cv2
+    except ImportError as exc:  # pragma: no cover - environment guard
+        raise EngineUnavailable(
+            "OpenCV (opencv-python-headless) is required for tracking"
+        ) from exc
+    info = probe_video(path)
+    fps = info.fps or 30.0
+    width, height = info.width, info.height
+    frame_area = width * height
+    max_bridge = max(2, int(round(_BRIDGE_SECONDS * fps / max(1, stride))))
+    low = np.array(prompt.bgr_low, dtype=np.float64)
+    high = np.array(prompt.bgr_high, dtype=np.float64)
+    measured: dict[int, tuple[float, float, float, float, float]] = {}
+    examined: list[int] = []
+    last_pos: np.ndarray | None = None
+    velocity = np.zeros(2)
+    misses = 0
+    for index, t, frame in iter_frames(path, stride=stride):
+        examined.append(index)
+        if not width:
+            height, width = frame.shape[:2]
+            frame_area = width * height
+        mask = _band_mask(frame, low, high)
+        _n, _labels, stats, centroids = cv2.connectedComponentsWithStats(
+            mask, connectivity=8
+        )
+        candidates = []  # (cx, cy, w, h, area) in pixels
+        for i in range(1, stats.shape[0]):
+            area = float(stats[i, cv2.CC_STAT_AREA])
+            if area < prompt.min_pixels:
+                continue
+            if frame_area and area > 0.65 * frame_area:
+                continue  # the background, not a person
+            bw = float(stats[i, cv2.CC_STAT_WIDTH])
+            bh = float(stats[i, cv2.CC_STAT_HEIGHT])
+            candidates.append(
+                (float(centroids[i][0]), float(centroids[i][1]), bw, bh, area)
+            )
+        chosen = None
+        if candidates:
+            if last_pos is None:
+                # Acquisition: the tall, substantial figure wins --
+                # a person is taller than wide; score rewards height
+                # and area so a wide low object cannot win.
+                def _acq_score(c):
+                    tall = 1.0 if c[3] >= c[2] else 0.25
+                    return c[4] * tall * (c[3] / max(c[2], 1.0))
+
+                chosen = max(candidates, key=_acq_score)
+            else:
+                predicted = last_pos + velocity * (misses + 1)
+                gate = max(60.0, 0.35 * float(np.hypot(width, height)))
+                near = [
+                    c for c in candidates
+                    if float(np.hypot(c[0] - predicted[0], c[1] - predicted[1])) <= gate
+                ]
+                if near:
+                    chosen = min(
+                        near,
+                        key=lambda c: float(
+                            np.hypot(c[0] - predicted[0], c[1] - predicted[1])
+                        ),
+                    )
+        if chosen is None:
+            misses += 1
+            continue
+        cx, cy, bw, bh, _area = chosen
+        if last_pos is not None and misses == 0:
+            inst = np.array([cx - last_pos[0], cy - last_pos[1]])
+            velocity = 0.5 * velocity + 0.5 * inst
+        else:
+            velocity = np.zeros(2)
+        last_pos = np.array([cx, cy])
+        misses = 0
+        measured[index] = (
+            float(t),
+            float(cx / width), float(cy / height),
+            float(bw / width), float(bh / height),
+        )
+    return assemble_performer_track(
+        measured, examined, fps, source="colour",
+        max_bridge_frames=max_bridge,
+    )
+
+
+@dataclass
+class DualTrackResult:
+    """Both tracks from one video: the ACTION track (the existing
+    object track, unchanged) and the PERFORMER track, each with
+    its own coverage. ``to_record()`` gives the demonstration
+    record fragment: the action track under ``"track"`` (the
+    existing key) and the performer under ``"performer_track"``."""
+
+    action: TrackResult
+    performer: PerformerTrack
+
+    def to_record(self) -> dict:
+        return {
+            "track": serialise_track(self.action),
+            "performer_track": serialise_performer_track(self.performer),
+        }
+
+
+def track_dual(
+    path: str | Path,
+    action_prompt: ColourPrompt | None = None,
+    *,
+    action_track: TrackResult | None = None,
+    performer_colour_prompt: ColourPrompt | None = None,
+    performer_segmenter=None,
+    stride: int = 1,
+) -> DualTrackResult:
+    """Track BOTH the action and the performer in one video.
+
+    The action track is :func:`track_object` with ``action_prompt``
+    (or a precomputed ``action_track``), behaviour unchanged. The
+    performer track uses ``performer_colour_prompt`` when one is
+    supplied, otherwise the SAM route in
+    ``sam_tracker.track_performer`` (imported lazily -- that module
+    builds on this one). The two coverages are computed separately
+    and never blended.
+    """
+    if action_track is None:
+        if action_prompt is None:
+            raise ValueError(
+                "track_dual needs an action colour prompt or a "
+                "precomputed action track"
+            )
+        action_track = track_object(path, action_prompt, stride=stride)
+    if performer_colour_prompt is not None:
+        performer = track_performer_colour(
+            path, performer_colour_prompt, stride=stride
+        )
+    else:
+        from .sam_tracker import track_performer
+
+        performer = track_performer(
+            path, stride=stride, segmenter=performer_segmenter
+        )
+    return DualTrackResult(action=action_track, performer=performer)
 
 
 @dataclass

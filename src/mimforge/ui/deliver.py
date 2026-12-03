@@ -22,8 +22,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..codegen import qnx_summary_lines
 from .icons import make_icon
 from .main_window import ACCENT, MUTED, TEXT, mono_font, prose_font
+
+#: The QNX section's text: the two-process architecture, the
+#: /dev/mimforge resource manager, the SCHED_FIFO priority table,
+#: the host-verified fault-injection results, and the plain
+#: host-verified / pending-SDP labels -- all from codegen's single
+#: summary, so the panel cannot drift from the package or dossier.
+QNX_SUMMARY = "\n".join(qnx_summary_lines())
 
 
 def _plate(text: str) -> QLabel:
@@ -121,6 +129,17 @@ class DeliverPanel(QWidget):
         self.code_view.setReadOnly(True)
         self.code_view.setPlainText("No code generated yet.")
         layout.addWidget(self.code_view, stretch=1)
+
+        layout.addWidget(
+            _caption(
+                "QNX CONTROL SYSTEM — TWO PROCESSES, HOST-VERIFIED"
+            )
+        )
+        self.qnx_view = QPlainTextEdit()
+        self.qnx_view.setFont(mono_font(9))
+        self.qnx_view.setReadOnly(True)
+        self.qnx_view.setPlainText(QNX_SUMMARY)
+        layout.addWidget(self.qnx_view, stretch=1)
 
         self.status_label = _status("STATUS: READY")
         layout.addWidget(self.status_label)

@@ -42,8 +42,10 @@ __all__ = [
     "MachineState",
     "MachineTimeline",
     "PartPlacement",
+    "PerformerCue",
     "RobotLayout",
     "RobotState",
+    "build_performer_cues",
     "frame_is_alive",
     "part_layout",
     "renderer_available",
@@ -63,6 +65,11 @@ VIEWS: dict[str, tuple[float, float]] = {
 
 _GATE_RAMP_S = 0.3  # seconds for the release gate to travel open
 _REST_SWING_RAD = 0.30  # held displacement shown for a resting machine
+_GESTURE_WINDOW_S = 1.2  # nominal phase window for open-ended actions
+_LIFT_RISE_M = 0.18  # how far a lift raises the load clear, metres
+_FACING_TURN_RAD = 0.30  # robot turn per unit of performer facing
+_STILL_SPEED = 0.08  # performer centre speed (image units/s) = near-still
+_PRESENT_MIN_S = 0.8  # a still beat at least this long reads as presenting
 
 
 # ------------------------------------------------------------------ states
@@ -117,6 +124,13 @@ class MachineTimeline:
     action_segments: list[tuple[float, float, str]] = field(
         default_factory=list
     )
+    #: The raw performer track dict, when a demonstration record
+    #: carries one (see :func:`build_performer_cues`), and the cues
+    #: derived from it. Empty / ``None`` means no performer track:
+    #: the robot then behaves exactly as the lesson cues and the
+    #: release govern it, unchanged.
+    performer_track: dict | None = None
+    performer_cues: list["PerformerCue"] = field(default_factory=list)
 
     # ---------------------------------------------------------- builders
 
@@ -265,19 +279,58 @@ class MachineTimeline:
         own release governs: hold the load until the release,
         release with the gate, then point at the reference
         position while the machine performs."""
+        action, began, _end = self._segment_at(t_s)
+        return action, began
+
+    def _segment_at(self, t_s: float) -> tuple[str, float, float | None]:
+        """(action, began, ends) for the lesson segment owning
+        ``t_s``; ``ends`` is ``None`` for the gate-derived actions,
+        whose timing the release itself defines."""
         for start, end, action in self.action_segments:
             if start <= t_s < end:
-                return action, start
+                return action, start, end
         if self.action_segments:
-            start, _end, action = self.action_segments[-1]
-            return action, start
+            start, end, action = self.action_segments[-1]
+            return action, start, end
         if math.isinf(self.release_time_s):
-            return "hold", self.start_s
+            return "hold", self.start_s, None
         if t_s < self.release_time_s:
-            return "hold", self.start_s
+            return "hold", self.start_s, None
         if t_s < self.release_time_s + _GATE_RAMP_S:
-            return "release", self.release_time_s
-        return "point", self.release_time_s + _GATE_RAMP_S
+            return "release", self.release_time_s, None
+        return "point", self.release_time_s + _GATE_RAMP_S, None
+
+    # -------------------------------------------------- performer cues
+
+    def set_performer_track(self, track: dict | None) -> None:
+        """Attach a demonstration's performer track (or clear it
+        with ``None``) and rebuild the performer cues from it.
+        See :func:`build_performer_cues` for what the track is --
+        and is not."""
+        self.performer_track = track
+        self.performer_cues = build_performer_cues(track, self.duration_s)
+
+    def _performer_cue_at(self, t_s: float) -> "PerformerCue | None":
+        if not self.performer_cues:
+            return None
+        rel = float(t_s) - self.start_s
+        for cue in self.performer_cues:
+            if cue.start_s <= rel < cue.end_s:
+                return cue
+        return None
+
+    def _performer_frame_at(self, rel_s: float) -> dict | None:
+        """The performer frame nearest ``rel_s`` (track-relative
+        seconds), or ``None`` when the track has no present frame
+        near it."""
+        if not self.performer_track:
+            return None
+        frames = [
+            f for f in self.performer_track.get("frames", []) if f.get("present")
+        ]
+        if not frames:
+            return None
+        return min(frames, key=lambda f: abs(float(f.get("t", 0.0)) - rel_s))
 
     def robot_state_at(self, t_s: float) -> "RobotState":
         """The robot teacher's pose at ``t_s``: its hand target and
@@ -286,19 +339,50 @@ class MachineTimeline:
         where the load is, letting go as the release runs,
         pointing at the load's reference position while readings
         are taken, working at the carriage for adjustments, and
-        standing watch while the machine performs."""
+        standing watch while the machine performs.
+
+        When the timeline carries performer cues (a demonstration
+        record's performer track), the cues govern instead while
+        they cover the instant: the robot presents / points while
+        the performer is present and near-still, and tracks the
+        performer with a watch posture while the performer moves,
+        its facing turned by the performer's coarse facing. With
+        no performer cues the behaviour is exactly the lesson /
+        gate behaviour above."""
         state = self.state_at(t_s)
         layout = robot_layout(self.params)
-        action, began = self._action_at(t_s)
+        cue = self._performer_cue_at(t_s)
+        if cue is not None:
+            return self._performer_pose(t_s, state, layout, cue)
+        action, began, seg_end = self._segment_at(t_s)
+        # Phase through the current segment, 0..1, eased. For the
+        # gate-derived actions the segment is open-ended and the
+        # phase runs over a nominal gesture window.
+        if seg_end is not None and seg_end > began:
+            frac = (t_s - began) / (seg_end - began)
+        else:
+            frac = (t_s - began) / _GESTURE_WINDOW_S
+        frac = min(1.0, max(0.0, frac))
+        ease = frac * frac * (3.0 - 2.0 * frac)
+        load = (state.mass_x_m, 0.0, state.mass_z_m)
+        rest_target = (
+            layout.shoulder_x_m + 0.04,
+            layout.shoulder_y_m,
+            layout.shoulder_z_m
+            - layout.upper_arm_m
+            - layout.forearm_m
+            - layout.gripper_m
+            + 0.05,
+        )
         if action == "hold":
-            target = (state.mass_x_m, 0.0, state.mass_z_m)
+            target = load
             grip = 0.0
         elif action == "release":
             if self.action_segments:
-                frac = (t_s - began) / _GATE_RAMP_S
+                rfrac = (t_s - began) / _GATE_RAMP_S
             else:
-                frac = state.gate_open
-            frac = min(1.0, max(0.0, frac))
+                rfrac = state.gate_open
+            rfrac = min(1.0, max(0.0, rfrac))
             held = self.state_at(began)
             start = (held.mass_x_m, 0.0, held.mass_z_m)
             back = (
@@ -307,9 +391,9 @@ class MachineTimeline:
                 layout.shoulder_z_m - 0.10,
             )
             target = tuple(
-                a + (b - a) * frac for a, b in zip(start, back)
+                a + (b - a) * rfrac for a, b in zip(start, back)
             )
-            grip = frac
+            grip = rfrac
         elif action == "point":
             target = (
                 state.carriage_x_m,
@@ -324,17 +408,132 @@ class MachineTimeline:
                 state.pivot_z_m - 0.07,
             )
             grip = 0.45
-        else:  # watch / rest -- hand low at its side, attending
+        elif action == "lift":
+            # Take the load's weight and raise it clear: the hand
+            # starts on the load and rises steadily, grip closed.
             target = (
-                layout.shoulder_x_m + 0.04,
-                layout.shoulder_y_m,
-                layout.shoulder_z_m
-                - layout.upper_arm_m
-                - layout.forearm_m
-                - layout.gripper_m
-                + 0.05,
+                load[0] + 0.04 * ease,
+                0.0,
+                load[2] + _LIFT_RISE_M * ease,
+            )
+            grip = 0.05 * (1.0 - ease)
+        elif action == "place":
+            # The inverse of lift: start raised, descend onto the
+            # reference position, and only open the grip once the
+            # load is set down.
+            target = (
+                load[0] + 0.04 * (1.0 - ease),
+                0.0,
+                load[2] + _LIFT_RISE_M * (1.0 - ease),
+            )
+            grip = 0.85 * min(1.0, max(0.0, (frac - 0.6) / 0.4))
+        elif action == "tilt":
+            # A pour-style arc: the hand lifts the load a little
+            # and swings it through a tipping arc, then returns.
+            # The render arm has no wrist-roll joint, so the tilt
+            # is honestly carried by the hand's arc itself.
+            arc = math.sin(math.pi * frac)
+            target = (
+                load[0] + 0.10 * arc,
+                0.0,
+                load[2] + 0.07 + 0.05 * arc,
+            )
+            grip = 0.05
+        elif action == "press":
+            # Down onto the work, hold the pressure, and lift off:
+            # a full down-and-back stroke inside one segment.
+            stroke = math.sin(math.pi * frac)
+            anchor = (
+                state.carriage_x_m,
+                0.0,
+                state.pivot_z_m - state.length_m,
+            )
+            target = (
+                anchor[0],
+                0.0,
+                anchor[2] + 0.13 * (1.0 - stroke),
+            )
+            grip = 0.5 - 0.3 * stroke
+        elif action == "present":
+            # Two phases in one segment: first reach to the load,
+            # then turn and present it toward the audience (the
+            # robot's front, +Y, raised, grip easing open).
+            present_at = (
+                layout.shoulder_x_m - 0.10,
+                layout.shoulder_y_m + 0.16,
+                layout.shoulder_z_m + 0.05,
+            )
+            if frac < 0.5:
+                p = frac / 0.5
+                p = p * p * (3.0 - 2.0 * p)
+                target = tuple(
+                    a + (b - a) * p for a, b in zip(rest_target, load)
+                )
+                grip = 0.3 - 0.3 * p
+            else:
+                p = (frac - 0.5) / 0.5
+                p = p * p * (3.0 - 2.0 * p)
+                target = tuple(
+                    a + (b - a) * p for a, b in zip(load, present_at)
+                )
+                grip = 0.35 * p
+        else:  # watch / rest -- hand low at its side, attending
+            target = rest_target
+            grip = 0.3
+        return solve_robot_pose(layout, target, grip, action)
+
+    def _performer_pose(
+        self,
+        t_s: float,
+        state: MachineState,
+        layout: "RobotLayout",
+        cue: "PerformerCue",
+    ) -> "RobotState":
+        """The robot's pose under one performer cue. The cue's
+        action is performed like the same lesson action, then the
+        whole target is turned around the shoulder by the
+        performer's coarse facing, so the solved yaw, elbow and
+        hand all follow the facing consistently. A moving
+        performer (a ``watch`` cue) is tracked: the hand's target
+        follows the performer's image position across the
+        machine's span."""
+        span_m = self.params.span_mm / 1000.0
+        if cue.action == "watch":
+            frame = self._performer_frame_at(t_s - self.start_s)
+            cx = float(frame.get("cx", 0.5)) if frame else 0.5
+            target = (
+                (cx - 0.5) * span_m * 0.8,
+                0.0,
+                state.pivot_z_m - state.length_m * 0.6,
             )
             grip = 0.3
+            action = "watch"
+        elif cue.action == "present":
+            target = (
+                layout.shoulder_x_m - 0.10,
+                layout.shoulder_y_m + 0.16,
+                layout.shoulder_z_m + 0.05,
+            )
+            grip = 0.35
+            action = "present"
+        else:  # point -- at the reference position, as a reading beat
+            target = (
+                state.carriage_x_m,
+                0.0,
+                state.pivot_z_m - state.length_m,
+            )
+            grip = 0.2
+            action = "point"
+        if cue.facing:
+            angle = cue.facing * _FACING_TURN_RAD
+            sx, sy = layout.shoulder_x_m, layout.shoulder_y_m
+            dx, dy = target[0] - sx, target[1] - sy
+            cos_a, sin_a = math.cos(angle), math.sin(angle)
+            target = (
+                sx + dx * cos_a - dy * sin_a,
+                sy + dx * sin_a + dy * cos_a,
+                target[2],
+            )
         return solve_robot_pose(layout, target, grip, action)
 
 
@@ -344,7 +543,10 @@ class MachineTimeline:
 #: a teacher standing at a bench machine. Lesson steps speak in
 #: motion primitives (``models.MotionPrimitiveType``); the map
 #: below is the whole translation, and it names no apparatus.
-ROBOT_ACTIONS = ("rest", "hold", "release", "point", "adjust", "watch")
+ROBOT_ACTIONS = (
+    "rest", "hold", "release", "point", "adjust", "watch",
+    "lift", "place", "tilt", "press", "present",
+)
 
 _PRIMITIVE_ACTIONS = {
     "reach": "adjust",
@@ -354,10 +556,113 @@ _PRIMITIVE_ACTIONS = {
     "hold": "hold",
     "oscillate": "watch",
     "read": "point",
-    "pour": "adjust",
+    "pour": "tilt",
+    "tilt": "tilt",
     "rotate": "adjust",
     "cut": "adjust",
+    "lift": "lift",
+    "raise": "lift",
+    "place": "place",
+    "put": "place",
+    "lower": "place",
+    "press": "press",
+    "push": "press",
+    "present": "present",
+    "show": "present",
 }
+
+
+@dataclass(frozen=True)
+class PerformerCue:
+    """One beat of performer-driven robot performance.
+
+    Times are seconds relative to the timeline's start. ``action``
+    is one of :data:`ROBOT_ACTIONS` (``present`` / ``point`` /
+    ``watch`` in practice); ``facing`` is the performer's coarse
+    facing over the beat, -1 / 0 / +1."""
+
+    start_s: float
+    end_s: float
+    action: str
+    facing: int = 0
+
+
+def build_performer_cues(
+    track: dict | None, duration_s: float
+) -> list[PerformerCue]:
+    """Build robot performance cues from a demonstration record's
+    performer track.
+
+    Honest framing: the track is segmentation-derived -- per frame
+    it carries only the performer's image position (``cx``/``cy``),
+    extent (``w``/``h``), presence, and a coarse three-way facing.
+    It is NOT a skeletal pose, and nothing here pretends otherwise:
+    the cues use only presence, centre movement and facing.
+
+    Rules: consecutive present frames are grouped by movement --
+    a group whose centre moves at or above a small speed is a
+    tracking beat (the robot watches, following the performer);
+    a near-still group held for a while is a presenting beat;
+    a shorter still group is a pointing beat. Absent frames make
+    no cue -- the robot falls back to its lesson behaviour there.
+    Cue times are clamped to ``duration_s``; an empty, malformed
+    or absent track yields no cues at all."""
+    if not track or not isinstance(track, dict):
+        return []
+    frames = [
+        f for f in track.get("frames", [])
+        if isinstance(f, dict) and f.get("present")
+    ]
+    if not frames:
+        return []
+    frames.sort(key=lambda f: float(f.get("t", 0.0)))
+    try:
+        fps = float(track.get("fps") or 0.0)
+    except (TypeError, ValueError):
+        fps = 0.0
+    frame_dt = 1.0 / fps if fps > 0 else 0.1
+    duration = max(0.0, float(duration_s))
+
+    # Per-frame movement state: speed of the image centre between
+    # this frame and the previous present frame.
+    moving: list[bool] = [False]
+    for prev, cur in zip(frames, frames[1:]):
+        dt = float(cur.get("t", 0.0)) - float(prev.get("t", 0.0))
+        dist = math.hypot(
+            float(cur.get("cx", 0.5)) - float(prev.get("cx", 0.5)),
+            float(cur.get("cy", 0.5)) - float(prev.get("cy", 0.5)),
+        )
+        speed = dist / dt if dt > 1e-9 else 0.0
+        moving.append(speed >= _STILL_SPEED)
+    if len(moving) > 1:
+        moving[0] = moving[1]  # the first frame has no predecessor
+
+    cues: list[PerformerCue] = []
+    i = 0
+    while i < len(frames):
+        j = i
+        while j + 1 < len(frames) and moving[j + 1] == moving[i]:
+            j += 1
+        group = frames[i:j + 1]
+        start = float(group[0].get("t", 0.0))
+        end = float(group[-1].get("t", 0.0)) + frame_dt
+        if j + 1 < len(frames):
+            end = min(end, float(frames[j + 1].get("t", end)))
+        facings = [int(f.get("facing", 0)) for f in group]
+        facing = max(set(facings), key=facings.count) if facings else 0
+        facing = min(1, max(-1, facing))
+        if moving[i]:
+            action = "watch"
+        elif end - start >= _PRESENT_MIN_S:
+            action = "present"
+        else:
+            action = "point"
+        start_c = min(max(start, 0.0), duration)
+        end_c = min(max(end, 0.0), duration)
+        if end_c > start_c:
+            cues.append(PerformerCue(start_c, end_c, action, facing))
+        i = j + 1
+    return cues
 
 
 def robot_action_for_primitive(name: str) -> str:
@@ -676,67 +981,105 @@ def _ensure_gl_backend() -> None:
 
 _RENDER_XML = """<mujoco model="mimforge_machine_view">
   <option timestep="0.001"/>
+  <visual>
+    <headlight diffuse="0.55 0.55 0.55" ambient="0.35 0.35 0.35"
+               specular="0.35 0.35 0.35"/>
+    <rgba haze="0.12 0.14 0.18 1"/>
+    <quality shadowsize="1024" offsamples="2"/>
+    <map shadowclip="0.6"/>
+  </visual>
+  <asset>
+    <texture name="ground_grid" type="2d" builtin="checker"
+             rgb1="0.085 0.085 0.095" rgb2="0.125 0.125 0.14"
+             width="256" height="256" mark="edge"
+             markrgb="0.19 0.19 0.21"/>
+    <material name="ground" texture="ground_grid" texrepeat="8 8"
+              texuniform="true" specular="0.12"
+              shininess="0.15"/>
+    <material name="bench" rgba="0.13 0.14 0.16 1"
+              specular="0.25" shininess="0.3"/>
+    <material name="steel" rgba="0.42 0.46 0.52 1"
+              specular="0.65" shininess="0.6"/>
+    <material name="steel_dark" rgba="0.36 0.39 0.44 1" specular="0.5" shininess="0.45"/>
+    <material name="steel_light" rgba="0.55 0.58 0.62 1" specular="0.7" shininess="0.65"/>
+    <material name="teal" rgba="0.0 0.55 0.65 1"
+              specular="0.55" shininess="0.5"/>
+    <material name="brass" rgba="0.75 0.6 0.25 1"
+              specular="0.85" shininess="0.8"/>
+    <material name="red" rgba="0.85 0.3 0.2 1"
+              specular="0.45" shininess="0.4"/>
+    <material name="line_mat" rgba="0.8 0.8 0.8 1"
+              specular="0.3" shininess="0.3"/>
+    <material name="cyan_glow" rgba="0.0 0.9 1.0 1"
+              specular="0.4" shininess="0.4" emission="0.3"/>
+  </asset>
   <worldbody>
-    <geom type="plane" size="4 4 0.1" pos="0 0 -0.021" rgba="0.07 0.07 0.08 1"/>
+    <light name="key_light" pos="0.8 -0.9 1.6" dir="-0.3 0.35 -1"
+           diffuse="0.75 0.73 0.70" specular="0.3 0.3 0.3"
+           castshadow="true"/>
+    <light name="fill_light" pos="-0.9 0.7 1.1" dir="0.4 -0.3 -1"
+           diffuse="0.30 0.32 0.36" specular="0.1 0.1 0.1"
+           castshadow="false"/>
+    <geom type="plane" size="4 4 0.1" pos="0 0 -0.021" material="ground"/>
     <geom type="box" size="{bench_half_x} 0.26 0.01" pos="0 0 -0.01"
-          rgba="0.13 0.14 0.16 1"/>
+          material="bench"/>
     <geom type="box" size="{section_half} {section_half} {upright_half_height}"
-          pos="{upright_x} 0 {upright_half_height}" rgba="0.42 0.46 0.52 1"/>
+          pos="{upright_x} 0 {upright_half_height}" material="steel"/>
     <geom type="box" size="{section_half} {section_half} {upright_half_height}"
-          pos="-{upright_x} 0 {upright_half_height}" rgba="0.42 0.46 0.52 1"/>
+          pos="-{upright_x} 0 {upright_half_height}" material="steel"/>
     <geom type="box" size="{section_half} {base_half_depth} {foot_half_height}"
-          pos="{upright_x} 0 {foot_half_height}" rgba="0.36 0.39 0.44 1"/>
+          pos="{upright_x} 0 {foot_half_height}" material="steel_dark"/>
     <geom type="box" size="{section_half} {base_half_depth} {foot_half_height}"
-          pos="-{upright_x} 0 {foot_half_height}" rgba="0.36 0.39 0.44 1"/>
+          pos="-{upright_x} 0 {foot_half_height}" material="steel_dark"/>
     <geom type="box" size="{beam_half} {section_half} {section_half}"
-          pos="0 0 {beam_z}" rgba="0.42 0.46 0.52 1"/>
+          pos="0 0 {beam_z}" material="steel"/>
     <geom type="box" size="0.005 {section_half} 0.04"
-          pos="{sensor_x} 0 {sensor_z}" rgba="0.55 0.58 0.62 1"/>
+          pos="{sensor_x} 0 {sensor_z}" material="steel_light"/>
     <body pos="{carriage_x} 0 0">
       <joint name="carriage_x" type="slide" axis="1 0 0"
              range="-{travel_half} {travel_half}"/>
       <geom type="box"
             size="{carriage_half_x} {section_half} {carriage_half_height}"
-            pos="0 0 {carriage_z}" rgba="0.0 0.55 0.65 1"/>
+            pos="0 0 {carriage_z}" material="teal"/>
       <body pos="0 0 {spool_z}">
         <joint name="spool_rot" type="hinge" axis="0 1 0"/>
         <geom type="cylinder" size="{spool_radius} {spool_half_length}"
-              euler="1.5707963 0 0" rgba="0.75 0.6 0.25 1"/>
+              euler="1.5707963 0 0" material="brass"/>
       </body>
       <body pos="0 0 {gate_z}">
         <joint name="gate_x" type="slide" axis="1 0 0" range="0 0.06"/>
-        <geom type="box" size="0.015 0.01 0.01" rgba="0.85 0.3 0.2 1"/>
+        <geom type="box" size="0.015 0.01 0.01" material="red"/>
       </body>
       <body pos="0 0 {pivot_z}">
         <joint name="swing" type="hinge" axis="0 1 0" range="-1.2 1.2"/>
         <geom name="line" type="cylinder" size="0.0016 {line_half}"
-              pos="0 0 -{line_half}" rgba="0.8 0.8 0.8 1"/>
+              pos="0 0 -{line_half}" material="line_mat"/>
         <geom name="mass" type="sphere" size="0.021"
-              pos="0 0 -{length}" rgba="0.0 0.9 1.0 1"/>
+              pos="0 0 -{length}" material="cyan_glow"/>
       </body>
     </body>
     <body name="robot" pos="{robot_x} {robot_y} 0">
       <geom name="robot_foot_l" type="box" size="0.052 0.02 0.012"
-            pos="-0.012 0.052 0.012" rgba="0.30 0.33 0.38 1"/>
+            pos="-0.012 0.052 0.012" material="steel_dark"/>
       <geom name="robot_foot_r" type="box" size="0.052 0.02 0.012"
-            pos="-0.012 -0.052 0.012" rgba="0.30 0.33 0.38 1"/>
+            pos="-0.012 -0.052 0.012" material="steel_dark"/>
       <geom name="robot_leg_l" type="box" size="0.039 0.03 {robot_leg_half}"
-            pos="0 0.052 {robot_leg_half}" rgba="0.36 0.39 0.44 1"/>
+            pos="0 0.052 {robot_leg_half}" material="steel_dark"/>
       <geom name="robot_leg_r" type="box" size="0.039 0.03 {robot_leg_half}"
-            pos="0 -0.052 {robot_leg_half}" rgba="0.36 0.39 0.44 1"/>
+            pos="0 -0.052 {robot_leg_half}" material="steel_dark"/>
       <geom name="robot_pelvis" type="box" size="0.044 0.048 0.022"
-            pos="0 0 {robot_pelvis_z}" rgba="0.42 0.46 0.52 1"/>
+            pos="0 0 {robot_pelvis_z}" material="steel"/>
       <geom name="robot_torso" type="box"
             size="0.049 0.052 {robot_torso_half}"
-            pos="0 0 {robot_torso_z}" rgba="0.42 0.46 0.52 1"/>
+            pos="0 0 {robot_torso_z}" material="steel"/>
       <geom name="robot_chest" type="box" size="0.004 0.032 0.05"
-            pos="-0.051 0 {robot_chest_z}" rgba="0.0 0.55 0.65 1"/>
+            pos="-0.051 0 {robot_chest_z}" material="teal"/>
       <geom name="robot_neck" type="box" size="0.015 0.015 {robot_neck_half}"
-            pos="0 0 {robot_neck_z}" rgba="0.36 0.39 0.44 1"/>
+            pos="0 0 {robot_neck_z}" material="steel_dark"/>
       <geom name="robot_head" type="box" size="0.038 0.04 0.042"
-            pos="0 0 {robot_head_z}" rgba="0.48 0.52 0.58 1"/>
+            pos="0 0 {robot_head_z}" material="steel_light"/>
       <geom name="robot_visor" type="box" size="0.005 0.028 0.011"
-            pos="-0.041 0 {robot_head_z}" rgba="0.0 0.9 1.0 1"/>
+            pos="-0.041 0 {robot_head_z}" material="cyan_glow"/>
       <body name="robot_arm_yaw" pos="{robot_shoulder_rel_x} 0 {robot_shoulder_z}">
         <joint name="robot_yaw" type="hinge" axis="0 0 1"/>
         <inertial pos="0 0 -0.05" mass="0.05"
@@ -746,25 +1089,25 @@ _RENDER_XML = """<mujoco model="mimforge_machine_view">
                  range="-2.6 2.6"/>
           <geom name="robot_upper_arm" type="box"
                 size="0.014 0.014 {robot_l1_half}"
-                pos="0 0 -{robot_l1_half}" rgba="0.55 0.58 0.62 1"/>
+                pos="0 0 -{robot_l1_half}" material="steel_light"/>
           <body name="robot_forearm" pos="0 0 -{robot_l1}">
             <joint name="robot_elbow" type="hinge" axis="0 1 0"
                    range="-2.8 2.8"/>
             <geom name="robot_forearm_geom" type="box"
                   size="0.012 0.012 {robot_l2_half}"
-                  pos="0 0 -{robot_l2_half}" rgba="0.55 0.58 0.62 1"/>
+                  pos="0 0 -{robot_l2_half}" material="steel_light"/>
             <geom name="robot_gripper_base" type="box"
                   size="0.016 0.016 0.011"
-                  pos="0 0 -{robot_grip_base_z}" rgba="0.85 0.3 0.2 1"/>
+                  pos="0 0 -{robot_grip_base_z}" material="red"/>
             <geom name="robot_finger_fixed" type="box"
                   size="0.004 0.003 0.017"
-                  pos="0 0.014 -{robot_finger_z}" rgba="0.85 0.3 0.2 1"/>
+                  pos="0 0.014 -{robot_finger_z}" material="red"/>
             <body name="robot_finger" pos="0 -0.014 -{robot_l2}">
               <joint name="robot_grip" type="slide" axis="0 1 0"
                      range="-0.02 0"/>
               <geom name="robot_finger_geom" type="box"
                     size="0.004 0.003 0.017"
-                    pos="0 0 -0.017" rgba="0.85 0.3 0.2 1"/>
+                    pos="0 0 -0.017" material="red"/>
             </body>
           </body>
         </body>
@@ -913,12 +1256,40 @@ class MachineRenderer:
         self._camera = mujoco.MjvCamera()
         height_m = params.height_mm / 1000.0
         span_m = params.span_mm / 1000.0
-        # Framed a touch wider and right-shifted from Stage 1: the
-        # robot teacher stands at the machine's right-front corner
-        # and belongs inside the picture, not at its edge.
-        self._camera.lookat[:] = [0.06, 0.0, height_m * 0.46]
-        self._camera.distance = 1.5 * max(span_m, height_m) + 0.55
+        robot = robot_layout(params)
+        # Frame the WHOLE scene with margin: the look-at point sits
+        # between the machine's centre and the robot teacher's
+        # station (the robot stands at the right-front corner and
+        # belongs inside the picture, not at its edge), and the
+        # distance covers the wider of the span-plus-robot extent
+        # and the height, with headroom.
+        extent_m = max(span_m + 0.34, height_m, robot.station_x_m + 0.30)
+        self._camera.lookat[:] = [
+            robot.station_x_m * 0.32, 0.0, height_m * 0.44,
+        ]
+        self._camera.distance = 1.55 * extent_m + 0.45
+        # Shadows where the GL backend can afford them: the
+        # shadow render flag is probed here and switched off for
+        # the software (OSMesa) backend, where a shadow pass costs
+        # whole frames, and whenever the backend rejects the flag
+        # -- a render must never fail, or crawl, because of an
+        # optional shadow pass. GPU backends (EGL / native GL)
+        # keep shadows from the key light.
+        self._shadows_enabled = False
+        try:
+            software = os.environ.get("MUJOCO_GL", "").lower() == "osmesa"
+            flag = mujoco.mjtRndFlag.mjRND_SHADOW
+            self._renderer.scene.flags[flag] = 0 if software else 1
+            self._shadows_enabled = not software
+        except Exception:
+            self._shadows_enabled = False
         self.last_frame_ms = 0.0
+
+    @property
+    def shadows_enabled(self) -> bool:
+        """Whether the shadow pass is active on this machine's
+        GL backend (off under software rendering, by probe)."""
+        return self._shadows_enabled
 
     @property
     def width(self) -> int:

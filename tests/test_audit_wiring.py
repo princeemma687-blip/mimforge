@@ -918,3 +918,123 @@ def test_line_a_frame_capture_survives_broken_driver_world(tmp_path):
             "constructed, three large per-view captures differ; "
             "the pre-fix dangling-bits pattern crashes or reads "
             "poison in its own child (negative control)")
+
+
+# ------------------------------------------------------------ the upgrade
+# enumeration (2026-12-03 pre-ship audit): the controls the big
+# upgrade added -- IMPORT PHOTO, ASK CLAUDE TO ANALYSE THIS VIDEO,
+# and the Deliver QNX section -- driven through the real window,
+# with stubs only at the documented seams (the file dialog, the
+# photo segmenter class, the assisted service's client).
+
+
+class _AuditFakeSegmenter:
+    """The SamSegmenter seam for photo analysis: one solid mask
+    per probe, as in test_upgrade_ui."""
+
+    def segment_probes(self, image, probes):
+        import numpy as np
+
+        masks = []
+        for _ in probes:
+            mask = np.zeros(image.shape[:2], dtype=np.uint8)
+            h, w = image.shape[:2]
+            mask[h // 4: 3 * h // 4, w // 4: 3 * w // 4] = 1
+            masks.append(mask)
+        return masks
+
+
+def test_line_a_upgrade_controls_enumeration(app, tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+
+    from mimforge.assisted_analysis import AssistedService
+
+    window = _window(tmp_path)
+    window.transcriber = _StubTranscriber()
+    _create_via_clicks(window)
+    ap = window.author_panel
+
+    # ---- Author: IMPORT PHOTO (real button, dialog observed) --------
+    photo = tmp_path / "audit_still.png"
+    image = np.full((120, 160, 3), 40, dtype=np.uint8)
+    assert cv2.imwrite(str(photo), image)
+    monkeypatch.setattr(
+        "mimforge.photo_analysis.SamSegmenter",
+        lambda *a, **k: _AuditFakeSegmenter(),
+    )
+    calls = _open_dialog(monkeypatch, photo)
+    _goto(window, "Author")
+    ap.photo_button.click()
+    record = window.current_project.get_record("demonstration", "current")
+    check("Author · IMPORT PHOTO",
+          bool(calls) and record is not None
+          and record.get("kind") == "photo"
+          and bool(record.get("regions"))
+          and "REGIONS FOUND" in ap.import_status_label.text()
+          and "POSITION ONLY, NO MOVEMENT" in ap.import_status_label.text(),
+          f"record kind={record and record.get('kind')!r}, "
+          f"status: {ap.import_status_label.text()!r}")
+    check("Simulate · replay stays OFF for a photo record",
+          not window.simulate_panel.replay_button.isEnabled(),
+          "a photo has no motion, so replay must not enable")
+
+    # ---- Author: ASK CLAUDE TO ANALYSE THIS VIDEO -------------------
+    # Seed the low-coverage video record the offer rule fires on,
+    # with an assisted service that has no client (the honest
+    # NOT SET UP case): the click must say so plainly and leave
+    # the measured record untouched.
+    video_record = {
+        "kind": "video",
+        "source_name": "audit_demo.mp4",
+        "track": {"coverage": 0.92, "coverage_measured": 0.92,
+                  "times_s": [0.0], "xs_px": [1.0], "ys_px": [1.0]},
+        "performer_track": {
+            "source": "sam", "fps": 25.0, "coverage": 0.76,
+            "frames": [], "spans": [],
+        },
+    }
+    window.current_project.put_record(
+        "demonstration", "current", video_record
+    )
+    window.current_project.save()
+    window.assisted_service = AssistedService(
+        tmp_path / "assisted-state.json", client=None
+    )
+    window._refresh_assisted_offer()
+    offered = not ap.assisted_button.isHidden()
+    ap.assisted_button.click()
+    after = window.current_project.get_record("demonstration", "current")
+    check("Author · ASK CLAUDE TO ANALYSE THIS VIDEO",
+          offered
+          and ap.import_status_label.text() == (
+              "CLAUDE ANALYSIS: NOT SET UP — THE LOCAL RESULT STANDS"
+          )
+          and after.get("assisted") is None
+          and after.get("track", {}).get("coverage_measured") == 0.92,
+          f"offered={offered}, status: {ap.import_status_label.text()!r}")
+    healthy = {
+        "kind": "video",
+        "track": {"coverage": 1.0, "coverage_measured": 1.0},
+        "performer_track": {
+            "source": "sam", "fps": 25.0, "coverage": 1.0,
+            "frames": [], "spans": [],
+        },
+    }
+    window.current_project.put_record("demonstration", "current", healthy)
+    window.current_project.save()
+    window._refresh_assisted_offer()
+    check("Author · assisted offer hides when coverage is healthy",
+          ap.assisted_button.isHidden(),
+          "the offer follows the current record, not a stale one")
+
+    # ---- Deliver: the QNX section ------------------------------------
+    qnx_text = window.deliver_panel.qnx_view.toPlainText()
+    check("Deliver · QNX CONTROL SYSTEM section",
+          "/dev/mimforge" in qnx_text
+          and "SCHED_FIFO" in qnx_text
+          and "HOST-VERIFIED" in qnx_text.upper()
+          and "PENDING" in qnx_text.upper(),
+          f"qnx view opens: {qnx_text[:120]!r}")
+
+    assert not FAILURES, f"dead or front-only controls: {FAILURES}"
