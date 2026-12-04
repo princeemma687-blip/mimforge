@@ -4,11 +4,17 @@
 
 **Status: DRAFT — do not submit yet.** The app build and the full
 QNX control system are complete and host-verified (220 host
-checks, 0 failures); two items remain before submission: (1) the
-QNX SDP 8.0 install + first `qcc` cross-build + QEMU run (needs
-Prince's one-time myQNX sign-in — the on-target evidence step,
-pending), and (2) the demo video recording (on Prince's Windows
-laptop, script in `docs/DEMO_VIDEO_SCRIPT.md`).
+checks, 0 failures); the Muse integration (Stage 2) is built
+and tested (771-test suite) but its Worker is not yet
+deployed, so the Muse features report NOT SET UP until
+Prince deploys it (see below). Three items remain before
+submission: (1) the QNX SDP 8.0 install + first `qcc`
+cross-build + QEMU run (needs Prince's one-time myQNX
+sign-in — the on-target evidence step, pending), (2) the
+demo video recording (on Prince's Windows laptop, script in
+`docs/DEMO_VIDEO_SCRIPT.md`), and (3) the `mimforge-ai`
+Worker deploy (Prince's Cloudflare dashboard step; he sets
+the secret himself).
 Prince registers and submits himself from 10 December 2026 (age
 rule: 18+ at entry). Internal submit-by date: **14 December 2026**
 (deadline 15 Dec 2026, 2:00 pm ET = 20:00 WAT).
@@ -77,6 +83,27 @@ safely.
 > QEMU; the on-target QEMU evidence step is pending the SDP
 > install session — see below.**
 >
+> **Muse integration (Stage 2, built and tested; Worker not
+> yet deployed):** Muse Spark is integrated as four stations
+> inside the app — Author video analysis (the demonstration
+> video is read and its motion and narration analysed),
+> Design generation, Simulate vary-the-conditions (the
+> teacher changes a condition and the machine is
+> re-simulated), and Playback robot Q&A — over a
+> catalogue-enforced design (19 modules / 5 end effectors).
+> Every machine design carries a mandatory 7-section
+> specification document, gated in both export paths and
+> shipped as `specification.json` in the signed package, and
+> a capability manifest with validated, digest-bound task
+> plans. Every Worker call carries the signed-in user's
+> Firebase ID token. The integration is advisory-only: the
+> local result is always the official one, and every step
+> works fully offline. **Stated plainly: the dedicated
+> `mimforge-ai` Cloudflare Worker is written but not yet
+> deployed, so until the owner deploys it the Muse features
+> report NOT SET UP and the app runs on its local engine
+> alone.**
+>
 > **What QNX is for, honestly:** Mimforge Studio designs the
 > machine; QNX runs it. The desktop app is the design studio
 > and operator console; the deterministic, safety-critical
@@ -128,6 +155,10 @@ cd qnx && make test
       file is linked here)
 - [ ] Demo video < 3 min, public YouTube (script ready; record
       on Prince's laptop after the Windows installer test)
+- [ ] `mimforge-ai` Worker deployed (Prince's Cloudflare
+      dashboard step; he sets the secret himself — Muse
+      features report NOT SET UP until then; the app runs
+      fully offline without it)
 - [ ] Devpost text above pasted + category Robotics & Medical
 - [ ] Submitted by 14 Dec 2026 (Prince registers from 10 Dec)
 
@@ -138,7 +169,9 @@ cd qnx && make test
 | Recovered constant, video extraction | 9.796 (−0.14% vs 9.81) | `experiments/pendulum_proof/` |
 | Recovered constant, MuJoCo gantry sim | 9.796 (−0.14%), slope 4.030 | Phase 4, test T4.2 |
 | Real-footage tracker coverage | 100% (600/600 frames, 0 gaps) | `experiments/real_footage_track.py` |
-| Test suite | 120 tests passing | `pytest` |
+| Test suite | 771 tests passing | `pytest` |
+| Muse-integration stations | 4 (Author video analysis, Design generation, Simulate vary-the-conditions, Playback robot Q&A) | `src/mimforge/muse_stations.py`, Stage 2 |
+| Specification document | mandatory 7-section document, gated in both export paths, `specification.json` in the package | `src/mimforge/` spec-document tests, Stage 2 |
 | QNX C control-system checks (host) | 220 checks passing, 0 failures (93 timing + 127 safety) | `qnx/tests/`, `make test` |
 | QNX fault injection (host, two real processes) | 3 latched scenarios: CONTROLLER_LOST / ENVELOPE / HEARTBEAT_LOST | `qnx/tests/test_safety.c`, `qnx/README.md` |
 | Allow-list checker | fails 12 seeded malicious samples | `tests/test_allowlist.py` |

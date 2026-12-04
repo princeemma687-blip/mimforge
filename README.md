@@ -202,12 +202,29 @@ second opinion at five build steps; the local result is always
 the official one) is wired against the owner's Worker seam and
 awaits his endpoint.
 
+**Stage 2 — Muse integration (2026-12-04, done).** The app's
+Muse Spark integration is built and tested: four stations
+(Author video analysis, Design generation, Simulate
+vary-the-conditions, Playback robot Q&A) over a
+catalogue-enforced design (`muse_stations.py`, 19 modules / 5
+end effectors); a mandatory 7-section specification document
+gated in both export paths (and carried as
+`specification.json` in the package); a capability manifest
+with validated, digest-bound task plans. Every Worker call
+carries the signed-in user's Firebase ID token. The
+dedicated `mimforge-ai` Cloudflare Worker is written
+(`~/workspace/mimforge-worker/`) but **not yet deployed** —
+until Prince deploys it and sets its secret himself, every
+Muse feature honestly reports NOT SET UP and every step
+works fully offline; the local result is always the
+official one.
+
 Next: Phase 5 unblocks on Prince's sign-in (SDP install → `qcc`
 compile → QEMU run → timing log), then the Windows installer
 test + demo-video recording on his laptop, then submission
 (Prince registers from 10 Dec; internal submit-by 14 Dec).
 The test suite is the acceptance gate for every phase: `pytest` —
-currently 455 tests passing.
+currently 771 tests passing.
 
 ## Build / run
 
