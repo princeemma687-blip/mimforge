@@ -89,16 +89,16 @@ def test_export_gate_refuses_before_any_dialog(app, tmp_path, monkeypatch):
     _goto(window, "Deliver")
     panel = window.deliver_panel
     assert "NOT SIGNED" in panel.signoff_label.text()
-    recorder = _DialogRecorder(result=str(tmp_path / "pkg.tmachine"))
+    recorder = _DialogRecorder(result=str(tmp_path / "blueprint.html"))
     recorder.install(monkeypatch)
-    panel.export_button.click()
+    panel.blueprint_button.click()
     assert recorder.calls == [], (
         "the save dialog opened before the sign-off gate refused -- "
         "that is walk finding #2"
     )
     assert "EXPORT REFUSED" in panel.status_label.text()
     assert "SIGN" in panel.status_label.text()
-    assert not (tmp_path / "pkg.tmachine").exists()
+    assert not (tmp_path / "blueprint.html").exists()
 
 
 def test_export_after_signing_opens_dialog_in_documents(
@@ -111,16 +111,16 @@ def test_export_after_signing_opens_dialog_in_documents(
     panel.teacher_edit.setText("A Teacher")
     panel.sign_button.click()
     assert "SIGNED" in panel.signoff_label.text()
-    target = tmp_path / "pkg.tmachine"
+    target = tmp_path / "blueprint.html"
     recorder = _DialogRecorder(result=str(target))
     recorder.install(monkeypatch)
-    panel.export_button.click()
+    panel.blueprint_button.click()
     assert len(recorder.calls) == 1, "signed export must open the dialog"
     # Finding #3: the dialog's start path lives in Documents.
     start = str(recorder.calls[0][2])
     assert start.startswith(str(_documents_dir())), start
     assert target.exists()
-    assert "PACKAGE SAVED" in panel.status_label.text()
+    assert "BLUEPRINT SAVED" in panel.status_label.text()
 
 
 # ---------------------------------------------------------- finding #3

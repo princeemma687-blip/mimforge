@@ -739,11 +739,36 @@ def test_signed_package_carries_episodes_json(
     panel.teacher_edit.setText("Mrs A. Teacher")
     panel.sign_button.click()
     assert "SIGNED BY Mrs A. Teacher" in panel.signoff_label.text()
+    # The signed package is library code now -- the Deliver
+    # panel's only end export is the blueprint document -- so the
+    # package is built through the delivery engine directly, from
+    # the window's own state, exactly as the old UI path built it.
+    from mimforge import delivery
+
+    bundle = delivery.generate_checked_code(
+        window.current_template_data, window.current_params()
+    )
+    draft = window.author_panel.current_draft()
+    lesson = window.playback_panel.lesson
+    assessment = window.current_assessment()
+    files = delivery.package_files(
+        project_id=project.project_id,
+        project_title=project.title,
+        template_name=window.current_template_name,
+        template_data=window.current_template_data,
+        draft=draft.to_dict() if draft is not None else None,
+        lesson=lesson.to_dict() if lesson is not None else None,
+        assessment=assessment,
+        params=window.current_params(),
+        code=bundle,
+        parts_db=window.parts_db(),
+        episodes=window._episodes_payload(),
+    )
+    private_pem, public_pem = delivery.load_or_create_keypair(
+        window.projects_dir / ".keys"
+    )
     target = tmp_path / "pkg.tmachine"
-    _save_dialog(monkeypatch, target)
-    panel.export_button.click()
-    assert "PACKAGE SAVED" in panel.status_label.text()
-    public_pem = Path(str(target) + ".pubkey.pem").read_bytes()
+    delivery.export_signed_package(files, assessment, target, private_pem)
     manifest = signing.verify_package(target, public_pem)
     assert "episodes.json" in manifest["files"]
     # The signed payload carries the episode set as stored.

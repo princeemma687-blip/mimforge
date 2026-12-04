@@ -36,6 +36,8 @@ SELF_TEST_MODULES = [
     "mimforge.assembly",
     "mimforge.assisted_analysis",
     "mimforge.bom",
+    "mimforge.blueprint",
+    "mimforge.blueprint3d",
     "mimforge.checker",
     "mimforge.codegen",
     "mimforge.config",

@@ -812,9 +812,14 @@ class AssistedResult:
 
 
 def worker_url_from_env() -> str:
-    """The owner's Worker address, read exactly as the checker
-    reads it: the ``MIMFORGE_WORKER_URL`` environment variable."""
-    return os.environ.get("MIMFORGE_WORKER_URL", "").strip()
+    """The owner's Worker address, from the ONE shared resolver
+    (:func:`mimforge.resources.load_worker_url`): the
+    ``MIMFORGE_WORKER_URL`` environment variable wins, then the
+    bundled ``worker_config.json`` staged at packaging time,
+    else ``""`` (NOT SET UP). Name kept for existing callers."""
+    from .resources import load_worker_url
+
+    return load_worker_url()
 
 
 class AssistedClient:

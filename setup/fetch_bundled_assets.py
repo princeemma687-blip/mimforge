@@ -388,6 +388,54 @@ def stage_firebase_config() -> None:
     )
 
 
+def stage_worker_config() -> None:
+    """Stage the Worker URL the same way as the Firebase config:
+    from the developer's ``.env.local`` (a ``MIMFORGE_WORKER_URL``
+    line, or a plain ``WORKER_URL`` line) when that file exists,
+    else from the ``MIMFORGE_WORKER_URL`` environment variable
+    (which is how CI supplies it, via repository Variables).
+    Written to ``bundled/config/worker_config.json``; the value
+    itself is never printed. Without a source the staging skips
+    with a loud warning: that build's Worker features report
+    NOT SET UP, by design. A malformed (non-https) value is
+    refused with a warning rather than staged."""
+    sys.path.insert(0, str(SRC))
+    from mimforge.firebase_sync import parse_env_text
+
+    url = ""
+    env_file = REPO_ROOT / ".env.local"
+    if env_file.is_file():
+        parsed = parse_env_text(env_file.read_text(encoding="utf-8"))
+        url = parsed.get("MIMFORGE_WORKER_URL", "") or parsed.get(
+            "WORKER_URL", ""
+        )
+    else:
+        url = os.environ.get("MIMFORGE_WORKER_URL", "")
+    url = url.strip()
+    if not url:
+        print(
+            "  WARNING: no Worker URL source (.env.local or "
+            "MIMFORGE_WORKER_URL env) -- bundled Worker config "
+            "SKIPPED. This build's Worker features will report "
+            "NOT SET UP."
+        )
+        return
+    if not url.startswith("https://"):
+        print(
+            "  WARNING: Worker URL source is not an https:// URL "
+            "-- bundled Worker config SKIPPED (malformed value "
+            "refused; value not printed). This build's Worker "
+            "features will report NOT SET UP."
+        )
+        return
+    dest = BUNDLED / "config" / "worker_config.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(
+        json.dumps({"worker_url": url}, indent=2), encoding="utf-8"
+    )
+    print("  Worker config staged (value not printed)")
+
+
 # -------------------------------------------------------- sample clip
 
 
@@ -661,6 +709,7 @@ def main() -> int:
     stage_piper()
     stage_kokoro()
     stage_firebase_config()
+    stage_worker_config()
     stage_sample_clip()
     write_manifest()
     print("Bundled assets ready.")

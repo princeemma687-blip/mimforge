@@ -5,7 +5,7 @@
 **Status: DRAFT — do not submit yet.** The app build and the full
 QNX control system are complete and host-verified (220 host
 checks, 0 failures); the Muse integration (Stage 2) is built
-and tested (771-test suite) but its Worker is not yet
+and tested (828-test suite) but its Worker is not yet
 deployed, so the Muse features report NOT SET UP until
 Prince deploys it (see below). Three items remain before
 submission: (1) the QNX SDP 8.0 install + first `qcc`
@@ -73,8 +73,9 @@ safely.
 > processes — a controller killed mid-motion latches
 > `CONTROLLER_LOST`, an out-of-envelope command latches
 > `ENVELOPE`, a heartbeat stall latches `HEARTBEAT_LOST`. The
-> signed package the app exports carries the full system for
-> the designed machine (controller + monitor configurations
+> blueprint document the app exports — one self-contained
+> HTML file — carries the full system for the designed machine
+> (controller + monitor configurations
 > derived from the design's own safety parameters, the
 > safety-protocol definitions, the Makefile.qnx build/run
 > route). **Stated plainly: host-verified only. The QNX target
@@ -92,8 +93,8 @@ safely.
 > re-simulated), and Playback robot Q&A — over a
 > catalogue-enforced design (19 modules / 5 end effectors).
 > Every machine design carries a mandatory 7-section
-> specification document, gated in both export paths and
-> shipped as `specification.json` in the signed package, and
+> specification document, gated at the blueprint export and
+> shipped inside the exported blueprint document, and
 > a capability manifest with validated, digest-bound task
 > plans. Every Worker call carries the signed-in user's
 > Firebase ID token. The integration is advisory-only: the
@@ -169,9 +170,10 @@ cd qnx && make test
 | Recovered constant, video extraction | 9.796 (−0.14% vs 9.81) | `experiments/pendulum_proof/` |
 | Recovered constant, MuJoCo gantry sim | 9.796 (−0.14%), slope 4.030 | Phase 4, test T4.2 |
 | Real-footage tracker coverage | 100% (600/600 frames, 0 gaps) | `experiments/real_footage_track.py` |
-| Test suite | 771 tests passing | `pytest` |
+| Test suite | 828 tests passing | `pytest` |
 | Muse-integration stations | 4 (Author video analysis, Design generation, Simulate vary-the-conditions, Playback robot Q&A) | `src/mimforge/muse_stations.py`, Stage 2 |
-| Specification document | mandatory 7-section document, gated in both export paths, `specification.json` in the package | `src/mimforge/` spec-document tests, Stage 2 |
+| Specification document | mandatory 7-section document, gated at the blueprint export, shipped inside the blueprint document | `src/mimforge/` spec-document tests, Stage 2 |
+| Blueprint document | the app's only end export: one self-contained HTML file — interactive 3D from the design's real dimensions, drawing sheet, panels, wiring, BOM tiers, build steps, specification, QNX system, manifest + task plans, verification results; optional cloud final touches with a figure-flagging changes summary and teacher approve/disapprove | `src/mimforge/blueprint.py`, `blueprint3d.py`, blueprint wave |
 | QNX C control-system checks (host) | 220 checks passing, 0 failures (93 timing + 127 safety) | `qnx/tests/`, `make test` |
 | QNX fault injection (host, two real processes) | 3 latched scenarios: CONTROLLER_LOST / ENVELOPE / HEARTBEAT_LOST | `qnx/tests/test_safety.c`, `qnx/README.md` |
 | Allow-list checker | fails 12 seeded malicious samples | `tests/test_allowlist.py` |

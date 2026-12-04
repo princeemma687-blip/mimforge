@@ -1,18 +1,25 @@
-"""Deliver panel: risk sign-off, checked code, signed package export.
+"""Deliver panel: risk sign-off, checked code, blueprint export
+and the optional final touches.
 
-This is the surface for the delivery path that previously existed
-only as engine code: the risk assessment a named teacher must sign
-before anything is exported, the controller code that is handed
-over only when its safety check passes, and the signed machine
-package itself. The panel holds no engine logic -- every action
-delegates to the host window, which owns the project, the gate and
-the dialogs.
+This is the surface for the delivery path: the risk assessment a
+named teacher must sign before anything is exported, the
+controller code that is handed over only when its safety check
+passes, and the blueprint document -- the one end export, a single
+self-contained HTML file that carries everything for the project.
+An optional final-touches pass can send the blueprint's prose to
+our cloud AI service for polishing; the teacher reviews exactly
+what changed (words and figures) and approves or disapproves
+before anything is written, and the local blueprint is complete
+without it. The panel holds no engine logic -- every action
+delegates to the host window, which owns the project, the gate
+and the dialogs.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QSize
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -56,8 +63,74 @@ def _status(text: str) -> QLabel:
     return label
 
 
+class PolishReviewDialog(QDialog):
+    """The final-touches review: exactly what the polish changed,
+    section by section, before the teacher decides.
+
+    ``summary_entries`` is the change summary for the polished
+    prose (one entry per changed section, each carrying its
+    ``title`` and the figure tokens ``figures_before`` /
+    ``figures_after`` with a ``figures_changed`` flag). A section
+    whose figures are untouched is stated as words-only; a section
+    whose figures moved lists the differing tokens before/after,
+    so nothing numeric can slip through unreviewed. Approving
+    exports the polished blueprint; disapproving keeps the local
+    document exactly as it was.
+    """
+
+    def __init__(self, summary_entries: list[dict], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Final touches — review the changes")
+        layout = QVBoxLayout(self)
+        layout.addWidget(_plate("FINAL TOUCHES — REVIEW THE CHANGES"))
+        self.review_view = QPlainTextEdit()
+        self.review_view.setFont(prose_font(10))
+        self.review_view.setReadOnly(True)
+        self.review_view.setPlainText(self._summary_text(summary_entries))
+        layout.addWidget(self.review_view, stretch=1)
+        row = QHBoxLayout()
+        self.approve_button = QPushButton(
+            "APPROVE — EXPORT THE POLISHED BLUEPRINT"
+        )
+        self.approve_button.setFont(mono_font(10, bold=True))
+        self.approve_button.clicked.connect(self.accept)
+        row.addWidget(self.approve_button)
+        self.disapprove_button = QPushButton(
+            "DISAPPROVE — KEEP MY LOCAL DOCUMENT"
+        )
+        self.disapprove_button.setFont(mono_font(10, bold=True))
+        self.disapprove_button.clicked.connect(self.reject)
+        row.addWidget(self.disapprove_button)
+        layout.addLayout(row)
+
+    @staticmethod
+    def _summary_text(summary_entries: list[dict]) -> str:
+        entries = summary_entries or []
+        if not entries:
+            return (
+                "NO TEXT CHANGED — THE POLISHED VERSION MATCHES "
+                "YOUR LOCAL DOCUMENT"
+            )
+        lines: list[str] = []
+        for entry in entries:
+            if lines:
+                lines.append("")
+            lines.append(str(entry.get("title", "") or "Section"))
+            before = [str(tok) for tok in entry.get("figures_before") or []]
+            after = [str(tok) for tok in entry.get("figures_after") or []]
+            if not entry.get("figures_changed"):
+                lines.append("WORDS ONLY — NO FIGURES CHANGED")
+                continue
+            lines.append("FIGURES CHANGED:")
+            for tok in before:
+                lines.append(f"  BEFORE: {tok}")
+            for tok in after:
+                lines.append(f"  AFTER: {tok}")
+        return "\n".join(lines)
+
+
 class DeliverPanel(QWidget):
-    """Sign-off + code generation + package export for one project."""
+    """Sign-off + code generation + blueprint export for one project."""
 
     def __init__(self, host, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -94,24 +167,35 @@ class DeliverPanel(QWidget):
         self.sign_button.clicked.connect(self._on_sign)
         sign_row.addWidget(self.sign_button)
         layout.addLayout(sign_row)
-        self.export_button = QPushButton("⬆  EXPORT SIGNED PACKAGE")
-        self.export_button.setFont(mono_font(11, bold=True))
-        self.export_button.setIcon(make_icon("export", 20))
-        self.export_button.setIconSize(QSize(20, 20))
-        self.export_button.clicked.connect(
-            lambda: self.host.export_package()
+        self.blueprint_button = QPushButton(
+            "⬆  EXPORT BLUEPRINT DOCUMENT (HTML)"
         )
-        layout.addWidget(self.export_button)
-        self.production_button = QPushButton(
-            "⬆  EXPORT PRODUCTION DOCUMENT"
+        self.blueprint_button.setFont(mono_font(11, bold=True))
+        self.blueprint_button.setIcon(make_icon("export", 20))
+        self.blueprint_button.setIconSize(QSize(20, 20))
+        self.blueprint_button.clicked.connect(
+            lambda: self.host.export_blueprint()
         )
-        self.production_button.setFont(mono_font(11, bold=True))
-        self.production_button.setIcon(make_icon("doc", 20))
-        self.production_button.setIconSize(QSize(20, 20))
-        self.production_button.clicked.connect(
-            lambda: self.host.export_production_document()
+        layout.addWidget(self.blueprint_button)
+        self.blueprint_caption = _caption(
+            "ONE FILE — EVERYTHING FOR THIS PROJECT IS INSIDE IT"
         )
-        layout.addWidget(self.production_button)
+        layout.addWidget(self.blueprint_caption)
+        self.touches_button = QPushButton(
+            "✦  UPLOAD TO OUR CLOUD AI SERVICE FOR FINAL TOUCHES"
+        )
+        self.touches_button.setFont(mono_font(11, bold=True))
+        self.touches_button.setIcon(make_icon("check", 20))
+        self.touches_button.setIconSize(QSize(20, 20))
+        self.touches_button.clicked.connect(
+            lambda: self.host.final_touches()
+        )
+        layout.addWidget(self.touches_button)
+        self.touches_caption = _caption(
+            "OPTIONAL — THE LOCAL BLUEPRINT IS COMPLETE WITHOUT "
+            "THE FINAL TOUCHES"
+        )
+        layout.addWidget(self.touches_caption)
 
         layout.addWidget(
             _caption("CONTROLLER CODE — CHECKED BEFORE IT IS SAVED")

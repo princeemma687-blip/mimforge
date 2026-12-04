@@ -343,6 +343,7 @@ def _run(results, resources, require_bundled: bool) -> None:
     _probe_assisted_analysis(results)
     _probe_fallback_visuals(results)
     _probe_dual_track_record(results)
+    _probe_worker_config(results)
 
 
 def _probe_narration(results) -> None:
@@ -1101,6 +1102,17 @@ def _probe_assisted_analysis(results) -> None:
         )
 
         saved = os.environ.pop("MIMFORGE_WORKER_URL", None)
+        # The resolver also reads the BUNDLED worker_config.json
+        # (Wave 1-C): point the bundled root + per-user home at an
+        # empty temp dir so "no endpoint configured" is genuinely
+        # true here even in a build that staged a Worker config.
+        saved_bundled = os.environ.get("MIMFORGE_BUNDLED_DIR")
+        saved_home = os.environ.get("MIMFORGE_HOME")
+        import shutil
+
+        no_bundle_dir = tempfile.mkdtemp(prefix="mimforge-assisted-nobundle-")
+        os.environ["MIMFORGE_BUNDLED_DIR"] = no_bundle_dir
+        os.environ["MIMFORGE_HOME"] = no_bundle_dir
         try:
             no_client = build_assisted_client() is None
             frames = [SampledFrame(t=0.0, jpeg_b64="")]
@@ -1117,6 +1129,15 @@ def _probe_assisted_analysis(results) -> None:
         finally:
             if saved is not None:
                 os.environ["MIMFORGE_WORKER_URL"] = saved
+            if saved_bundled is None:
+                os.environ.pop("MIMFORGE_BUNDLED_DIR", None)
+            else:
+                os.environ["MIMFORGE_BUNDLED_DIR"] = saved_bundled
+            if saved_home is None:
+                os.environ.pop("MIMFORGE_HOME", None)
+            else:
+                os.environ["MIMFORGE_HOME"] = saved_home
+            shutil.rmtree(no_bundle_dir, ignore_errors=True)
         low = should_offer_assisted_analysis(
             performer_track={"coverage_measured": 0.50, "spans": []},
             action_track={"coverage_measured": 0.50, "spans": []},
@@ -1271,6 +1292,78 @@ def _probe_dual_track_record(results) -> None:
     except Exception as exc:  # noqa: BLE001
         results.append(
             ("dual-track record shape", False, f"{type(exc).__name__}: {exc}")
+        )
+
+
+def _probe_worker_config(results) -> None:
+    """Gate v2 probe: the shared Worker-URL resolver. With a
+    ``worker_config.json`` staged in a (temporary) bundled root,
+    ``load_worker_url()`` must resolve the staged address; with
+    nothing staged and the env var unset -- the clean-room
+    self-test's own situation -- it must resolve to ``""`` (NOT
+    SET UP), never raise, and never touch the network. The env
+    var must win over the staged file. All state the probe sets
+    is restored and its temp roots are removed."""
+    try:
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from .resources import load_worker_url
+
+        keys = ("MIMFORGE_WORKER_URL", "MIMFORGE_BUNDLED_DIR", "MIMFORGE_HOME")
+        saved = {key: os.environ.get(key) for key in keys}
+        staged_url = "https://worker.example.invalid/"
+        env_url = "https://env-worker.example.invalid/"
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="mimforge-worker-"
+            ) as tmp:
+                root = Path(tmp)
+                empty = root / "empty"
+                empty.mkdir()
+                home = root / "home"
+                home.mkdir()
+                os.environ.pop("MIMFORGE_WORKER_URL", None)
+                os.environ["MIMFORGE_BUNDLED_DIR"] = str(empty)
+                os.environ["MIMFORGE_HOME"] = str(home)
+                unset_url = load_worker_url()
+
+                bundle = root / "bundle"
+                (bundle / "config").mkdir(parents=True)
+                (bundle / "config" / "worker_config.json").write_text(
+                    json.dumps({"worker_url": staged_url}),
+                    encoding="utf-8",
+                )
+                os.environ["MIMFORGE_BUNDLED_DIR"] = str(bundle)
+                bundled_url = load_worker_url()
+
+                os.environ["MIMFORGE_WORKER_URL"] = env_url
+                winning_url = load_worker_url()
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        ok = (
+            unset_url == ""
+            and bundled_url == staged_url
+            and winning_url == env_url
+        )
+        results.append(
+            (
+                "worker config resolution",
+                ok,
+                f"unset resolves to {unset_url!r} (NOT SET UP); "
+                f"bundled staged config resolved: "
+                f"{bundled_url == staged_url}; env wins over "
+                f"bundled: {winning_url == env_url}",
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        results.append(
+            ("worker config resolution", False, f"{type(exc).__name__}: {exc}")
         )
 
 

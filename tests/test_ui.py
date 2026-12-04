@@ -36,7 +36,7 @@ def test_window_builds_with_all_sections(app):
     assert window.safety_panel.estop_button.isEnabled()
     window.nav.setCurrentRow(5)
     assert window.current_section() == "Deliver"
-    assert window.deliver_panel.export_button.isEnabled()
+    assert window.deliver_panel.blueprint_button.isEnabled()
     window.nav.setCurrentRow(6)
     assert window.current_section() == "Playback"
     assert window.playback_panel.play_button.isEnabled()

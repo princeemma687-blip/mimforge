@@ -57,9 +57,9 @@ skills. It is built education-first (Nigerian schools, WAEC practicals), on a
    flags discrepancies with concrete adjustments, and loops a bounded number
    of times before teacher review.
 9. **Safety gate (blocking)** — every design carries a generated,
-   teacher-signed risk assessment; exported lesson/machine packages
-   (`.tmachine`) are Ed25519-signed and hash-verified before any controller
-   will run them.
+   teacher-signed risk assessment; the app's one end export — a
+   single self-contained HTML blueprint document — stays blocked until
+   that signature exists.
 
 ## First demonstration
 
@@ -87,7 +87,8 @@ found.
   assessment are deterministic local code, never an LLM.
 - **Firebase = Auth + Firestore metadata only** (free Spark plan). Firebase
   Storage is **not** used — it requires the paid Blaze plan. All video,
-  CAD and package files stay local and move as signed packages.
+  CAD files stay local; the one artefact that leaves the machine is
+  the exported blueprint document.
 - **Low-spec first ("lean mode").** Target machines are Core i3/i5 Windows
   10 PCs with 4 GB RAM. The engine therefore uses small models, loads and
   unloads models sequentially, samples keyframes instead of processing
@@ -97,7 +98,8 @@ found.
 - **Safety is layered and none of it is an LLM**: inherently low-energy
   bench platforms, controller-enforced speed/force caps, a physical
   E-stop and monitored stop, per-practical interlocks (heat, electricity,
-  chemicals, sharps), simulation-first execution, signed packages, and
+  chemicals, sharps), simulation-first execution, hash-sealed project
+  files, and
   a filming protocol (`docs/FILMING_PROTOCOL.md`) that records the
   teacher, not the students, with consent settled before filming
   under Nigeria Data Protection Act guidance.
@@ -127,8 +129,8 @@ two-process QNX control system in C under `qnx/`: timing controller
 + independent safety monitor over native message passing, the
 `/dev/mimforge` resource manager, SCHED_FIFO priorities, and the
 220-check host suite (93 timing + 127 safety, fault injection
-included). The signed package the app exports now carries the full
-system for the designed machine — controller configuration,
+included). The blueprint document the app exports now carries the
+full system for the designed machine — controller configuration,
 independent safety-monitor configuration (speed cap and heartbeat
 derived from the design's own safety parameters), the
 safety-protocol definitions, and the Makefile.qnx build/run route.
@@ -174,7 +176,7 @@ done and in the repo.
 **Full spec audit (2026-11-26, done).** Every panel wired to its
 engine and click-tested; the seven engine-only features surfaced
 (Deliver section); the Design panel shows the full itemised
-materials list per tier and the exported package carries it; a
+materials list per tier and the exported blueprint carries it; a
 line-by-line audit of the whole source tree against the platform
 spec, the plan and the scope freeze — safety-kernel hardening
 (non-finite commands and unconfigured force now fail closed),
@@ -208,8 +210,8 @@ Muse Spark integration is built and tested: four stations
 vary-the-conditions, Playback robot Q&A) over a
 catalogue-enforced design (`muse_stations.py`, 19 modules / 5
 end effectors); a mandatory 7-section specification document
-gated in both export paths (and carried as
-`specification.json` in the package); a capability manifest
+gated at the export (and shipped inside the exported
+blueprint document); a capability manifest
 with validated, digest-bound task plans. Every Worker call
 carries the signed-in user's Firebase ID token. The
 dedicated `mimforge-ai` Cloudflare Worker is written
@@ -219,12 +221,33 @@ Muse feature honestly reports NOT SET UP and every step
 works fully offline; the local result is always the
 official one.
 
+**Blueprint export wave (2026-12-04, done).** The Deliver flow
+now ends in exactly one export: **Export blueprint document
+(HTML)** — a single self-contained HTML file in the architect's
+style of the owner's TR-1 reference documents, generated from
+the project's real data: an interactive 3D machine built from
+the design's actual dimensions (Three.js r128 + OrbitControls
+inlined verbatim; zero external references; fully offline),
+the drawing sheet, control panels, wiring, materials at every
+tier, build steps, the full specification, the QNX
+control-system section, the capability manifest, the validated
+task plans and the verification results. The sign-off gate and
+the specification gate run before a byte is written. The
+signed-package and production-document export buttons were
+removed by the owner's decision — the blueprint is the only
+end export (the engines remain as library code). An optional
+final-touches step can send the document's prose to the cloud
+AI service for polishing; the app shows a changes summary with
+every changed figure flagged, and the teacher approves or
+disapproves — nothing is applied without that approval, and
+the local document is always complete without it.
+
 Next: Phase 5 unblocks on Prince's sign-in (SDP install → `qcc`
 compile → QEMU run → timing log), then the Windows installer
 test + demo-video recording on his laptop, then submission
 (Prince registers from 10 Dec; internal submit-by 14 Dec).
 The test suite is the acceptance gate for every phase: `pytest` —
-currently 771 tests passing.
+currently 828 tests passing.
 
 ## Build / run
 

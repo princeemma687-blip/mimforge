@@ -39,6 +39,11 @@ for _icon_name in ("mimforge.ico", "icon_256.png"):
 datas = [
     (str(SPEC_DIR / "src" / "mimforge" / "templates" / "*.json"),
      "mimforge/templates"),
+    # Pinned Three.js + OrbitControls for the blueprint document's
+    # inlined interactive 3D view (blueprint3d.three_js_assets
+    # resolves them under mimforge/assets in the frozen bundle).
+    (str(SPEC_DIR / "src" / "mimforge" / "assets" / "*.js"),
+     "mimforge/assets"),
     (str(SPEC_DIR / "src" / "mimforge" / "templates" / "*.xml"),
      "mimforge/templates"),
     (str(SPEC_DIR / "LICENSE"), "."),
@@ -78,6 +83,7 @@ hiddenimports = [
     "mimforge.allowlist",
     "mimforge.assembly",
     "mimforge.bom",
+    "mimforge.blueprint3d",
     "mimforge.checker",
     "mimforge.codegen",
     "mimforge.config",

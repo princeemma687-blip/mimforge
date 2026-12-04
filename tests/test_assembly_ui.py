@@ -1,5 +1,5 @@
 """Stage 3 UI: the BUILD IT player, the Design view switcher and
-the production-document export, driven the way a teacher drives
+the blueprint-document export, driven the way a teacher drives
 them -- real button clicks on the real window, offscreen.
 
 Pins:
@@ -9,7 +9,7 @@ Pins:
 - switching the Design tier re-prices the player's cards;
 - the Design view switcher shows the generated wiring schematic
   and panel layout (fed from the host's generators);
-- the production-document export obeys the Stage 0 gate order:
+- the blueprint-document export obeys the Stage 0 gate order:
   unsigned -> refused with NO save dialog; signed -> the dialog
   opens and the document is written.
 """
@@ -172,23 +172,23 @@ def test_build_it_button_opens_the_player(app, tmp_path, monkeypatch):
 # ------------------------------------------------- production document
 
 
-def test_production_export_refused_before_any_dialog(
+def test_blueprint_export_refused_before_any_dialog(
     app, tmp_path, monkeypatch
 ):
     window = _window(tmp_path)
     _create_via_clicks(window)
     panel = window.deliver_panel
-    recorder = _DialogRecorder(result=str(tmp_path / "production.html"))
+    recorder = _DialogRecorder(result=str(tmp_path / "blueprint.html"))
     recorder.install(monkeypatch)
-    panel.production_button.click()
+    panel.blueprint_button.click()
     assert recorder.calls == [], (
         "the save dialog opened before the sign-off gate refused"
     )
     assert "EXPORT REFUSED" in panel.status_label.text()
-    assert not (tmp_path / "production.html").exists()
+    assert not (tmp_path / "blueprint.html").exists()
 
 
-def test_production_export_after_signing_writes_the_document(
+def test_blueprint_export_after_signing_writes_the_document(
     app, tmp_path, monkeypatch
 ):
     window = _window(tmp_path)
@@ -196,13 +196,13 @@ def test_production_export_after_signing_writes_the_document(
     panel = window.deliver_panel
     panel.teacher_edit.setText("A Teacher")
     panel.sign_button.click()
-    target = tmp_path / "production.html"
+    target = tmp_path / "blueprint.html"
     recorder = _DialogRecorder(result=str(target))
     recorder.install(monkeypatch)
-    panel.production_button.click()
+    panel.blueprint_button.click()
     assert len(recorder.calls) == 1
     assert target.exists()
     text = target.read_text(encoding="utf-8")
-    assert "PRODUCTION DOCUMENT" in text
-    assert "HOW IT IS BUILT" in text
-    assert "PRODUCTION DOCUMENT SAVED" in panel.status_label.text()
+    assert "BLUEPRINT" in text
+    assert "blueprint-3d" in text
+    assert "BLUEPRINT SAVED" in panel.status_label.text()

@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..resources import load_worker_url
 from ..safety import SafetyKernel
 from ..sync import MetadataSync
 from .motion import motion_enabled, set_motion_enabled
@@ -579,7 +580,7 @@ class MainWindow(QMainWindow):
         self.design_panel = DesignPanel(self)
         self.simulate_panel = SimulatePanel(self)
         self.deliver_panel = DeliverPanel(self)
-        self.deliver_panel.export_button.setObjectName("primary")
+        self.deliver_panel.blueprint_button.setObjectName("primary")
         panels: dict[str, QWidget] = {
             "Projects": self.projects_panel,
             "Author": self.author_panel,
@@ -670,7 +671,7 @@ class MainWindow(QMainWindow):
         per request) so the Worker's Bearer check passes."""
         from ..checker import CheckerClient, CheckerService
 
-        url = os.environ.get("MIMFORGE_WORKER_URL", "").strip()
+        url = load_worker_url()
         client = (
             CheckerClient(url, token_provider=self._worker_token)
             if url
@@ -710,7 +711,7 @@ class MainWindow(QMainWindow):
         )
 
         try:
-            url = os.environ.get("MIMFORGE_WORKER_URL", "").strip()
+            url = load_worker_url()
             if url:
                 analyse, design, vary, explain = build_station_clients(
                     url, token_provider=self._worker_token
@@ -1270,7 +1271,7 @@ class MainWindow(QMainWindow):
         structuring then uses its always-available offline
         advisor, exactly as designed. The address is configuration
         only; no key ever lives in the app."""
-        url = os.environ.get("MIMFORGE_WORKER_URL", "").strip()
+        url = load_worker_url()
         if not url:
             return None
         from ..structuring import WorkerAdvisor
@@ -2610,104 +2611,107 @@ class MainWindow(QMainWindow):
         )
         return bundle
 
-    def export_package(self, path=None):
-        """Export the signed machine package for the current
-        project. The sign-off gate refuses -- in plain words --
-        until a named teacher has signed the risk assessment."""
-        from .. import delivery, risk
+    def _blueprint_kwargs(self, bundle, polished_prose=None) -> dict:
+        """The build arguments for the blueprint document: the
+        current project's title, template, design, materials at
+        every tier and checked code, plus the lesson, the parts
+        database, the design tier, the capability manifest derived
+        from the current design, and the last verification run's
+        outcome when one exists. ``polished_prose`` (the final
+        touches' approved replacement texts) rides along only
+        when a polish pass supplied it."""
+        manifest = None
+        try:
+            from ..manifest import manifest_from_design
+            from ..models import SafetyLimits
 
-        panel = self.deliver_panel
-        if self.current_project is None or self.current_template_data is None:
-            panel.set_status("OPEN A PROJECT FIRST")
-            return None
-        assessment = self.current_assessment()
-        # Finding #2 (Stage 0): the sign-off gate is consulted
-        # FIRST -- before codegen and before any dialog. On the
-        # run #7 build the save dialog opened first and the refusal
-        # only arrived after the user picked a file, which read
-        # exactly like the gate letting them through. Unsigned now
-        # refuses immediately and the dialog never opens. (The
-        # safety property itself always held: the write path still
-        # re-checks in delivery.export_signed_package.)
-        try:
-            risk.assert_export_ready(assessment)
-        except risk.ExportBlocked:
-            panel.set_status(
-                "EXPORT REFUSED — A TEACHER MUST SIGN THE RISK "
-                "ASSESSMENT FIRST"
+            manifest = manifest_from_design(
+                self.current_params(),
+                SafetyLimits(),
+                self.current_template_data,
             )
-            return None
-        try:
-            bundle = delivery.generate_checked_code(
-                self.current_template_data, self.current_params()
-            )
-        except delivery.DeliveryError:
-            panel.set_status(
-                "EXPORT BLOCKED — THE GENERATED CODE FAILED ITS "
-                "SAFETY CHECK"
-            )
-            return None
-        if path is None:
-            chosen, _selected = QFileDialog.getSaveFileName(
-                self,
-                "Export signed package",
-                str(
-                    _documents_dir()
-                    / f"{_slugify(self.current_project.title)}.tmachine"
+        except Exception:
+            # The blueprint derives the manifest itself when the
+            # host cannot -- never guess one here.
+            manifest = None
+        verification = None
+        outcome = self.last_verification
+        if outcome is not None:
+            verification: dict = {
+                "passed": bool(outcome.passed),
+                "track_basis": getattr(
+                    outcome, "track_basis", "simulation"
                 ),
-                "Machine packages (*.tmachine)",
+            }
+            sim_fit = getattr(outcome, "sim_fit", None)
+            if isinstance(sim_fit, dict) and "recovered_value" in sim_fit:
+                verification["simulated_value"] = sim_fit[
+                    "recovered_value"
+                ]
+            teacher_fit = getattr(outcome, "teacher_fit", None)
+            if isinstance(teacher_fit, dict) and (
+                "recovered_value" in teacher_fit
+            ):
+                verification["teacher_value"] = teacher_fit[
+                    "recovered_value"
+                ]
+            fitted = []
+            if "simulated_value" in verification:
+                fitted.append(
+                    {
+                        "name": "Simulated value",
+                        "value": verification["simulated_value"],
+                        "unit": "",
+                    }
+                )
+            if "teacher_value" in verification:
+                fitted.append(
+                    {
+                        "name": "Teacher value",
+                        "value": verification["teacher_value"],
+                        "unit": "",
+                    }
+                )
+            for fit, label in (
+                (teacher_fit, "Teacher slope"),
+                (sim_fit, "Simulated slope"),
+            ):
+                if isinstance(fit, dict) and "slope" in fit:
+                    fitted.append(
+                        {"name": label, "value": fit["slope"], "unit": ""}
+                    )
+            verification["fitted"] = fitted
+            verification["summary"] = [
+                "Verification basis: "
+                + str(verification["track_basis"])
+            ]
+            verification["verdict"] = (
+                "PASS" if verification["passed"] else "FAIL"
             )
-            if not chosen:
-                panel.set_status("EXPORT CANCELLED")
-                return None
-            path = chosen
-        draft = self.author_panel.current_draft()
-        lesson = self.playback_panel.lesson
-        files = delivery.package_files(
-            project_id=self.current_project.project_id,
-            project_title=self.current_project.title,
-            template_name=self.current_template_name,
-            template_data=self.current_template_data,
-            draft=draft.to_dict() if draft is not None else None,
-            lesson=lesson.to_dict() if lesson is not None else None,
-            assessment=assessment,
-            params=self.current_params(),
-            code=bundle,
-            parts_db=self.parts_db(),
-            episodes=self._episodes_payload(),
-        )
-        _private_pem, public_pem = delivery.load_or_create_keypair(
-            self.projects_dir / ".keys"
-        )
-        try:
-            out = delivery.export_signed_package(
-                files, assessment, path, _private_pem
-            )
-        except risk.ExportBlocked:
-            panel.set_status(
-                "EXPORT REFUSED — A TEACHER MUST SIGN THE RISK "
-                "ASSESSMENT FIRST"
-            )
-            return None
-        # The check key travels beside the package so whoever
-        # receives it can verify the signature before trusting it.
-        Path(str(out) + ".pubkey.pem").write_bytes(public_pem)
-        panel.set_status(
-            f"PACKAGE SAVED — {Path(out).name} — SIGNED AND SEALED"
-        )
-        return out
+        return {
+            "project_title": self.current_project.title,
+            "template_data": self.current_template_data,
+            "params": self.current_params(),
+            "tier_boms": dict(self.bom_tables()),
+            "code": bundle,
+            "lesson": self.playback_panel.lesson,
+            "db": self.parts_db(),
+            "assembly_tier": self._design_tier(),
+            "manifest": manifest,
+            "task_plans": None,
+            "verification": verification,
+            "polished_prose": polished_prose,
+        }
 
-    def export_production_document(self, path=None):
-        """Export the production document (Stage 3): the whole
-        virtual production as one self-contained HTML dossier --
-        the machine from every side, what it does, the coupling
-        steps, wiring, panel, materials at every tier, the risk
-        assessment and the checked code. It is a production
-        document, so the sign-off gate is consulted FIRST, before
-        codegen, rendering and any dialog, exactly as for the
-        signed package (finding #2's order); the write path in
-        ``dossier`` re-checks it."""
-        from .. import delivery, dossier, risk
+    def export_blueprint(self, path=None, polished_prose=None):
+        """Export the blueprint document: the app's ONLY end
+        export -- one self-contained HTML file carrying everything
+        for this project. It is an export, so the sign-off gate is
+        consulted FIRST, before codegen, rendering and any dialog,
+        exactly as the signed package and the production document
+        gated theirs (finding #2's order); the write path in
+        ``blueprint`` re-checks it."""
+        from .. import blueprint, delivery, risk
 
         panel = self.deliver_panel
         if self.current_project is None or self.current_template_data is None:
@@ -2735,10 +2739,10 @@ class MainWindow(QMainWindow):
         if path is None:
             chosen, _selected = QFileDialog.getSaveFileName(
                 self,
-                "Export production document",
+                "Export blueprint document",
                 str(
                     _documents_dir()
-                    / f"{_slugify(self.current_project.title)}-production.html"
+                    / f"{_slugify(self.current_project.title)}-blueprint.html"
                 ),
                 "HTML files (*.html)",
             )
@@ -2746,22 +2750,87 @@ class MainWindow(QMainWindow):
                 panel.set_status("EXPORT CANCELLED")
                 return None
             path = chosen
-        out = dossier.export_production_document(
+        out = blueprint.export_blueprint_document(
             out_path=path,
             assessment=assessment,
-            project_title=self.current_project.title,
+            **self._blueprint_kwargs(bundle, polished_prose=polished_prose),
+        )
+        panel.set_status(
+            f"BLUEPRINT SAVED — {Path(out).name} — ONE FILE, "
+            "EVERYTHING INSIDE"
+        )
+        return out
+
+    def final_touches(self):
+        """The optional final touches: send the blueprint's prose
+        to our cloud AI service for polishing, show the teacher
+        exactly what changed (words and figures, section by
+        section), and export the polished blueprint only on an
+        explicit approval. Any refusal, failure or disapproval
+        leaves the local document standing, unchanged."""
+        from .. import blueprint, delivery
+
+        panel = self.deliver_panel
+        if self.current_project is None or self.current_template_data is None:
+            panel.set_status("OPEN A PROJECT FIRST")
+            return None
+        try:
+            bundle = delivery.generate_checked_code(
+                self.current_template_data, self.current_params()
+            )
+        except delivery.DeliveryError:
+            panel.set_status(
+                "FINAL TOUCHES BLOCKED — THE GENERATED CODE FAILED "
+                "ITS SAFETY CHECK"
+            )
+            return None
+        sections = blueprint.blueprint_prose_sections(
             template_data=self.current_template_data,
             params=self.current_params(),
             tier_boms=dict(self.bom_tables()),
+            assessment=self.current_assessment(),
             code=bundle,
             lesson=self.playback_panel.lesson,
-            db=self.parts_db(),
-            assembly_tier=self._design_tier(),
         )
+        service = getattr(self, "stations_service", None)
+        if service is None:
+            panel.set_status(
+                "FINAL TOUCHES: NOT SET UP — YOUR LOCAL DOCUMENT "
+                "STANDS, NOTHING WAS CHANGED"
+            )
+            return None
+        try:
+            result = service.polish_document(sections)
+        except Exception:
+            result = None
+            try:
+                from ..muse_stations import PolishResult
+
+                result = PolishResult(status="unavailable")
+            except Exception:
+                pass
+            if result is None:
+                panel.set_status(
+                    "FINAL TOUCHES: UNAVAILABLE — YOUR LOCAL "
+                    "DOCUMENT STANDS, NOTHING WAS CHANGED"
+                )
+                return None
+        if result.status != "ok":
+            panel.set_status(result.plain())
+            return None
+        summary = blueprint.prose_changes_summary(
+            sections, result.sections
+        )
+        from .deliver import PolishReviewDialog
+
+        dialog = PolishReviewDialog(summary, self)
+        if dialog.exec() == QDialog.Accepted:
+            return self.export_blueprint(polished_prose=result.sections)
         panel.set_status(
-            f"PRODUCTION DOCUMENT SAVED — {Path(out).name}"
+            "FINAL TOUCHES DISAPPROVED — YOUR LOCAL DOCUMENT "
+            "STANDS, NOTHING WAS CHANGED"
         )
-        return out
+        return None
 
     # ------------------------------------------------------ demonstration
 

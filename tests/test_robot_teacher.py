@@ -563,10 +563,10 @@ class _StubHost:
     def run_trajectory_replay(self):
         pass
 
-    def export_package(self):
+    def export_blueprint(self):
         pass
 
-    def export_production_document(self):
+    def final_touches(self):
         pass
 
     def generate_code(self):
@@ -620,8 +620,8 @@ def test_panels_carry_the_icon_set(app):
         _assert_icon(button, button.text())
     deliver = DeliverPanel(host)
     for button in (
-        deliver.sign_button, deliver.export_button,
-        deliver.production_button, deliver.generate_button,
+        deliver.sign_button, deliver.blueprint_button,
+        deliver.touches_button, deliver.generate_button,
     ):
         _assert_icon(button, button.text())
 

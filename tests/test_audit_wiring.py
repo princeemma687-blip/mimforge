@@ -501,23 +501,20 @@ def _finish_enumeration(window, tmp_path, monkeypatch, backend, fake):
     check("Deliver · SIGN THE ASSESSMENT",
           "SIGNED BY Audit Teacher" in dv.signoff_label.text(),
           f"sign-off: {dv.signoff_label.text()!r}")
-    package = tmp_path / "package.mimforge.zip"
-    _save_dialog(monkeypatch, package)
-    dv.export_button.click()
-    names = []
-    if package.is_file():
-        with zipfile.ZipFile(package) as zf:
-            names = zf.namelist()
-    check("Deliver · EXPORT SIGNED PACKAGE",
-          package.is_file() and "episodes.json" in names,
-          f"package members include episodes.json: {'episodes.json' in names}")
-    dossier = tmp_path / "dossier.html"
-    _save_dialog(monkeypatch, dossier)
-    dv.production_button.click()
-    html = dossier.read_text(encoding="utf-8") if dossier.is_file() else ""
-    check("Deliver · EXPORT PRODUCTION DOCUMENT",
-          dossier.is_file() and "PRODUCTION DOCUMENT" in html,
-          f"dossier written: {dossier.stat().st_size if dossier.exists() else 0} bytes")
+    check("Deliver · removed exports are gone from the panel",
+          not hasattr(dv, "export_button")
+          and not hasattr(dv, "production_button"),
+          "no export_button / production_button attributes remain; "
+          "the blueprint export is the only end export")
+    blueprint_file = tmp_path / "blueprint.html"
+    _save_dialog(monkeypatch, blueprint_file)
+    dv.blueprint_button.click()
+    html = (blueprint_file.read_text(encoding="utf-8")
+            if blueprint_file.is_file() else "")
+    check("Deliver · EXPORT BLUEPRINT DOCUMENT",
+          blueprint_file.is_file() and "blueprint-3d" in html,
+          f"blueprint written: {blueprint_file.stat().st_size if blueprint_file.exists() else 0} bytes; "
+          "carries the interactive 3D stage")
     code_dir = tmp_path / "code"
     _dir_dialog(monkeypatch, code_dir)
     dv.generate_button.click()
@@ -655,15 +652,13 @@ def test_line_a_export_gate_fires_before_any_dialog(app, tmp_path, monkeypatch):
     no sign-off, EXPORT must refuse WITHOUT opening a save dialog."""
     window = _window(tmp_path)
     _create_via_clicks(window, "Unsigned Lesson")
-    calls = _save_dialog(monkeypatch, tmp_path / "never.zip")
-    window.deliver_panel.export_button.click()
+    calls = _save_dialog(monkeypatch, tmp_path / "never.html")
+    window.deliver_panel.blueprint_button.click()
     assert calls == [], "a save dialog opened before the sign-off gate"
     assert "SIGN" in window.deliver_panel.status_label.text()
-    calls2 = _save_dialog(monkeypatch, tmp_path / "never.html")
-    window.deliver_panel.production_button.click()
-    assert calls2 == [], "a save dialog opened before the sign-off gate"
     verdict("Deliver · export gate order (finding #2)", "WIRED",
-            "both exports refused with zero dialog calls while unsigned")
+            "the blueprint export refused with zero dialog calls "
+            "while unsigned")
 
 
 def test_line_a_checker_configured_toggles_honestly(app, tmp_path, monkeypatch):

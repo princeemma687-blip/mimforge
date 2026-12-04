@@ -32,17 +32,21 @@ from mimforge.muse_stations import (
     END_EFFECTORS,
     EXPLAIN_LABEL,
     PLATFORM_MODULES,
+    POLISH_DOCUMENT_ROUTE,
     AnalyseVideoClient,
     DesignClient,
     ExplainClient,
     MuseStationsService,
     PlatformDesign,
+    PolishDocumentClient,
+    PolishResult,
     VaryClient,
     build_station_clients,
     design_parameters_from_gantry,
     validate_analyse_video_payload,
     validate_design_payload,
     validate_explain_payload,
+    validate_polish_payload,
     validate_vary_payload,
 )
 
@@ -964,3 +968,267 @@ def test_vary_round_trip_through_generated_parameters():
     )
     outcome2, _dropped = validate_vary_payload(payload, design_obj)
     assert outcome2 is not None
+
+
+# ------------------------------------------------------------- polish-document
+
+
+def _polish_input():
+    return [
+        {"id": "spec:description", "title": "What it does", "text": "Rough words one."},
+        {"id": "build:step:1", "text": "Rough words two."},
+    ]
+
+
+def _valid_polish_payload():
+    return {
+        "sections": [
+            {"id": "spec:description", "text": "Smooth words one."},
+            {"id": "build:step:1", "text": "Smooth words two."},
+        ]
+    }
+
+
+def test_polish_ok_path_returns_the_sections_dict():
+    calls: list = []
+    client = PolishDocumentClient(
+        "https://worker.example/",
+        opener=_opener_returning(_valid_polish_payload(), calls),
+        token_provider=lambda: "tok-7",
+    )
+    result = client.polish(_polish_input())
+    assert result.status == "ok"
+    assert result.sections == {
+        "spec:description": "Smooth words one.",
+        "build:step:1": "Smooth words two.",
+    }
+    assert result.dropped == {"unknown": 0, "duplicate": 0, "invalid": 0}
+    assert result.provenance == PROVENANCE
+    assert result.to_dict()["sections"] == result.sections
+    assert "2 SECTIONS" in result.plain()
+    assert "NOTHING IS APPLIED UNTIL YOU APPROVE IT" in result.plain()
+    # The wire contract: route, timeout, token, title defaulting.
+    request, timeout, sent = calls[0]
+    assert POLISH_DOCUMENT_ROUTE == "/ai/polish-document"
+    assert request.full_url == "https://worker.example/ai/polish-document"
+    assert timeout == 120.0
+    assert request.get_header("Authorization") == "Bearer tok-7"
+    assert sent["sections"][0] == {
+        "id": "spec:description",
+        "title": "What it does",
+        "text": "Rough words one.",
+    }
+    assert sent["sections"][1]["title"] == ""  # absent title defaults to ""
+
+
+def test_polish_unavailable_on_transport_failure():
+    def dead_opener(request, timeout=None):
+        raise urllib.error.URLError("no route")
+
+    client = PolishDocumentClient("https://worker.example", opener=dead_opener)
+    result = client.polish(_polish_input())
+    assert result.status == "unavailable"
+    assert result.sections == {}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"sections": "not-a-list"},
+        {"sections": [{"id": "spec:description"}]},  # no text at all
+        ["not", "a", "dict"],
+    ],
+)
+def test_polish_malformed_reply_is_invalid_response(payload):
+    if isinstance(payload, list):
+        # A non-object body never reaches the validator: _post_json
+        # treats it as a transport-level failure.
+        def opener(request, timeout=None):
+            return _Response(json.dumps(payload).encode("utf-8"))
+
+        client = PolishDocumentClient("https://worker.example", opener=opener)
+        assert client.polish(_polish_input()).status == "unavailable"
+        return
+    client = PolishDocumentClient(
+        "https://worker.example", opener=_opener_returning(payload, [])
+    )
+    assert client.polish(_polish_input()).status == "invalid_response"
+
+
+def test_polish_validator_malformed_payload_shape():
+    assert validate_polish_payload({}, ["a"]) == ({}, {"malformed": 1})
+    assert validate_polish_payload({"sections": "x"}, ["a"]) == (
+        {},
+        {"malformed": 1},
+    )
+    assert validate_polish_payload("nope", ["a"]) == ({}, {"malformed": 1})
+
+
+def test_polish_all_invalid_reply_is_invalid_response():
+    payload = {
+        "sections": [
+            {"id": "someone:else", "text": "Not ours."},  # unknown id
+            {"id": "spec:description", "text": "   "},  # blank text
+            {"id": "build:step:1", "text": "x" * 8001},  # over the cap
+        ]
+    }
+    client = PolishDocumentClient(
+        "https://worker.example", opener=_opener_returning(payload, [])
+    )
+    result = client.polish(_polish_input())
+    assert result.status == "invalid_response"
+    assert result.sections == {}
+    assert result.dropped == {"unknown": 1, "duplicate": 0, "invalid": 2}
+
+
+def test_polish_unknown_and_duplicate_ids_are_dropped_and_counted():
+    payload = {
+        "sections": [
+            {"id": "spec:description", "text": "Smooth words one."},
+            {"id": "spec:description", "text": "A second copy."},  # duplicate
+            {"id": "unknown:id", "text": "Not requested."},  # unknown
+            {"id": "build:step:1", "text": "Smooth words two."},
+            "not-a-dict",  # invalid
+        ]
+    }
+    sections, dropped = validate_polish_payload(
+        payload, ["spec:description", "build:step:1"]
+    )
+    assert sections == {
+        "spec:description": "Smooth words one.",
+        "build:step:1": "Smooth words two.",
+    }
+    assert dropped == {"unknown": 1, "duplicate": 1, "invalid": 1}
+
+    client = PolishDocumentClient(
+        "https://worker.example", opener=_opener_returning(payload, [])
+    )
+    result = client.polish(_polish_input())
+    assert result.status == "ok"
+    assert result.dropped == {"unknown": 1, "duplicate": 1, "invalid": 1}
+    # The first copy wins; the duplicate never overwrites it.
+    assert result.sections["spec:description"] == "Smooth words one."
+
+
+def test_polish_no_sections_on_empty_input_without_sending():
+    calls: list = []
+    client = PolishDocumentClient(
+        "https://worker.example",
+        opener=_opener_returning(_valid_polish_payload(), calls),
+    )
+    assert client.polish([]).status == "no_sections"
+    assert client.polish(None).status == "no_sections"
+    assert calls == []
+
+
+def test_polish_malformed_input_is_invalid_without_sending():
+    calls: list = []
+    client = PolishDocumentClient(
+        "https://worker.example",
+        opener=_opener_returning(_valid_polish_payload(), calls),
+    )
+    assert client.polish([{"id": "", "text": "x"}]).status == "invalid_response"
+    assert client.polish([{"text": "x"}]).status == "invalid_response"
+    assert client.polish([{"id": "a", "text": 3}]).status == "invalid_response"
+    assert client.polish(["not-a-dict"]).status == "invalid_response"
+    too_many = [{"id": f"s:{i}", "text": "x"} for i in range(25)]
+    assert client.polish(too_many).status == "invalid_response"
+    assert calls == []
+
+
+def test_polish_plain_wording_never_names_the_model():
+    statuses = [
+        "ok",
+        "not_set_up",
+        "off",
+        "capped",
+        "unavailable",
+        "invalid_response",
+        "no_sections",
+    ]
+    for status in statuses:
+        result = PolishResult(
+            status=status, sections={"a": "text"} if status == "ok" else {}
+        )
+        assert "Muse" not in result.plain().lower(), status
+    assert PolishResult(status="ok", sections={"a": "x"}).plain() == (
+        "FINAL TOUCHES — POLISHED TEXT READY — 1 SECTIONS; "
+        "NOTHING IS APPLIED UNTIL YOU APPROVE IT"
+    )
+    assert PolishResult(status="not_set_up").plain() == (
+        "FINAL TOUCHES — NOT SET UP — THE CLOUD AI SERVICE IS NOT "
+        "CONNECTED IN THIS COPY"
+    )
+    assert PolishResult(status="off").plain() == "FINAL TOUCHES — TURNED OFF"
+    assert PolishResult(status="capped").plain() == (
+        "FINAL TOUCHES — DAILY LIMIT REACHED — YOUR LOCAL DOCUMENT STANDS"
+    )
+    assert PolishResult(status="unavailable").plain() == (
+        "FINAL TOUCHES — THE CLOUD AI SERVICE DID NOT ANSWER — "
+        "YOUR LOCAL DOCUMENT STANDS"
+    )
+    assert PolishResult(status="invalid_response").plain() == (
+        "FINAL TOUCHES — THE SERVICE SENT BACK TEXT THE APP COULD NOT "
+        "USE — YOUR LOCAL DOCUMENT STANDS"
+    )
+    assert PolishResult(status="no_sections").plain() == (
+        "FINAL TOUCHES — THIS BLUEPRINT HAS NO POLISHABLE TEXT"
+    )
+
+
+# ------------------------------------------------- polish service gates
+
+
+def _polish_service(tmp_path, daily_cap=50):
+    calls: list = []
+    client = PolishDocumentClient(
+        "https://worker.example",
+        opener=_opener_returning(_valid_polish_payload(), calls),
+    )
+    checker = CheckerService(
+        tmp_path / "state.json", client=None, daily_cap=daily_cap
+    )
+    service = MuseStationsService(checker, polish_client=client)
+    return service, checker, calls
+
+
+def test_polish_service_not_set_up_without_a_client(tmp_path):
+    checker = CheckerService(tmp_path / "state.json", client=None)
+    service = MuseStationsService(checker)
+    assert service.polish_client is None
+    result = service.polish_document(_polish_input())
+    assert result.status == "not_set_up"
+    assert "NOT SET UP" in result.plain()
+
+
+def test_polish_service_off_when_toggle_off(tmp_path):
+    service, _checker, calls = _polish_service(tmp_path)
+    service.checker_service.set_enabled(False)
+    result = service.polish_document(_polish_input())
+    assert result.status == "off"
+    assert calls == []  # nothing was sent
+    assert result.plain() == "FINAL TOUCHES — TURNED OFF"
+
+
+def test_polish_service_capped_when_cap_reached(tmp_path):
+    service, checker, calls = _polish_service(tmp_path, daily_cap=1)
+    assert service.polish_document(_polish_input()).status == "ok"
+    assert checker.calls_today == 1
+    result = service.polish_document(_polish_input())
+    assert result.status == "capped"
+    assert len(calls) == 1  # the capped call was never sent
+    assert "DAILY LIMIT REACHED" in result.plain()
+
+
+def test_polish_service_builds_client_from_the_checker_url(tmp_path):
+    checker = CheckerService(
+        tmp_path / "state.json",
+        client=CheckerClient("https://worker.example"),
+        daily_cap=50,
+    )
+    service = MuseStationsService(checker)
+    assert service.polish_client is not None
+    assert service.polish_client.url == "https://worker.example"
+    # The `configured` property still speaks only of the four stations.
+    assert service.configured is True

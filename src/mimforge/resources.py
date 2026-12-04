@@ -27,6 +27,7 @@ family cannot ship a fourth time.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -44,6 +45,8 @@ __all__ = [
     "sam_weights_dir",
     "whisper_model_dir",
     "firebase_config_path",
+    "worker_config_path",
+    "load_worker_url",
     "piper_voice_dir",
     "kokoro_dir",
     "sample_clip_path",
@@ -59,6 +62,7 @@ _DEV_BUNDLED_NAME = "bundled"
 SAM_FOLDER = "sam2.1-hiera-tiny"
 WHISPER_FOLDER_TEMPLATE = "faster-whisper-{size}"
 FIREBASE_CONFIG_NAME = "firebase_config.json"
+WORKER_CONFIG_NAME = "worker_config.json"
 SAMPLE_CLIP_NAME = "sample.mp4"
 
 #: The bundled Piper narration voice under models/piper/ (Stage 2).
@@ -79,12 +83,21 @@ def _frozen() -> bool:
 def bundled_root() -> Optional[Path]:
     """The bundled resources root, or None when no bundle exists.
 
+    ``MIMFORGE_BUNDLED_DIR`` when set wins in BOTH modes -- it is
+    the developer/test override seam (the Gate v2 self-test
+    probes stage throwaway bundle roots through it inside the
+    frozen app itself, exactly as the source-mode tests do); it
+    is unset on a user's machine, where the defaults below rule.
     Frozen: ``<sys._MEIPASS>/mimforge_resources`` (PyInstaller
     onedir puts datas under ``_internal``; ``_MEIPASS`` points
     there), falling back to a sibling of the executable.
-    Source: ``MIMFORGE_BUNDLED_DIR`` when set, else the repo-local
-    ``bundled/`` folder when the packaging fetch step has run.
+    Source: the repo-local ``bundled/`` folder when the
+    packaging fetch step has run.
     """
+    override = os.environ.get("MIMFORGE_BUNDLED_DIR")
+    if override:
+        root = Path(override)
+        return root if root.is_dir() else None
     if _frozen():
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
@@ -99,10 +112,6 @@ def bundled_root() -> Optional[Path]:
             if candidate.is_dir():
                 return candidate
         return None
-    override = os.environ.get("MIMFORGE_BUNDLED_DIR")
-    if override:
-        root = Path(override)
-        return root if root.is_dir() else None
     repo_root = Path(__file__).resolve().parents[2]
     candidate = repo_root / _DEV_BUNDLED_NAME
     return candidate if candidate.is_dir() else None
@@ -232,6 +241,53 @@ def firebase_config_path() -> Optional[Path]:
     return None
 
 
+def worker_config_path() -> Optional[Path]:
+    """The bundled Worker config (``{"worker_url": ...}``,
+    generated at packaging time by
+    ``setup/fetch_bundled_assets.py::stage_worker_config`` from
+    the developer's ``MIMFORGE_WORKER_URL``), then a per-user
+    copy -- mirroring :func:`firebase_config_path`."""
+    root = bundled_root()
+    if root is not None:
+        candidate = root / "config" / WORKER_CONFIG_NAME
+        if candidate.is_file():
+            return candidate
+    candidate = user_data_dir() / "config" / WORKER_CONFIG_NAME
+    if candidate.is_file():
+        return candidate
+    return None
+
+
+def load_worker_url() -> str:
+    """The owner's Worker address -- the ONE shared resolver
+    every Worker reader delegates to.
+
+    Resolution order: (1) the ``MIMFORGE_WORKER_URL``
+    environment variable (a developer override; always wins);
+    (2) the bundled ``worker_config.json`` staged at packaging
+    time (via :func:`worker_config_path`); (3) ``""`` -- NOT
+    SET UP, and every Worker feature honestly reports so.
+    A staged file that is unreadable, malformed JSON, or whose
+    ``worker_url`` is not a non-empty string is treated as
+    absent; this resolver never raises."""
+    env_url = os.environ.get("MIMFORGE_WORKER_URL", "").strip()
+    if env_url:
+        return env_url
+    path = worker_config_path()
+    if path is None:
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    url = data.get("worker_url", "")
+    if not isinstance(url, str):
+        return ""
+    return url.strip()
+
+
 def piper_voice_dir(voice: str = PIPER_VOICE) -> Optional[Path]:
     """Directory of the bundled Piper narration voice (model.onnx +
     model.onnx.json + lexicon.json), bundled first, then per-user.
@@ -317,6 +373,12 @@ def describe_resolution() -> dict[str, dict[str, Optional[str]]]:
                 str(firebase_config_path()) if firebase_config_path() else None
             ),
             "source": source_of(firebase_config_path()),
+        },
+        "worker_config": {
+            "path": (
+                str(worker_config_path()) if worker_config_path() else None
+            ),
+            "source": source_of(worker_config_path()),
         },
         "piper_voice": {
             "path": str(piper_voice_dir()) if piper_voice_dir() else None,

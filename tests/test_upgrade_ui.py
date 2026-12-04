@@ -127,7 +127,7 @@ def test_stylesheet_gives_buttons_a_fill_and_a_primary_rule(app, tmp_path):
     assert window.author_panel.photo_button.objectName() == "primary"
     assert window.simulate_panel.run_button.objectName() == "primary"
     assert window.playback_panel.play_button.objectName() == "primary"
-    assert window.deliver_panel.export_button.objectName() == "primary"
+    assert window.deliver_panel.blueprint_button.objectName() == "primary"
 
 
 # ------------------------------------------------------------- graphs

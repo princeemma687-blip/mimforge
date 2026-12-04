@@ -91,7 +91,10 @@ __all__ = [
     "ExplainClient",
     "ExplainResult",
     "MuseStationsService",
+    "POLISH_DOCUMENT_ROUTE",
     "PlatformDesign",
+    "PolishDocumentClient",
+    "PolishResult",
     "RejectedChange",
     "ScriptStep",
     "TimedAction",
@@ -104,6 +107,7 @@ __all__ = [
     "validate_analyse_video_payload",
     "validate_design_payload",
     "validate_explain_payload",
+    "validate_polish_payload",
     "validate_vary_payload",
     "worker_url_from_env",
 ]
@@ -126,6 +130,7 @@ ANALYSE_VIDEO_ROUTE = "/ai/analyse-video"
 DESIGN_ROUTE = "/ai/design"
 VARY_ROUTE = "/ai/vary"
 EXPLAIN_ROUTE = "/ai/explain"
+POLISH_DOCUMENT_ROUTE = "/ai/polish-document"
 
 #: Caps mirroring the Worker's own string bounds.
 _MAX_NAME_CHARS = 120
@@ -142,6 +147,10 @@ _MAX_EXPECTED_RESULTS_CHARS = 2000
 MAX_EXPLAIN_CHARS = 4000
 #: Longest accepted explain question (the Worker rejects longer).
 MAX_QUESTION_CHARS = 1000
+#: The polish contract: at most this many sections per call,
+#: each polished text at most this many characters.
+MAX_POLISH_SECTIONS = 24
+MAX_POLISH_CHARS = 8000
 
 # ------------------------------------------------------------- platform
 #
@@ -333,9 +342,14 @@ def _post_json(
 
 
 def worker_url_from_env() -> str:
-    """The owner's Worker address, read exactly as the checker
-    reads it: the ``MIMFORGE_WORKER_URL`` environment variable."""
-    return os.environ.get("MIMFORGE_WORKER_URL", "").strip()
+    """The owner's Worker address, from the ONE shared resolver
+    (:func:`mimforge.resources.load_worker_url`): the
+    ``MIMFORGE_WORKER_URL`` environment variable wins, then the
+    bundled ``worker_config.json`` staged at packaging time,
+    else ``""`` (NOT SET UP). Name kept for existing callers."""
+    from .resources import load_worker_url
+
+    return load_worker_url()
 
 
 def _stamp() -> str:
@@ -1001,6 +1015,55 @@ def validate_explain_payload(payload) -> Optional[str]:
     return answer
 
 
+def validate_polish_payload(payload, requested_ids) -> tuple[dict, dict]:
+    """Validate a whole ``/ai/polish-document`` reply.
+
+    Returns ``(sections, dropped)`` where ``sections`` maps a
+    requested section id to its polished text. A payload that
+    is not an object with a ``sections`` list is malformed:
+    ``({}, {"malformed": 1})``. Each item must be an object
+    with a string ``id`` present in ``requested_ids`` and a
+    string ``text`` that is non-empty after stripping and at
+    most :data:`MAX_POLISH_CHARS` characters. Unknown ids,
+    duplicate ids and invalid items are dropped and counted,
+    never silently repaired.
+    """
+    if not isinstance(payload, dict) or not isinstance(
+        payload.get("sections"), list
+    ):
+        return {}, {"malformed": 1}
+    try:
+        requested = set(requested_ids or [])
+    except TypeError:
+        requested = set()
+    sections: dict[str, str] = {}
+    dropped = {"unknown": 0, "duplicate": 0, "invalid": 0}
+    for item in payload["sections"]:
+        if not isinstance(item, dict):
+            dropped["invalid"] += 1
+            continue
+        section_id = item.get("id")
+        if not isinstance(section_id, str):
+            dropped["invalid"] += 1
+            continue
+        if section_id not in requested:
+            dropped["unknown"] += 1
+            continue
+        if section_id in sections:
+            dropped["duplicate"] += 1
+            continue
+        text = item.get("text")
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            or len(text) > MAX_POLISH_CHARS
+        ):
+            dropped["invalid"] += 1
+            continue
+        sections[section_id] = text
+    return sections, dropped
+
+
 # ------------------------------------------------------------- results
 
 
@@ -1172,6 +1235,75 @@ class ExplainResult:
             "provenance": self.provenance,
             "answer": self.answer,
             "label": self.label,
+            "checked_at": self.checked_at,
+        }
+
+
+@dataclass
+class PolishResult:
+    """The outcome of one ``/ai/polish-document`` request.
+
+    ``status`` is one of: ``ok``, ``not_set_up``, ``off``,
+    ``capped``, ``unavailable``, ``invalid_response``,
+    ``no_sections``. Nothing is applied until the user
+    approves the polished text; the local document stands in
+    every other case.
+
+    Copy rule: this feature's user-facing wording never names
+    the underlying model -- the product calls it "our cloud AI
+    service" -- so :meth:`plain` does NOT use ``_plain_gate``
+    (which carries the forbidden word).
+    """
+
+    status: str
+    sections: dict = field(default_factory=dict)
+    dropped: dict = field(default_factory=dict)
+    provenance: str = PROVENANCE
+    checked_at: str = ""
+
+    def plain(self) -> str:
+        """The one-line status, in plain style."""
+        if self.status == "ok":
+            return (
+                "FINAL TOUCHES — POLISHED TEXT READY — "
+                f"{len(self.sections)} SECTIONS; NOTHING IS APPLIED "
+                "UNTIL YOU APPROVE IT"
+            )
+        if self.status == "not_set_up":
+            return (
+                "FINAL TOUCHES — NOT SET UP — THE CLOUD AI SERVICE "
+                "IS NOT CONNECTED IN THIS COPY"
+            )
+        if self.status == "off":
+            return "FINAL TOUCHES — TURNED OFF"
+        if self.status == "capped":
+            return (
+                "FINAL TOUCHES — DAILY LIMIT REACHED — "
+                "YOUR LOCAL DOCUMENT STANDS"
+            )
+        if self.status == "unavailable":
+            return (
+                "FINAL TOUCHES — THE CLOUD AI SERVICE DID NOT ANSWER — "
+                "YOUR LOCAL DOCUMENT STANDS"
+            )
+        if self.status == "invalid_response":
+            return (
+                "FINAL TOUCHES — THE SERVICE SENT BACK TEXT THE APP "
+                "COULD NOT USE — YOUR LOCAL DOCUMENT STANDS"
+            )
+        if self.status == "no_sections":
+            return "FINAL TOUCHES — THIS BLUEPRINT HAS NO POLISHABLE TEXT"
+        return (
+            "FINAL TOUCHES — THE CLOUD AI SERVICE DID NOT ANSWER — "
+            "YOUR LOCAL DOCUMENT STANDS"
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "status": self.status,
+            "provenance": self.provenance,
+            "sections": dict(self.sections),
+            "dropped": dict(self.dropped),
             "checked_at": self.checked_at,
         }
 
@@ -1416,6 +1548,77 @@ class ExplainClient:
         return ExplainResult(status="ok", answer=answer, checked_at=stamp)
 
 
+class PolishDocumentClient:
+    """One POST of prose sections to ``/ai/polish-document``.
+    Never raises: every transport failure is ``unavailable``,
+    and every reply passes through the strict validator."""
+
+    def __init__(
+        self,
+        url: str,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        opener: Optional[Callable] = None,
+        token_provider: Optional[Callable[[], Optional[str]]] = None,
+    ) -> None:
+        self.url = url.rstrip("/")
+        self.timeout_s = timeout_s
+        self._opener = opener or urllib.request.urlopen
+        self.token_provider = token_provider
+
+    def polish(self, sections) -> PolishResult:
+        stamp = _stamp()
+        if not sections:
+            return PolishResult(status="no_sections", checked_at=stamp)
+        if not isinstance(sections, (list, tuple)) or not (
+            1 <= len(sections) <= MAX_POLISH_SECTIONS
+        ):
+            return PolishResult(status="invalid_response", checked_at=stamp)
+        wire_sections: list[dict] = []
+        requested_ids: list[str] = []
+        for item in sections:
+            if not isinstance(item, dict):
+                return PolishResult(
+                    status="invalid_response", checked_at=stamp
+                )
+            section_id = item.get("id")
+            text = item.get("text")
+            if (
+                not isinstance(section_id, str)
+                or not section_id.strip()
+                or not isinstance(text, str)
+            ):
+                return PolishResult(
+                    status="invalid_response", checked_at=stamp
+                )
+            title = item.get("title")
+            wire_sections.append(
+                {
+                    "id": section_id,
+                    "title": title if isinstance(title, str) else "",
+                    "text": text,
+                }
+            )
+            requested_ids.append(section_id)
+        body = _post_json(
+            self.url,
+            POLISH_DOCUMENT_ROUTE,
+            {"sections": wire_sections},
+            self.timeout_s,
+            self._opener,
+            self.token_provider,
+        )
+        if body is None:
+            return PolishResult(status="unavailable", checked_at=stamp)
+        polished, dropped = validate_polish_payload(body, requested_ids)
+        if not polished:
+            return PolishResult(
+                status="invalid_response", dropped=dropped, checked_at=stamp
+            )
+        return PolishResult(
+            status="ok", sections=polished, dropped=dropped, checked_at=stamp
+        )
+
+
 def build_station_clients(
     url: str,
     opener: Optional[Callable] = None,
@@ -1454,6 +1657,7 @@ class MuseStationsService:
         design_client: Optional[DesignClient] = None,
         vary_client: Optional[VaryClient] = None,
         explain_client: Optional[ExplainClient] = None,
+        polish_client: Optional[PolishDocumentClient] = None,
         token_provider: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         self.checker_service = checker_service
@@ -1476,6 +1680,7 @@ class MuseStationsService:
         self.design_client = _build(DesignClient, design_client)
         self.vary_client = _build(VaryClient, vary_client)
         self.explain_client = _build(ExplainClient, explain_client)
+        self.polish_client = _build(PolishDocumentClient, polish_client)
 
     @property
     def configured(self) -> bool:
@@ -1592,6 +1797,16 @@ class MuseStationsService:
         if gate is not None:
             return ExplainResult(status=gate, checked_at=stamp)
         return self._finish(self.explain_client.explain(question, context))
+
+    def polish_document(self, sections) -> PolishResult:
+        """Polish a blueprint's prose sections. Nothing is
+        applied by this call -- the caller shows the polished
+        text for approval first."""
+        stamp = _stamp()
+        gate = self._gate(self.polish_client)
+        if gate is not None:
+            return PolishResult(status=gate, checked_at=stamp)
+        return self._finish(self.polish_client.polish(sections))
 
 
 def _frame_time(frame) -> float:

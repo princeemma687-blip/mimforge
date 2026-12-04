@@ -90,7 +90,7 @@ def test_deliver_no_project_states_are_plain(app, tmp_path):
     panel = window.deliver_panel
     panel.sign_button.click()
     assert "OPEN A PROJECT FIRST" in panel.status_label.text()
-    panel.export_button.click()
+    panel.blueprint_button.click()
     assert "OPEN A PROJECT FIRST" in panel.status_label.text()
     panel.generate_button.click()
     assert "OPEN A PROJECT FIRST" in panel.status_label.text()
@@ -103,15 +103,15 @@ def test_deliver_export_refused_before_signoff(app, tmp_path, monkeypatch):
     panel = window.deliver_panel
     assert "NOT SIGNED" in panel.signoff_label.text()
     assert "HAZARDS" in panel.assessment_view.toPlainText()
-    target = tmp_path / "pkg.tmachine"
+    target = tmp_path / "blueprint.html"
     _save_dialog(monkeypatch, target)
-    panel.export_button.click()
+    panel.blueprint_button.click()
     assert "EXPORT REFUSED" in panel.status_label.text()
     assert "SIGN" in panel.status_label.text()
     assert not target.exists()
 
 
-def test_deliver_sign_then_export_produces_a_verifiable_package(
+def test_deliver_sign_then_export_produces_the_blueprint(
     app, tmp_path, monkeypatch
 ):
     window = _window(tmp_path)
@@ -127,24 +127,17 @@ def test_deliver_sign_then_export_produces_a_verifiable_package(
     panel.sign_button.click()
     assert "SIGNED BY Mrs A. Teacher" in panel.signoff_label.text()
 
-    target = tmp_path / "lesson.tmachine"
+    target = tmp_path / "blueprint.html"
     _save_dialog(monkeypatch, target)
-    panel.export_button.click()
-    assert "PACKAGE SAVED" in panel.status_label.text()
+    panel.blueprint_button.click()
+    assert "BLUEPRINT SAVED" in panel.status_label.text()
     assert target.is_file()
-    public_pem = Path(str(target) + ".pubkey.pem").read_bytes()
-    manifest = signing.verify_package(target, public_pem)
-    for name in (
-        "project.json",
-        "template.json",
-        "risk_assessment.json",
-        "design.json",
-        "bom.json",
-        "controller.py",
-        "control_panel.py",
-        "draft.json",
-    ):
-        assert name in manifest["files"]
+    text = target.read_text(encoding="utf-8")
+    # One file, everything inside: the 3D stage, the specification,
+    # the materials and the checked controller source.
+    assert "blueprint-3d" in text
+    assert "SIGNED BY Mrs A. Teacher" in text
+    assert "CONTROLLER SOURCE" in text
 
     # The sign-off is stored on the project: reopen and it still holds.
     window.open_project(project.project_id)
