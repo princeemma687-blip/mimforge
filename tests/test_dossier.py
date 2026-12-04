@@ -11,13 +11,19 @@ Pins:
   offline, forever);
 - an unsigned assessment refuses the export BEFORE any file is
   written, through the same risk gate as the signed package;
-- machine images fall back to generated SVG projections when no
-  renderer is available, so the dossier never depends on one.
+- machine images fall back to generated projections when no
+  renderer is available, so the dossier never depends on one --
+  and the drawings reach the document as PNG pictures, because
+  phone and in-app viewers refuse SVG data URIs in <img> tags.
 """
 
 from __future__ import annotations
 
+import os
+
 import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from mimforge import dossier, risk
 from mimforge.bom import TIERS, PartsDB, generate_bom
@@ -148,8 +154,18 @@ def test_export_writes_the_document_when_signed(tmp_path):
         assert heading in text
 
 
-def test_machine_images_fall_back_to_svg_projections():
+def test_machine_images_fall_back_to_png_projections():
+    # No GL renderer: the views are the drafting projections,
+    # and the internals the exploded drawing -- all of them
+    # rasterized to PNG, because phone and in-app viewers show
+    # SVG data URIs in <img> tags as broken pictures.
     images = dossier.machine_image_data_uris(PARAMS, use_renderer=False)
     assert set(images) == {"front", "side", "top", "internals"}
     for uri in images.values():
-        assert uri.startswith("data:image/svg+xml")
+        assert uri.startswith("data:image/png;base64,")
+
+
+def test_internals_view_is_a_png_picture():
+    images = dossier.machine_image_data_uris(PARAMS, use_renderer=False)
+    assert images["internals"].startswith("data:image/png;base64,")
+    assert "data:image/svg+xml" not in images["internals"]

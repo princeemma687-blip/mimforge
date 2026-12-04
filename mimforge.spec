@@ -130,6 +130,7 @@ hiddenimports = [
     "PySide6.QtCore",
     "PySide6.QtGui",
     "PySide6.QtMultimedia",
+    "PySide6.QtSvg",
     "PySide6.QtWidgets",
     "numpy",
     "scipy",

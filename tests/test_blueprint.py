@@ -13,6 +13,15 @@ Pins:
   with its honest host-verified label intact;
 - absent task plans / verification render their plain honest
   lines instead of invented content;
+- the 3D stage is never an empty box: it opens on the static
+  front-view picture with a plain caption, and the scene script
+  is guarded (WebGL feature test, try/catch, one antialias-off
+  retry, pixel ratio capped at 2) and replaces the picture only
+  after a first frame has actually rendered, swapping the
+  caption to plain words when the 3D cannot start;
+- every <img> picture in the file is a PNG -- the internals
+  view included -- because phone and in-app viewers show SVG
+  data URIs as broken pictures;
 - the export gates fire in order (sign-off first, then the
   specification gate) and nothing is written when a gate refuses;
 - the polishable-prose contract: unique stable ids, at most 24
@@ -24,9 +33,12 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
 
 import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from mimforge import blueprint, risk
 from mimforge.blueprint3d import scene_spec_from_params
@@ -158,6 +170,60 @@ def test_blueprint_has_every_section():
         assert tier.upper() in doc
     # The checked controller code is in the file.
     assert "CONTROLLER SOURCE" in doc
+
+
+# ------------------------------------- 3D stage fallback + pictures
+
+
+def _stage_segment(doc: str) -> str:
+    start = doc.index('id="blueprint-3d"')
+    end = doc.index('id="btn-rotate"')
+    return doc[start:end]
+
+
+def test_3d_stage_opens_on_the_static_front_view():
+    # The container is never empty: before any script runs it
+    # holds the front-view picture (the drawing sheet's own
+    # render) and a plain caption saying what it is.
+    segment = _stage_segment(_build())
+    assert '<img class="fallback-view" src="data:image/png;base64,' in segment
+    assert 'alt="Front view of the machine"' in segment
+    assert 'id="blueprint-3d-caption"' in segment
+    assert "FRONT VIEW OF THE MACHINE" in segment
+
+
+def test_3d_startup_is_guarded_and_fails_in_plain_words():
+    doc = _build()
+    # The failure caption, in plain words, is the script's own.
+    assert (
+        "INTERACTIVE 3D COULD NOT START ON THIS DEVICE "
+        "— SHOWING THE FRONT VIEW"
+    ) in doc
+    # A WebGL context is feature-tested before anything is built.
+    assert "getContext('webgl')" in doc
+    # Renderer creation is guarded, with one cheaper retry.
+    assert "new THREE.WebGLRenderer({ antialias: true })" in doc
+    assert "new THREE.WebGLRenderer({ antialias: false })" in doc
+    assert "catch" in doc
+    # The pixel ratio is capped at 2 for weak devices.
+    assert "setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))" in doc
+    # The fallback picture is replaced only after a frame has
+    # actually rendered: the proof render precedes the swap.
+    assert doc.index("renderer.render(scene, camera)") < doc.index(
+        "container.innerHTML = ''"
+    )
+
+
+def test_every_picture_is_a_png_including_internals():
+    doc = _build()
+    # No SVG data URI anywhere in the document.
+    assert "data:image/svg+xml" not in doc
+    imgs = re.findall(r'<img[^>]+src="(data:image/[a-z+]+)', doc)
+    assert len(imgs) >= 5  # the stage fallback + the four views
+    assert all(kind == "data:image/png" for kind in imgs)
+    internals = re.search(r'<img src="([^"]+)" alt="internals view"', doc)
+    assert internals, "the drawing sheet carries no internals view"
+    assert internals.group(1).startswith("data:image/png;base64,")
 
 
 # ------------------------------------------- manifest, plans, checks

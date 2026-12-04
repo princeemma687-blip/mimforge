@@ -90,8 +90,13 @@ _CSS = dossier._CSS + """
 section.frame { border:1px solid #343A42; background:#1B1E24;
   padding:4px 16px 14px; margin:22px 0; }
 .stage { position:relative; background:#101216; border:1px solid #343A42; }
-#blueprint-3d { width:100%; height:520px; }
+#blueprint-3d { width:100%; height:520px; position:relative; }
 #blueprint-3d canvas { display:block; }
+#blueprint-3d .fallback-view { width:100%; height:100%;
+  object-fit:contain; display:block; }
+#blueprint-3d .fallback-caption { position:absolute; left:0; right:0;
+  bottom:0; background:rgba(16,18,22,.88); color:#D7DDE3;
+  font-size:12px; letter-spacing:1px; padding:7px 10px; }
 .stage-tools { display:flex; gap:8px; margin:10px 0 0; }
 .stage-tools button { font-family:inherit; font-size:12px; letter-spacing:1px;
   background:#101216; color:#D7DDE3; border:1px solid #343A42;
@@ -307,60 +312,98 @@ def prose_changes_summary(
 
 _SCENE_SCRIPT = """
 (function () {
-  var spec = JSON.parse(document.getElementById('scene-spec').textContent);
   var container = document.getElementById('blueprint-3d');
-  var scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x101216);
-  var camera = new THREE.PerspectiveCamera(
-    45, container.clientWidth / container.clientHeight, 1, 1000000);
-  var renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setSize(container.clientWidth, container.clientHeight);
-  container.appendChild(renderer.domElement);
-  scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-  var key = new THREE.DirectionalLight(0xffffff, 0.9);
-  key.position.set(1200, 1600, 2000);
-  scene.add(key);
-  var fill = new THREE.DirectionalLight(0x00e5ff, 0.25);
-  fill.position.set(-1500, 800, -1200);
-  scene.add(fill);
-  // The design frame is X span, Y depth, Z up from the bench;
-  // the group rotation lays it into the renderer's Y-up world.
-  var machine = new THREE.Group();
-  machine.rotation.x = -Math.PI / 2;
-  scene.add(machine);
-  spec.parts.forEach(function (part) {
-    var size = part.size_mm, pos = part.position_mm;
-    if (part.name === 'Suspension line') {
-      var geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(pos[0], pos[1], pos[2] + size[2] / 2),
-        new THREE.Vector3(pos[0], pos[1], pos[2] - size[2] / 2)
-      ]);
-      machine.add(new THREE.Line(geo, new THREE.LineBasicMaterial({
-        color: new THREE.Color(part.colour) })));
-      return;
+  var caption = document.getElementById('blueprint-3d-caption');
+  // The stage NEVER sits empty: it opens on the static front
+  // view, and any failure below leaves that picture in place
+  // with this plain-words caption instead of a blank box.
+  function showFallback() {
+    if (caption) {
+      caption.textContent =
+        'INTERACTIVE 3D COULD NOT START ON THIS DEVICE — SHOWING THE FRONT VIEW';
     }
-    var mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(size[0], size[1], size[2]),
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color(part.colour),
-        metalness: 0.25, roughness: 0.6 }));
-    mesh.position.set(pos[0], pos[1], pos[2]);
-    machine.add(mesh);
-  });
-  var overall = spec.overall_mm;
-  var span = Math.max(overall[0], overall[1]);
-  var grid = new THREE.GridHelper(span * 1.6, 16, 0x00e5ff, 0x343a42);
-  scene.add(grid);
-  var centre = new THREE.Vector3(0, overall[2] / 2, 0);
-  var home = new THREE.Vector3(
-    overall[0] * 0.95, overall[2] * 1.05, overall[1] * 2.4 + overall[0] * 0.55);
-  camera.position.copy(home);
-  var controls = new THREE.OrbitControls(camera, renderer.domElement);
-  controls.target.copy(centre);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.08;
-  controls.autoRotateSpeed = 1.2;
-  controls.update();
+  }
+  var renderer = null, scene = null, camera = null, controls = null;
+  var centre = null, home = null;
+  try {
+    var spec = JSON.parse(document.getElementById('scene-spec').textContent);
+    // Feature-test a WebGL context first: on a device or
+    // viewer that cannot create one, nothing else is attempted.
+    var probe = document.createElement('canvas');
+    var gl = probe.getContext('webgl') ||
+      probe.getContext('experimental-webgl');
+    if (!gl) { showFallback(); return; }
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+    } catch (firstError) {
+      // One retry without antialiasing -- cheaper for a weak
+      // GPU to start -- before the fallback is accepted.
+      renderer = new THREE.WebGLRenderer({ antialias: false });
+    }
+    // Cap the pixel ratio at 2: full device resolution on a
+    // high-density phone screen is more pixels than a weak
+    // GPU can push, for no visible gain at this size.
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x101216);
+    camera = new THREE.PerspectiveCamera(
+      45, container.clientWidth / container.clientHeight, 1, 1000000);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+    var key = new THREE.DirectionalLight(0xffffff, 0.9);
+    key.position.set(1200, 1600, 2000);
+    scene.add(key);
+    var fill = new THREE.DirectionalLight(0x00e5ff, 0.25);
+    fill.position.set(-1500, 800, -1200);
+    scene.add(fill);
+    // The design frame is X span, Y depth, Z up from the bench;
+    // the group rotation lays it into the renderer's Y-up world.
+    var machine = new THREE.Group();
+    machine.rotation.x = -Math.PI / 2;
+    scene.add(machine);
+    spec.parts.forEach(function (part) {
+      var size = part.size_mm, pos = part.position_mm;
+      if (part.name === 'Suspension line') {
+        var geo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(pos[0], pos[1], pos[2] + size[2] / 2),
+          new THREE.Vector3(pos[0], pos[1], pos[2] - size[2] / 2)
+        ]);
+        machine.add(new THREE.Line(geo, new THREE.LineBasicMaterial({
+          color: new THREE.Color(part.colour) })));
+        return;
+      }
+      var mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(size[0], size[1], size[2]),
+        new THREE.MeshStandardMaterial({
+          color: new THREE.Color(part.colour),
+          metalness: 0.25, roughness: 0.6 }));
+      mesh.position.set(pos[0], pos[1], pos[2]);
+      machine.add(mesh);
+    });
+    var overall = spec.overall_mm;
+    var span = Math.max(overall[0], overall[1]);
+    var grid = new THREE.GridHelper(span * 1.6, 16, 0x00e5ff, 0x343a42);
+    scene.add(grid);
+    centre = new THREE.Vector3(0, overall[2] / 2, 0);
+    home = new THREE.Vector3(
+      overall[0] * 0.95, overall[2] * 1.05, overall[1] * 2.4 + overall[0] * 0.55);
+    camera.position.copy(home);
+    controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.target.copy(centre);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.autoRotateSpeed = 1.2;
+    controls.update();
+    // Prove a frame renders BEFORE the fallback picture is
+    // touched: only a scene that has actually drawn a frame
+    // replaces the front view in the stage.
+    renderer.render(scene, camera);
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+  } catch (error) {
+    showFallback();
+    return;
+  }
   var rotateBtn = document.getElementById('btn-rotate');
   rotateBtn.addEventListener('click', function () {
     controls.autoRotate = !controls.autoRotate;
@@ -385,12 +428,31 @@ _SCENE_SCRIPT = """
 """
 
 
-def _scene_section_html(params: GantryParameters) -> str:
+def _scene_section_html(
+    params: GantryParameters, front_uri: str | None = None
+) -> str:
     spec = scene_spec_from_params(params)
     # "<" is escaped so the embedded JSON can never close the
     # script element early; the values are the spec's own.
     spec_json = json.dumps(spec).replace("<", "\\u003c")
     three_js, orbit_js = three_js_assets()
+    if front_uri is None:
+        front_uri = dossier.machine_image_data_uris(params).get("front", "")
+    # The stage opens on the static front view -- the same
+    # picture the drawing sheet carries -- so it is never an
+    # empty box: not on a device whose WebGL cannot start, and
+    # not in a viewer that runs no JavaScript at all. The scene
+    # script replaces it only after its first frame has drawn.
+    fallback_html = ""
+    if front_uri:
+        fallback_html = (
+            f'<img class="fallback-view" src="{front_uri}" '
+            'alt="Front view of the machine">'
+            '<div class="fallback-caption" id="blueprint-3d-caption">'
+            "FRONT VIEW OF THE MACHINE — THE INTERACTIVE 3D SCENE "
+            "REPLACES THIS PICTURE WHEN IT CAN RUN ON THIS DEVICE"
+            "</div>"
+        )
     return f"""
 <section class="frame">
 <h2><span class="secno">01</span>INTERACTIVE 3D — THE MACHINE FROM ITS REAL DIMENSIONS</h2>
@@ -400,7 +462,7 @@ depth {spec['overall_mm'][1]:.0f} mm, overall height
 {spec['overall_mm'][2]:.0f} mm — with the suspended load at the
 mid suspension length ({spec['suspension_length_mm']:.0f} mm of
 the {spec['suspension_range_mm'][0]:.0f}–{spec['suspension_range_mm'][1]:.0f} mm range).</p>
-<div class="stage"><div id="blueprint-3d"></div></div>
+<div class="stage"><div id="blueprint-3d">{fallback_html}</div></div>
 <div class="stage-tools">
 <button id="btn-rotate" type="button">AUTO-ROTATE</button>
 <button id="btn-reset" type="button">RESET VIEW</button>
@@ -789,7 +851,7 @@ def build_blueprint_html(
 <div class="dim">SIGN-OFF: {_esc(signoff)}</div>
 </header>
 <main>
-{_scene_section_html(params)}
+{_scene_section_html(params, images.get("front"))}
 <section class="frame">
 <h2><span class="secno">02</span>DRAWING SHEET — ELEVATIONS AND INTERNALS</h2>
 <div class="views">{views_html}</div>

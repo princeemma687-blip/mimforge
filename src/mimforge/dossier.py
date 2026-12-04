@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import base64
 import html
+import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -352,6 +354,73 @@ def _svg_uri(svg: str) -> str:
     ).decode("ascii")
 
 
+def _svg_png_uri(svg: str) -> str | None:
+    """One SVG drawing rasterized to a PNG data URI, or None.
+
+    Phone browsers and in-app viewers commonly refuse SVG data
+    URIs in ``<img>`` tags (the picture shows as broken) while
+    rendering PNG data URIs without trouble, so the drawing
+    sheet's pictures are rasterized with Qt's SVG renderer --
+    the same drawing, as pixels. Returns None when no Qt GUI
+    application can serve this process (no running application
+    and no loadable platform plugin), leaving the caller its
+    SVG fallback. Never raises.
+    """
+    try:
+        from PySide6.QtCore import QByteArray, QBuffer, QIODevice
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtSvg import QSvgRenderer
+        from PySide6.QtWidgets import QApplication
+    except Exception:
+        return None
+    try:
+        app = QApplication.instance()
+        if app is None:
+            # Creating the application object is only attempted
+            # where a platform plugin can actually load: an
+            # explicit Qt platform, a display server, or a
+            # native desktop platform. Anywhere else Qt would
+            # abort the process instead of failing cleanly.
+            if not (
+                os.environ.get("QT_QPA_PLATFORM")
+                or os.environ.get("DISPLAY")
+                or os.environ.get("WAYLAND_DISPLAY")
+                or sys.platform.startswith("win")
+                or sys.platform == "darwin"
+            ):
+                return None
+            app = QApplication([])
+        renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+        if not renderer.isValid():
+            return None
+        size = renderer.defaultSize()
+        if size.isEmpty():
+            return None
+        image = QImage(size, QImage.Format.Format_ARGB32)
+        # The drawings paint their own #101216 ground; the fill
+        # only covers any edge the drawing leaves unpainted.
+        image.fill(0xFF101216)
+        painter = QPainter(image)
+        renderer.render(painter)
+        painter.end()
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        if not image.save(buffer, "PNG"):
+            return None
+        return "data:image/png;base64," + base64.b64encode(
+            bytes(buffer.data())
+        ).decode("ascii")
+    except Exception:
+        return None
+
+
+def _drawing_uri(svg: str) -> str:
+    """A drawing-sheet picture as an embeddable data URI: the
+    drawing rasterized to PNG when Qt can serve this process,
+    the SVG data URI where it cannot."""
+    return _svg_png_uri(svg) or _svg_uri(svg)
+
+
 def machine_image_data_uris(
     params: GantryParameters, *, use_renderer: bool = True
 ) -> dict[str, str]:
@@ -359,7 +428,11 @@ def machine_image_data_uris(
     front / side / top rendered by the Stage 1 machine renderer
     when a GL backend exists, drafting projections from the
     design's placements when it does not; internals always the
-    exploded drawing. Never raises -- a dossier without a working
+    exploded drawing. The drawings reach the document as PNG
+    pictures (rasterized from the same SVGs) because phone and
+    in-app viewers refuse SVG data URIs in ``<img>`` tags; the
+    SVG form remains only where Qt cannot rasterize in this
+    process. Never raises -- a dossier without a working
     renderer still shows the whole machine."""
     images: dict[str, str] = {}
     rendered = False
@@ -400,8 +473,8 @@ def machine_image_data_uris(
             images = {}
     if not rendered:
         for view in ("front", "side", "top"):
-            images[view] = _svg_uri(_projection_svg(params, view))
-    images["internals"] = _svg_uri(_internals_svg(params))
+            images[view] = _drawing_uri(_projection_svg(params, view))
+    images["internals"] = _drawing_uri(_internals_svg(params))
     return images
 
 
