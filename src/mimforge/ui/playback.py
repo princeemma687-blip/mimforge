@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QListWidget,
     QPushButton,
     QScrollArea,
@@ -287,15 +288,21 @@ class ReadingsGraphView(QWidget):
         painter.drawText(pad_l + w - 170, 12, "— MEASURED")
         painter.setPen(QColor(self.fit_color))
         painter.drawText(pad_l + w - 78, 12, "— FIT")
-        # Readouts -- mono, as every measurement surface is.
+        # Readouts -- mono, as every measurement surface is. The
+        # slope/intercept readout lives on the bottom line, not
+        # the top: at the inspector's narrow width the top line
+        # already holds the legend, and the two collided (caught
+        # by the Stage 2 screenshot audit). The x label is
+        # right-aligned so it can never meet the readout.
         painter.setPen(QColor(MUTED))
         painter.setFont(mono_font(8))
         painter.drawText(
-            pad_l, 12,
+            pad_l, pad_t + h + 16,
             f"SLOPE {graph.slope:.3f}  ·  INTERCEPT {graph.intercept:.3f}",
         )
+        x_width = painter.fontMetrics().horizontalAdvance(graph.x_label)
         painter.drawText(
-            pad_l + w - 110, pad_t + h + 16, graph.x_label,
+            pad_l + w - x_width, pad_t + h + 16, graph.x_label,
         )
         painter.drawText(4, pad_t + 8, graph.y_label)
 
@@ -386,6 +393,11 @@ class LessonPlayer(QWidget):
     #: Emitted when the teacher asks to export the loaded lesson;
     #: the shell owns the save dialog and the file write.
     export_requested = Signal()
+
+    #: Emitted when the teacher asks the robot a question about
+    #: this practical; the shell owns the call. Nothing is sent
+    #: before this signal.
+    ask_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -566,6 +578,33 @@ class LessonPlayer(QWidget):
         self._scroll.setWidget(self._main_container)
         root.addWidget(self._scroll, stretch=1)
 
+        # Robot Q&A: ask Muse about this practical, grounded in
+        # the loaded lesson. The shell owns the call; this panel
+        # only asks and shows the answer.
+        ask_row = QHBoxLayout()
+        self.robot_question_edit = QLineEdit()
+        self.robot_question_edit.setFont(mono_font(10))
+        self.robot_question_edit.setPlaceholderText(
+            "ASK THE ROBOT ABOUT THIS PRACTICAL…"
+        )
+        ask_row.addWidget(self.robot_question_edit, stretch=1)
+        self.robot_ask_button = QPushButton("ASK")
+        self.robot_ask_button.setFont(mono_font(10, bold=True))
+        self.robot_ask_button.clicked.connect(self._on_ask_robot)
+        # Honest enabled state: an empty question sends nothing,
+        # so the button stays off until one is typed.
+        self.robot_ask_button.setEnabled(False)
+        self.robot_question_edit.textChanged.connect(
+            self._on_question_text_changed
+        )
+        ask_row.addWidget(self.robot_ask_button)
+        root.addLayout(ask_row)
+        self.robot_answer_label = QLabel("")
+        self.robot_answer_label.setFont(prose_font(10))
+        self.robot_answer_label.setStyleSheet(f"color: {TEXT};")
+        self.robot_answer_label.setWordWrap(True)
+        root.addWidget(self.robot_answer_label)
+
         # -- bottom status strip: progress and state, mono readouts --
         strip = QHBoxLayout()
         self.progress_label = QLabel("STEP —/—")
@@ -668,6 +707,8 @@ class LessonPlayer(QWidget):
         self._index = 0
         self._playing = False
         self._prepare_audio(lesson)
+        # A new lesson makes any previous robot answer stale.
+        self.robot_answer_label.setText("")
         if params is not None:
             self.set_machine_params(params)
         self.steps.clear()
@@ -699,6 +740,7 @@ class LessonPlayer(QWidget):
         self._lesson = None
         self._index = 0
         self.steps.clear()
+        self.robot_answer_label.setText("")
         self.steps.addItems(
             ["01  —  (no lesson loaded)", "02  —  open a project to load steps"]
         )
@@ -887,6 +929,23 @@ class LessonPlayer(QWidget):
             )
             return
         self.export_requested.emit()
+
+    def _on_question_text_changed(self, text: str) -> None:
+        """The ASK button works only when there is a question to
+        ask -- an empty question sends nothing."""
+        self.robot_ask_button.setEnabled(bool(text.strip()))
+
+    def _on_ask_robot(self) -> None:
+        """Ask the robot: an empty question sends nothing."""
+        question = self.robot_question_edit.text()
+        if not question.strip():
+            return
+        self.ask_requested.emit(question)
+
+    def show_robot_answer(self, text: str) -> None:
+        """Show one robot answer (or a plain-words status when
+        the question could not be answered)."""
+        self.robot_answer_label.setText(text)
 
     # ---------------------------------------------------------- helpers
 

@@ -13,7 +13,9 @@ machine design over:
 2. generate the controller code, which is only handed over when the
    allow-list check passes for both artefacts;
 3. export the signed ``.tmachine`` package, which the gate refuses
-   until a valid sign-off exists.
+   until a valid sign-off exists -- and until the machine's full
+   specification exists (``dossier.build_specification``), so a
+   builder is never left at a loss about what the machine is.
 
 Everything here is practical-agnostic: hazards, steps and wording all
 arrive as template data. Failures raise :class:`DeliveryError` (or
@@ -24,7 +26,7 @@ shell can show as-is.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +40,13 @@ from .codegen import (
     generate_qnx_control_package,
 )
 from .design import PLATFORM_ID, GantryParameters, build_gantry
+from .manifest import (
+    CapabilityManifest,
+    manifest_from_design,
+    task_plan_payload,
+    validate_task_plan,
+)
+from .models import SafetyLimits
 from .risk import HazardEntry, RiskAssessment
 
 __all__ = [
@@ -45,6 +54,7 @@ __all__ = [
     "DeliveryError",
     "assessment_from_dict",
     "assessment_to_dict",
+    "assert_specification_ready",
     "bom_payload",
     "build_assessment",
     "design_parameters",
@@ -53,6 +63,7 @@ __all__ = [
     "generate_checked_code",
     "load_or_create_keypair",
     "package_files",
+    "package_manifest",
 ]
 
 PRIVATE_KEY_NAME = "author_key.pem"
@@ -120,6 +131,62 @@ def assessment_from_dict(data: dict[str, Any]) -> RiskAssessment:
         signoff_hash=data.get("signoff_hash"),
         design_fingerprint=str(data.get("design_fingerprint", "") or ""),
     )
+
+
+# --------------------------------------------------------- specification
+# Prince's rule (2026-12-04): no creation export leaves without the
+# machine's full specification. The gate mirrors the sign-off gate
+# in ``risk``: it runs before any file is written, and refuses in
+# plain words. The specification itself is built by
+# ``dossier.build_specification`` from local data only (design,
+# parts database, wiring/panel generators, capability manifest);
+# this module only checks that one exists and says what the
+# machine is, what it does, its materials and its limits.
+
+#: The specification sections an export cannot leave without.
+REQUIRED_SPECIFICATION_SECTIONS = (
+    "what_it_is",
+    "what_it_does",
+    "materials",
+    "limits",
+)
+
+
+def assert_specification_ready(spec: Any) -> None:
+    """Gate: refuse export until a complete specification exists.
+
+    A specification is complete when it is a JSON object carrying
+    what_it_is, what_it_does, materials and limits. Anything less
+    leaves a builder at a loss about what the machine is, so the
+    export is refused -- in plain words, before anything is
+    written -- exactly as an unsigned risk assessment refuses it.
+    """
+    if spec is None:
+        raise risk.ExportBlocked(
+            "NO SPECIFICATION YET — export blocked: this machine has "
+            "no specification. Build the specification first -- what "
+            "the machine is, what it does, its materials and its "
+            "limits -- before exporting."
+        )
+    if not isinstance(spec, dict):
+        raise risk.ExportBlocked(
+            "NO SPECIFICATION YET — export blocked: the specification "
+            "is not a specification document (it must be a JSON "
+            "object with what_it_is, what_it_does, materials and "
+            "limits)."
+        )
+    missing = [
+        name
+        for name in REQUIRED_SPECIFICATION_SECTIONS
+        if not spec.get(name)
+    ]
+    if missing:
+        raise risk.ExportBlocked(
+            "NO SPECIFICATION YET — export blocked: the specification "
+            "is missing " + ", ".join(missing) + ". A specification "
+            "without those sections does not say what the machine "
+            "is, so it cannot be exported."
+        )
 
 
 # ------------------------------------------------------------------ code
@@ -217,6 +284,27 @@ def bom_payload(
     }
 
 
+def package_manifest(
+    params: GantryParameters,
+    template_data: dict,
+    limits: SafetyLimits | None = None,
+    manifest: CapabilityManifest | dict | None = None,
+) -> CapabilityManifest:
+    """The capability manifest for one delivery package.
+
+    The caller may supply the project's own manifest (as a
+    :class:`CapabilityManifest` or its :meth:`to_dict` form); otherwise
+    one is derived from the design parameters and the safety limits
+    (defaulting to the project's :class:`SafetyLimits`), so the
+    package always carries the manifest of the body it describes.
+    """
+    if isinstance(manifest, dict):
+        return CapabilityManifest.from_dict(manifest)
+    if manifest is not None:
+        return manifest
+    return manifest_from_design(params, limits, template_data)
+
+
 def package_files(
     *,
     project_id: str,
@@ -230,6 +318,10 @@ def package_files(
     code: CodeBundle,
     parts_db: PartsDB | None = None,
     episodes: dict | None = None,
+    limits: SafetyLimits | None = None,
+    manifest: CapabilityManifest | dict | None = None,
+    task_plan: dict | None = None,
+    specification: dict | None = None,
 ) -> dict[str, bytes]:
     """The payload files of one delivery package, as name -> bytes.
 
@@ -239,7 +331,26 @@ def package_files(
     which demonstrations the machine was built from and what each
     one measured. A project with no episodes simply carries no
     such file -- the gate and the signature are unchanged either
-    way."""
+    way.
+
+    The package always carries ``capability-manifest.json`` -- the
+    manifest of the body it describes, supplied by the caller or
+    derived from the design and the safety limits. It also always
+    carries ``specification.json`` -- the machine's mandatory
+    specification, supplied by the caller or built here from the
+    same arguments (design, template, BOM, manifest) by
+    ``dossier.build_specification``, so a package never leaves
+    without one. When the project holds a validated task plan
+    (``task_plan``), it travels as ``task-plan.json`` bound to that
+    manifest by digest; a plan that fails validation against the
+    manifest is refused here with a :class:`DeliveryError` naming
+    every reason, and no ``task-plan.json`` is included. Inclusion
+    happens here, in the file assembly; the sign-off gate itself
+    still runs untouched in :func:`export_signed_package` before
+    anything is signed, with the specification gate right after it.
+    """
+    manifest = package_manifest(params, template_data, limits, manifest)
+    bom_data = bom_payload(params, parts_db)
 
     def as_json(payload: Any) -> bytes:
         return json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
@@ -256,7 +367,7 @@ def package_files(
         "template.json": as_json(template_data),
         "risk_assessment.json": as_json(assessment_to_dict(assessment)),
         "design.json": as_json(design_parameters(params)),
-        "bom.json": as_json(bom_payload(params, parts_db)),
+        "bom.json": as_json(bom_data),
         "controller.py": code.controller.encode("utf-8"),
         "control_panel.py": code.control_panel.encode("utf-8"),
     }
@@ -285,6 +396,37 @@ def package_files(
         files["lesson.json"] = as_json(lesson)
     if episodes is not None:
         files["episodes.json"] = as_json(episodes)
+    files["capability-manifest.json"] = as_json(manifest.to_dict())
+    # The mandatory specification, in the same position as the
+    # capability manifest: supplied by the caller when given, else
+    # built here from the same arguments (the lazy import is the
+    # pattern the codebase uses for local imports -- dossier
+    # imports this module, so a top-level import would cycle).
+    if specification is None:
+        from .dossier import build_specification
+
+        specification = build_specification(
+            project_title=project_title,
+            template_data=template_data,
+            params=params,
+            tier_boms=bom_data,
+            assessment=assessment,
+            code=code,
+            manifest=manifest,
+            lesson=lesson,
+        )
+    if specification is not None:
+        files["specification.json"] = as_json(specification)
+    if task_plan is not None:
+        valid, reasons = validate_task_plan(task_plan, manifest)
+        if not valid:
+            raise DeliveryError(
+                "the task plan was refused and was not included in "
+                "the package: " + "; ".join(reasons)
+            )
+        files["task-plan.json"] = as_json(
+            task_plan_payload(task_plan, manifest)
+        )
     return files
 
 
@@ -304,14 +446,101 @@ def load_or_create_keypair(directory: str | Path) -> tuple[bytes, bytes]:
     return private_pem, public_pem
 
 
+def _json_from_file(raw: Any) -> Any:
+    """Parse one package file (bytes or text) as JSON."""
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    return json.loads(raw)
+
+
+def _parameters_from_design_json(data: dict[str, Any]) -> GantryParameters:
+    """Rebuild GantryParameters from :func:`design_parameters`
+    output (which splits the suspension range into low/high)."""
+    known = {field.name for field in fields(GantryParameters)}
+    values = {key: value for key, value in data.items() if key in known}
+    low = data.get("suspension_low_mm")
+    high = data.get("suspension_high_mm")
+    if low is not None and high is not None:
+        values["suspension_range_mm"] = (float(low), float(high))
+    elif isinstance(values.get("suspension_range_mm"), list):
+        values["suspension_range_mm"] = tuple(
+            values["suspension_range_mm"]
+        )
+    return GantryParameters(**values)
+
+
+def _specification_for_package(
+    files: dict[str, bytes],
+    assessment: RiskAssessment,
+    specification: Any,
+) -> Any:
+    """The specification an export is gated on: the caller's own
+    when supplied, the specification.json the package carries when
+    it has one, else a specification rebuilt from the package's
+    own template/design/BOM files. None when no specification can
+    be found or built -- the gate then refuses the export."""
+    if specification is not None:
+        return specification
+    raw = files.get("specification.json")
+    if raw is not None:
+        try:
+            parsed = _json_from_file(raw)
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+    try:
+        template_data = _json_from_file(files["template.json"])
+        design_data = _json_from_file(files["design.json"])
+        bom_data = _json_from_file(files["bom.json"])
+        params = _parameters_from_design_json(design_data)
+        manifest = None
+        if "capability-manifest.json" in files:
+            manifest = _json_from_file(files["capability-manifest.json"])
+        project_title = ""
+        if "project.json" in files:
+            project_title = str(
+                _json_from_file(files["project.json"]).get("title", "")
+            )
+        lesson = None
+        if "lesson.json" in files:
+            lesson = _json_from_file(files["lesson.json"])
+    except (KeyError, TypeError, ValueError, UnicodeDecodeError):
+        return None
+    try:
+        from .dossier import build_specification
+
+        return build_specification(
+            project_title=project_title,
+            template_data=template_data,
+            params=params,
+            tier_boms=bom_data,
+            assessment=assessment,
+            code=None,
+            manifest=manifest,
+            lesson=lesson,
+        )
+    except Exception:
+        return None
+
+
 def export_signed_package(
     files: dict[str, bytes],
     assessment: RiskAssessment,
     out_path: str | Path,
     private_key_pem: bytes,
+    specification: Any = None,
 ) -> Path:
     """Write the signed package. The sign-off gate runs first,
     exactly as designed: ``risk.ExportBlocked`` propagates until a
-    named teacher's valid sign-off exists."""
+    named teacher's valid sign-off exists. The specification gate
+    runs right after it, before any file is written: when
+    ``specification`` is None it is taken from the package's own
+    specification.json, or rebuilt from the package's template /
+    design / BOM files -- and an export with no specification, or
+    with one missing what_it_is, what_it_does, materials or
+    limits, is refused."""
     risk.assert_export_ready(assessment)
+    assert_specification_ready(
+        _specification_for_package(files, assessment, specification)
+    )
     return signing.export_package(files, out_path, private_key_pem)

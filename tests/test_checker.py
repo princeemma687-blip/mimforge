@@ -45,7 +45,7 @@ def test_client_agree_and_flag(tmp_path):
     assert verdict.verdict == "agree"
     assert verdict.concerns == []
     assert calls[0][0] == "https://worker.example/check"
-    assert calls[0][1] == 5.0  # the short timeout
+    assert calls[0][1] == 60.0  # covers the Worker's 20s x2 check budget
 
     client = CheckerClient(
         "https://worker.example",
@@ -58,6 +58,82 @@ def test_client_agree_and_flag(tmp_path):
     assert verdict.verdict == "flag"
     assert verdict.concerns == ["Slope uses only two points."]
     assert "FLAGGED" in verdict.plain()
+
+
+def test_client_sends_bearer_token_from_provider():
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("Authorization"))
+        return _Response(json.dumps({"verdict": "agree"}).encode("utf-8"))
+
+    client = CheckerClient(
+        "https://worker.example",
+        opener=opener,
+        token_provider=lambda: "fake-token",
+    )
+    assert client.check("draft", {}).verdict == "agree"
+    assert seen == ["Bearer fake-token"]
+
+
+def test_client_sends_no_auth_header_without_a_token():
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("Authorization"))
+        return _Response(json.dumps({"verdict": "agree"}).encode("utf-8"))
+
+    # No provider at all.
+    client = CheckerClient("https://worker.example", opener=opener)
+    assert client.check("draft", {}).verdict == "agree"
+    # A provider that returns None / empty.
+    for empty in (None, "", "   "):
+        client = CheckerClient(
+            "https://worker.example",
+            opener=opener,
+            token_provider=lambda empty=empty: empty,
+        )
+        assert client.check("draft", {}).verdict == "agree"
+    assert seen == [None, None, None, None]
+
+
+def test_client_token_provider_is_called_fresh_per_request():
+    calls = {"n": 0}
+    tokens = iter(["fake-token-1", "fake-token-2"])
+
+    def provider():
+        calls["n"] += 1
+        return next(tokens)
+
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("Authorization"))
+        return _Response(json.dumps({"verdict": "agree"}).encode("utf-8"))
+
+    client = CheckerClient(
+        "https://worker.example", opener=opener, token_provider=provider
+    )
+    client.check("draft", {})
+    client.check("lesson", {})
+    assert calls["n"] == 2  # once per request, never cached at build
+    assert seen == ["Bearer fake-token-1", "Bearer fake-token-2"]
+
+
+def test_client_401_is_unavailable_never_raised():
+    def denied_opener(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"{}")
+        )
+
+    client = CheckerClient(
+        "https://worker.example",
+        opener=denied_opener,
+        token_provider=lambda: "fake-token",
+    )
+    verdict = client.check("draft", {})
+    assert verdict.verdict == "unavailable"
+    assert "NOT AVAILABLE" in verdict.plain()
 
 
 @pytest.mark.parametrize(

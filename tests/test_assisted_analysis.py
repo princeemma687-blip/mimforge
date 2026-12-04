@@ -24,6 +24,7 @@ import pytest
 from mimforge.assisted_analysis import (
     ACTION_VOCABULARY,
     COVERAGE_HONESTY_THRESHOLD,
+    DEFAULT_ASSISTED_TIMEOUT_S,
     PROVENANCE,
     AssistedClient,
     AssistedService,
@@ -109,7 +110,7 @@ def test_valid_response_lands_as_assisted_points_with_provenance():
     # The wire contract: route, timeout, vocabulary, base64 frames.
     url, timeout, sent = calls[0]
     assert url == "https://worker.example/assisted-analysis"
-    assert timeout == 5.0  # the checker's short timeout, reused
+    assert timeout == 120.0  # the assisted timeout: Worker 45s x2 + margin
     assert sent["vocabulary"] == list(ACTION_VOCABULARY)
     assert sent["frames"][0]["jpeg_b64"] == "Zm9v"
     assert sent["frames"][0]["t"] == 0.0
@@ -263,6 +264,98 @@ def test_transport_failures_are_unavailable_never_raised():
 
     client = AssistedClient("https://worker.example", opener=dead_opener)
     result = client.analyse(_frames(), duration_s=3.0, fps=10.0)
+    assert result.status == "unavailable"
+    assert "NOT AVAILABLE" in result.plain()
+    assert result.performer_track is None
+
+
+# (b2) auth: the Firebase ID token travels as a Bearer header,
+# fetched fresh per request; a 401 is the honest unavailable
+# status, never an exception.
+
+
+def test_assisted_default_timeout_covers_the_worker_budget():
+    assert DEFAULT_ASSISTED_TIMEOUT_S == 120.0
+    client = AssistedClient("https://worker.example")
+    assert client.timeout_s == 120.0
+
+
+def test_assisted_sends_bearer_token_from_provider():
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("Authorization"))
+        return _Response(json.dumps(_valid_payload()).encode("utf-8"))
+
+    client = AssistedClient(
+        "https://worker.example",
+        opener=opener,
+        token_provider=lambda: "fake-token",
+    )
+    result = client.analyse(_frames(), duration_s=2.0, fps=10.0)
+    assert result.status == "ok"
+    assert seen == ["Bearer fake-token"]
+
+
+def test_assisted_sends_no_auth_header_without_a_token():
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("Authorization"))
+        return _Response(json.dumps(_valid_payload()).encode("utf-8"))
+
+    # No provider at all.
+    client = AssistedClient("https://worker.example", opener=opener)
+    assert client.analyse(_frames(), duration_s=2.0, fps=10.0).status == "ok"
+    # A provider that returns None / empty.
+    for empty in (None, "", "   "):
+        client = AssistedClient(
+            "https://worker.example",
+            opener=opener,
+            token_provider=lambda empty=empty: empty,
+        )
+        assert (
+            client.analyse(_frames(), duration_s=2.0, fps=10.0).status
+            == "ok"
+        )
+    assert seen == [None, None, None, None]
+
+
+def test_assisted_token_provider_is_called_fresh_per_request():
+    calls = {"n": 0}
+    tokens = iter(["fake-token-1", "fake-token-2"])
+
+    def provider():
+        calls["n"] += 1
+        return next(tokens)
+
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("Authorization"))
+        return _Response(json.dumps(_valid_payload()).encode("utf-8"))
+
+    client = AssistedClient(
+        "https://worker.example", opener=opener, token_provider=provider
+    )
+    client.analyse(_frames(), duration_s=2.0, fps=10.0)
+    client.analyse(_frames(), duration_s=2.0, fps=10.0)
+    assert calls["n"] == 2  # once per request, never cached at build
+    assert seen == ["Bearer fake-token-1", "Bearer fake-token-2"]
+
+
+def test_assisted_401_is_unavailable_never_raised():
+    def denied_opener(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"{}")
+        )
+
+    client = AssistedClient(
+        "https://worker.example",
+        opener=denied_opener,
+        token_provider=lambda: "fake-token",
+    )
+    result = client.analyse(_frames(), duration_s=2.0, fps=10.0)
     assert result.status == "unavailable"
     assert "NOT AVAILABLE" in result.plain()
     assert result.performer_track is None

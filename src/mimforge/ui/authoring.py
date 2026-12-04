@@ -55,6 +55,12 @@ class AuthoringPanel(QWidget):
     #: the current video. Nothing is sent before this signal.
     assisted_requested = Signal()
 
+    #: Emitted when the teacher asks Muse to read the imported
+    #: video for the design: the sampled frames go to the Muse
+    #: stations, and the analysis is stored for the Design panel.
+    #: Nothing is sent before this signal.
+    muse_analysis_requested = Signal()
+
     #: Emitted when the teacher asks to draft from a transcript
     #: file instead (the fallback when a recording's speech cannot
     #: be read on this computer). The shell owns the pipeline.
@@ -142,6 +148,25 @@ class AuthoringPanel(QWidget):
         layout.addLayout(assisted_row)
         self.assisted_button.setVisible(False)
         self.assisted_note_label.setVisible(False)
+
+        muse_row = QHBoxLayout()
+        self.muse_analysis_button = QPushButton(
+            "ASK MUSE TO READ THIS VIDEO FOR THE DESIGN"
+        )
+        self.muse_analysis_button.setFont(mono_font(10, bold=True))
+        self.muse_analysis_button.clicked.connect(
+            self.muse_analysis_requested.emit
+        )
+        muse_row.addWidget(self.muse_analysis_button)
+        self.muse_analysis_note_label = QLabel(
+            "FRAMES FROM THIS VIDEO WILL BE SENT FOR ANALYSIS "
+            "IF YOU ASK."
+        )
+        self.muse_analysis_note_label.setFont(mono_font(9))
+        self.muse_analysis_note_label.setStyleSheet(f"color: {MUTED};")
+        self.muse_analysis_note_label.setWordWrap(True)
+        muse_row.addWidget(self.muse_analysis_note_label, stretch=1)
+        layout.addLayout(muse_row)
 
         body = QHBoxLayout()
         self.step_list = QListWidget()

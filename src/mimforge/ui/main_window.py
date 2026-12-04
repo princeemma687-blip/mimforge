@@ -440,6 +440,16 @@ class MainWindow(QMainWindow):
         # built like the checker, from the same Worker address.
         # Tests substitute a service over no client at this seam.
         self.assisted_service = self._init_assisted()
+        # The Muse stations (video analysis, design, vary, explain):
+        # built like the checker, from the same Worker address.
+        # Tests substitute a fake service at this attribute; the
+        # stations never gate anything and the local result stands.
+        self.stations_service = self._init_stations()
+        # The fallback-visuals service (Wave 1-A finding: it was
+        # never constructed in the shell): built the same way, from
+        # the same Worker address, so the fallback path has a
+        # service to call.
+        self.fallback_service = self._init_fallback()
         self._last_import_path: Path | None = None
         self.setWindowTitle("MIMFORGE — TEACHING MACHINE STUDIO  ·  v0.0.1")
         self.setWindowIcon(app_icon())
@@ -527,6 +537,7 @@ class MainWindow(QMainWindow):
         self.playback_panel.export_requested.connect(
             lambda: self.export_lesson_html()
         )
+        self.playback_panel.ask_requested.connect(self.ask_robot)
         self.safety_panel = SafetyPanel()
         from .authoring import AuthoringPanel
 
@@ -542,6 +553,9 @@ class MainWindow(QMainWindow):
         )
         self.author_panel.assisted_requested.connect(
             lambda: self.run_assisted_analysis()
+        )
+        self.author_panel.muse_analysis_requested.connect(
+            lambda: self.run_muse_video_analysis()
         )
         self.author_panel.transcript_requested.connect(
             lambda: self.import_transcript_file()
@@ -630,16 +644,38 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------- checker
 
+    def _worker_token(self) -> str | None:
+        """The current Firebase ID token for Worker calls, or None
+        when signed out, when there is no auth client, or when the
+        refresh fails. Never raises: a missing token only means
+        the Worker answers 401 and the caller reports its honest
+        unavailable status. The token is fetched fresh on every
+        call -- ID tokens expire, so no caller may cache it."""
+        try:
+            client = self._get_auth_client()
+            if client is None:
+                return None
+            session = client.active_session()
+            return session.id_token if session is not None else None
+        except Exception:
+            return None
+
     def _init_checker(self):
         """The Muse double-checker service: a client over the
         owner's Worker address (the same MIMFORGE_WORKER_URL the
         drafting advisor uses) when one is configured, otherwise
         no client -- checks then report NOT SET UP and cost
-        nothing. The daily counter lives beside the projects."""
+        nothing. The daily counter lives beside the projects.
+        The client carries the Firebase ID token (fetched fresh
+        per request) so the Worker's Bearer check passes."""
         from ..checker import CheckerClient, CheckerService
 
         url = os.environ.get("MIMFORGE_WORKER_URL", "").strip()
-        client = CheckerClient(url) if url else None
+        client = (
+            CheckerClient(url, token_provider=self._worker_token)
+            if url
+            else None
+        )
         return CheckerService(
             self.projects_dir.parent / "checker-state.json",
             client=client,
@@ -648,13 +684,69 @@ class MainWindow(QMainWindow):
     def _init_assisted(self):
         """The assisted-analysis service: a client over the owner's
         Worker address when one is configured, otherwise no client
-        -- requests then report NOT SET UP and send nothing."""
+        -- requests then report NOT SET UP and send nothing. The
+        client carries the Firebase ID token (fetched fresh per
+        request) so the Worker's Bearer check passes."""
         from ..assisted_analysis import AssistedService, build_assisted_client
 
         return AssistedService(
             self.projects_dir.parent / "assisted-state.json",
-            client=build_assisted_client(),
+            client=build_assisted_client(
+                token_provider=self._worker_token
+            ),
         )
+
+    def _init_stations(self):
+        """The Muse stations service (video analysis, design, vary,
+        explain): four clients over the owner's Worker address
+        when one is configured, otherwise no clients -- requests
+        then report NOT SET UP and send nothing. The clients carry
+        the Firebase ID token (fetched fresh per request) so the
+        Worker's Bearer check passes. Never raises: a failure to
+        build degrades to the unconfigured service."""
+        from ..muse_stations import (
+            MuseStationsService,
+            build_station_clients,
+        )
+
+        try:
+            url = os.environ.get("MIMFORGE_WORKER_URL", "").strip()
+            if url:
+                analyse, design, vary, explain = build_station_clients(
+                    url, token_provider=self._worker_token
+                )
+            else:
+                analyse = design = vary = explain = None
+            return MuseStationsService(
+                checker_service=self.checker_service,
+                analyse_client=analyse,
+                design_client=design,
+                vary_client=vary,
+                explain_client=explain,
+                token_provider=self._worker_token,
+            )
+        except Exception:
+            try:
+                return MuseStationsService(
+                    checker_service=self.checker_service
+                )
+            except Exception:
+                return None
+
+    def _init_fallback(self):
+        """The fallback-visuals service: built like the checker,
+        from the same Worker address -- a client over it when one
+        is configured, otherwise no client, and requests then
+        report NOT SET UP. Never raises: a failure to build leaves
+        no service rather than breaking the shell."""
+        from ..fallback_visuals import FallbackVisualService
+
+        try:
+            return FallbackVisualService(
+                self.checker_service, token_provider=self._worker_token
+            )
+        except Exception:
+            return None
 
     def _refresh_checker_ui(self) -> None:
         service = self.checker_service
@@ -893,6 +985,101 @@ class MainWindow(QMainWindow):
         self._refresh_assisted_offer()
         return result
 
+    # --------------------------------------------------- muse stations
+
+    def run_muse_video_analysis(self):
+        """The one place the Muse video-reading button leads: the
+        stations service reads the imported demonstration's frames
+        and reports the apparatus and materials it sees. Explicit
+        tap only -- nothing here auto-fires. The local, measured
+        result stands in every case; the analysis is stored on the
+        demonstration record for the Design station to use."""
+        from ..muse_stations import AnalyseVideoResult
+
+        panel = self.author_panel
+        if self.current_project is None:
+            panel.show_import_status(
+                "OPEN A PROJECT BEFORE ASKING MUSE TO READ THE VIDEO"
+            )
+            return None
+        demo = self.current_project.get_record("demonstration", "current")
+        if not demo:
+            panel.show_import_status(
+                "NO DEMONSTRATION IMPORTED FOR THIS PROJECT YET"
+            )
+            return None
+        service = getattr(self, "stations_service", None)
+        if service is None or not getattr(service, "configured", False):
+            # Nothing can be sent without an endpoint: report that
+            # honestly and send nothing.
+            panel.show_import_status(
+                "MUSE VIDEO READING: NOT SET UP — THE LOCAL RESULT STANDS"
+            )
+            return None
+        path = self._last_import_path
+        if path is None:
+            # The project was reopened in a fresh window, so the
+            # imported file's path is not in this session: the
+            # frames cannot be re-sampled without the file.
+            panel.show_import_status(
+                "MUSE VIDEO READING: THE VIDEO FILE IS NOT AVAILABLE "
+                "IN THIS SESSION — IMPORT THE DEMONSTRATION AGAIN"
+            )
+            return None
+        try:
+            result = service.analyse_video(path)
+        except Exception:
+            result = AnalyseVideoResult(status="unavailable")
+        if result.status == "ok" and result.analysis is not None:
+            record = dict(demo)
+            record["muse_analysis"] = result.analysis.to_dict()
+            self.current_project.put_record(
+                "demonstration", "current", record
+            )
+            self.current_project.save()
+            segment = self._muse_analysis_segment(result)
+            panel.show_import_status(
+                " · ".join(
+                    part
+                    for part in (
+                        self._base_import_status(record),
+                        segment,
+                    )
+                    if part
+                )
+            )
+        elif result.status == "not_set_up":
+            panel.show_import_status(
+                "MUSE VIDEO READING: NOT SET UP — THE LOCAL RESULT STANDS"
+            )
+        else:
+            panel.show_import_status(result.plain())
+        return result
+
+    @staticmethod
+    def _muse_analysis_segment(result) -> str:
+        """The Muse analysis figures for the import line:
+        apparatus / materials / actions counted, the overall
+        confidence, and how many entries could not be used."""
+        analysis = result.analysis
+        segment = (
+            "MUSE VIDEO READING: COMPLETE — "
+            f"{len(analysis.apparatus)} APPARATUS, "
+            f"{len(analysis.materials)} MATERIALS, "
+            f"{len(analysis.actions)} ACTIONS IDENTIFIED"
+        )
+        overall = analysis.confidence.get("overall")
+        if isinstance(overall, (int, float)) and not isinstance(
+            overall, bool
+        ):
+            segment += f" — OVERALL CONFIDENCE {float(overall):.0%}"
+        dropped_total = sum(
+            int(value) for value in result.dropped.values()
+        )
+        if dropped_total:
+            segment += f" — {dropped_total} DROPPED AS UNUSABLE"
+        return segment + " — THE LOCAL RESULT STANDS"
+
     def _base_import_status(self, demo) -> str:
         """The measured import summary for one demonstration
         record: action figure and performer figure, distinct."""
@@ -1013,6 +1200,66 @@ class MainWindow(QMainWindow):
         """Load a lesson package into the Playback panel and show it."""
         self.playback_panel.load_lesson(lesson, self.current_params())
         self.nav.setCurrentRow(SECTIONS.index("Playback"))
+
+    def ask_robot(self, question: str):
+        """The one place the robot Q&A button leads: the question
+        goes to the stations service with the current project as
+        context -- the practical, the lesson's step titles, and
+        the last verification summary when one exists. Explicit
+        tap only; an empty question sends nothing. The answer is
+        shown with its AI-answer label; the local result stands
+        in every case."""
+        from ..muse_stations import EXPLAIN_LABEL, ExplainResult
+
+        panel = self.playback_panel
+        if not isinstance(question, str) or not question.strip():
+            return None
+        if self.current_project is None or panel.lesson is None:
+            panel.show_robot_answer(
+                "ASK THE ROBOT: OPEN A PROJECT AND BUILD A LESSON FIRST"
+            )
+            return None
+        service = getattr(self, "stations_service", None)
+        if service is None or not getattr(service, "configured", False):
+            panel.show_robot_answer(
+                "ROBOT ANSWERS: NOT SET UP — ASK YOUR TEACHER INSTEAD"
+            )
+            return None
+        lesson = panel.lesson
+        context: dict = {
+            "practical": self.current_template_name,
+            "steps": [step.title for step in lesson.steps],
+        }
+        outcome = self.last_verification
+        if outcome is not None:
+            verification: dict = {
+                "passed": bool(outcome.passed),
+                "track_basis": getattr(
+                    outcome, "track_basis", "simulation"
+                ),
+            }
+            sim_fit = getattr(outcome, "sim_fit", None)
+            if isinstance(sim_fit, dict) and "recovered_value" in sim_fit:
+                verification["simulated_value"] = sim_fit[
+                    "recovered_value"
+                ]
+            teacher_fit = getattr(outcome, "teacher_fit", None)
+            if isinstance(teacher_fit, dict) and (
+                "recovered_value" in teacher_fit
+            ):
+                verification["teacher_value"] = teacher_fit[
+                    "recovered_value"
+                ]
+            context["verification"] = verification
+        try:
+            result = service.explain(question.strip(), context)
+        except Exception:
+            result = ExplainResult(status="unavailable")
+        if result.status == "ok":
+            panel.show_robot_answer(f"{EXPLAIN_LABEL}\n{result.answer}")
+        else:
+            panel.show_robot_answer(result.plain())
+        return result
 
     # ---------------------------------------------------- project store
 
@@ -1427,6 +1674,117 @@ class MainWindow(QMainWindow):
             (tier, bom.total_ngn) for tier, bom in self.bom_tables()
         ]
 
+    # The dimensions a Muse design may set: the nine scalar
+    # dimensions of GantryParameters. Anything else Muse names is
+    # ignored and named in the status, never applied blindly.
+    _MUSE_DIMENSION_FIELDS = (
+        "span_mm",
+        "height_mm",
+        "section_mm",
+        "base_depth_mm",
+        "carriage_width_mm",
+        "carriage_height_mm",
+        "spool_radius_mm",
+        "spool_length_mm",
+        "foot_height_mm",
+    )
+
+    def generate_design_with_muse(self):
+        """The one place the Muse design button leads: the stored
+        video analysis configures the standard platform, and the
+        configuration is offered as an alternative to the local
+        template design -- the teacher keeps it by tapping, and
+        ignores it by not tapping. Explicit tap only. Only
+        dimensions that name a real gantry field are applied, and
+        the resulting machine must still validate: on a validation
+        failure the old design stands and the status says so."""
+        import dataclasses
+
+        from ..muse_stations import DesignResult
+
+        panel = self.design_panel
+        if self.current_project is None:
+            panel.set_status("OPEN A PROJECT FIRST")
+            return None
+        demo = self.current_project.get_record("demonstration", "current")
+        analysis = (demo or {}).get("muse_analysis")
+        if not analysis:
+            panel.set_status(
+                "ASK MUSE TO READ THE VIDEO FIRST — NO VIDEO ANALYSIS "
+                "FOR THIS PROJECT YET"
+            )
+            return None
+        service = getattr(self, "stations_service", None)
+        if service is None or not getattr(service, "configured", False):
+            panel.set_status(DesignResult(status="not_set_up").plain())
+            return None
+        try:
+            result = service.design(
+                analysis, self.current_template_name or None
+            )
+        except Exception:
+            result = DesignResult(status="unavailable")
+        if result.status != "ok" or result.design is None:
+            panel.set_status(result.plain())
+            return result
+        design = result.design
+        current = self.current_params()
+        applied: dict[str, float] = {}
+        ignored: list[str] = []
+        for name, value in (design.dimensions_mm or {}).items():
+            if name in self._MUSE_DIMENSION_FIELDS and isinstance(
+                value, (int, float)
+            ) and not isinstance(value, bool):
+                applied[name] = float(value)
+            else:
+                ignored.append(str(name))
+        new_params = (
+            dataclasses.replace(current, **applied)
+            if applied
+            else current
+        )
+        try:
+            new_params.validate()
+        except ValueError:
+            panel.set_status(
+                "MUSE DESIGN: THE NEW DIMENSIONS DO NOT FIT TOGETHER — "
+                "THE CURRENT DESIGN STANDS"
+            )
+            return result
+        record = design.to_dict()
+        record["applied_dimensions"] = sorted(applied)
+        record["ignored_dimensions"] = sorted(ignored)
+        self.current_project.put_record("muse_design", "current", record)
+        self.current_project.put_record(
+            "design", "current", dataclasses.asdict(new_params)
+        )
+        self.current_project.save()
+        self.design_panel.show_design(
+            self.current_project.title,
+            self.current_params(),
+            self.bom_tables(),
+        )
+        parts = [
+            "MUSE DESIGN APPLIED — SHOWING MUSE DESIGN — "
+            f"{len(design.modules)} MODULES"
+        ]
+        if design.end_effector:
+            parts.append(
+                f"END EFFECTOR {design.end_effector.upper()}"
+            )
+        dropped_total = sum(
+            int(value) for value in result.dropped.values()
+        )
+        if dropped_total:
+            parts.append(f"{dropped_total} DROPPED AS UNUSABLE")
+        if ignored:
+            parts.append(
+                "IGNORED UNKNOWN DIMENSIONS: "
+                + ", ".join(sorted(ignored))
+            )
+        panel.set_status(" — ".join(parts))
+        return result
+
     # ------------------------------------------------------- stage 3 views
 
     def current_wiring_diagram(self, tier: str | None = None):
@@ -1610,6 +1968,156 @@ class MainWindow(QMainWindow):
             result, self.current_length_scale()
         )
         return result
+
+    def run_vary(self):
+        """The one place the APPLY VARIATION button leads: the
+        chosen parameter and value go to the stations service,
+        which revises the design. Explicit tap only. The revised
+        values are applied to the current design (only parameters
+        that name a machine dimension -- the served suspension
+        length is a range the machine serves, not a dimension, so
+        it is reported and left alone), the machine must still
+        validate, and verification and the trajectory replay
+        re-run on the revised machine. Rejected changes are shown
+        in the readout, never silently dropped."""
+        import dataclasses
+
+        from ..design import GantryParameters
+        from ..muse_stations import VaryResult, design_parameters_from_gantry
+
+        panel = self.simulate_panel
+        if self.current_project is None:
+            panel.show_message(
+                "NO PROJECT OPEN — CREATE OR OPEN A PROJECT FIRST"
+            )
+            return None
+        name, value = panel.selected_variation()
+        if name is None:
+            panel.show_message(
+                "NO PARAMETER TO VARY — THE DESIGN HAS NO VARYABLE "
+                "PARAMETERS"
+            )
+            return None
+        service = getattr(self, "stations_service", None)
+        if service is None or not getattr(service, "configured", False):
+            result = VaryResult(status="not_set_up")
+            panel.show_message(result.plain())
+            return result
+        params = self.current_params()
+        design_dict = {
+            "parameters": design_parameters_from_gantry(
+                params, self.current_template_data
+            )
+        }
+        try:
+            result = service.vary(design_dict, {name: value})
+        except Exception:
+            result = VaryResult(status="unavailable")
+        if result.status != "ok" or result.outcome is None:
+            panel.show_message(result.plain())
+            return result
+        outcome = result.outcome
+        revised = (outcome.revised_plan or {}).get("parameters") or {}
+        field_names = {
+            field.name for field in dataclasses.fields(GantryParameters)
+        }
+        new_values: dict[str, float] = {}
+        skipped: list[str] = []
+        for param_name, spec in revised.items():
+            if (
+                param_name in field_names
+                and isinstance(spec, dict)
+                and isinstance(spec.get("value"), (int, float))
+                and not isinstance(spec.get("value"), bool)
+            ):
+                new_values[param_name] = float(spec["value"])
+            else:
+                skipped.append(str(param_name))
+        new_params = (
+            dataclasses.replace(params, **new_values)
+            if new_values
+            else params
+        )
+        try:
+            new_params.validate()
+        except ValueError:
+            panel.show_message(
+                "VARY: THE REVISED DIMENSIONS DO NOT FIT TOGETHER — "
+                "THE CURRENT DESIGN STANDS"
+            )
+            return result
+        if self.current_project is not None:
+            self.current_project.put_record(
+                "design", "current", dataclasses.asdict(new_params)
+            )
+            self.current_project.save()
+        self.design_panel.show_design(
+            self.current_project.title,
+            self.current_params(),
+            self.bom_tables(),
+        )
+        panel.refresh_vary_parameters()
+        self.run_verification()
+        verification_text = panel.results.toPlainText()
+        if panel.replay_button.isEnabled():
+            self.run_trajectory_replay()
+            panel.results.setPlainText(
+                verification_text
+                + "\n"
+                + panel.results.toPlainText()
+            )
+        lines = self._vary_report_lines(outcome, skipped)
+        panel.results.setPlainText(
+            panel.results.toPlainText() + "\n" + "\n".join(lines)
+        )
+        panel.status_label.setText(f"STATUS: {result.plain()}")
+        return result
+
+    @staticmethod
+    def _vary_report_lines(outcome, skipped: list[str]) -> list[str]:
+        """The vary report for the results readout: what was
+        applied, what the revised machine is expected to do, what
+        to watch, and -- in full -- what was rejected and why."""
+        lines = ["", "VARY — MUSE REVISED THE DESIGN"]
+        for change in outcome.applied_changes:
+            lines.append(
+                f"  APPLIED: {change.parameter} "
+                f"{change.from_value:g} → {change.to_value:g} "
+                f"{change.unit}".rstrip()
+            )
+        for name in skipped:
+            lines.append(
+                f"  NOT A MACHINE DIMENSION — LEFT AS THE SERVED RANGE: "
+                f"{name}"
+            )
+        if outcome.expected_results:
+            lines.append(f"  EXPECTED: {outcome.expected_results}")
+        for point in outcome.watch_points:
+            lines.append(f"  WATCH: {point}")
+        for rejected in outcome.rejected_changes:
+            bounds = ""
+            if (
+                rejected.minimum is not None
+                or rejected.maximum is not None
+            ):
+                low = (
+                    f"{rejected.minimum:g}"
+                    if rejected.minimum is not None
+                    else "—"
+                )
+                high = (
+                    f"{rejected.maximum:g}"
+                    if rejected.maximum is not None
+                    else "—"
+                )
+                bounds = (
+                    f" (RANGE {low}–{high} {rejected.unit})".rstrip()
+                )
+            lines.append(
+                f"  REJECTED: {rejected.parameter} — ASKED "
+                f"{rejected.requested}{bounds} — {rejected.reason}"
+            )
+        return lines
 
     # ------------------------------------------------------------ export
 
@@ -1937,6 +2445,14 @@ class MainWindow(QMainWindow):
         lesson.validate()
         self._persist_current_draft()
         self.load_lesson(lesson)
+        # The build is done: the Author panel must say so, not
+        # keep the last in-progress voice-rendering line (caught
+        # by the Stage 2 screenshot audit -- the status bar said
+        # LESSON BUILT while Author still said RENDERING 9/9).
+        self.author_panel.status_label.setText(
+            f"STATUS: LESSON BUILT — {lesson.step_count} STEPS — "
+            "PLAYBACK READY"
+        )
         self.statusBar().showMessage(
             f"LESSON BUILT — {lesson.step_count} STEPS — PLAYBACK READY"
             f" — {narration_report.summary()}"

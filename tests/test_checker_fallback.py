@@ -29,6 +29,7 @@ from mimforge.checker import (
     build_transcript_summary,
 )
 from mimforge.fallback_visuals import (
+    DEFAULT_FALLBACK_TIMEOUT_S,
     FALLBACK_LABEL,
     FallbackVisual,
     FallbackVisualClient,
@@ -278,6 +279,120 @@ def test_fallback_stub_visual_is_labelled(tmp_path):
     assert outcome.plain() == FALLBACK_LABEL
     assert calls[0][0] == "https://worker.example/fallback-visual"
     assert service.calls_today == 1  # shared cap accounting
+
+
+def test_fallback_default_timeout_covers_the_worker_budget():
+    assert DEFAULT_FALLBACK_TIMEOUT_S == 120.0
+    client = FallbackVisualClient("https://worker.example")
+    assert client.timeout_s == 120.0
+
+
+def test_fallback_sends_bearer_token_from_provider(tmp_path):
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(
+            (request.get_header("Authorization"), timeout)
+        )
+        return _Response(json.dumps(_SVG).encode("utf-8"))
+
+    service, fb, _ = _services(tmp_path, _SVG)
+    fb.client = FallbackVisualClient(
+        "https://worker.example",
+        opener=opener,
+        token_provider=lambda: "fake-token",
+    )
+    outcome = fb.request(_failure(), _brief())
+    assert outcome.status == "ok"
+    assert seen == [("Bearer fake-token", 120.0)]
+
+
+def test_fallback_sends_no_auth_header_without_a_token(tmp_path):
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("Authorization"))
+        return _Response(json.dumps(_SVG).encode("utf-8"))
+
+    service, fb, _ = _services(tmp_path, _SVG)
+    fb.client = FallbackVisualClient("https://worker.example", opener=opener)
+    assert fb.request(_failure(), _brief()).status == "ok"
+    fb.client = FallbackVisualClient(
+        "https://worker.example",
+        opener=opener,
+        token_provider=lambda: None,
+    )
+    assert fb.request(_failure(), _brief()).status == "ok"
+    assert seen == [None, None]
+
+
+def test_fallback_token_provider_is_called_fresh_per_request(tmp_path):
+    calls = {"n": 0}
+    tokens = iter(["fake-token-1", "fake-token-2"])
+
+    def provider():
+        calls["n"] += 1
+        return next(tokens)
+
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("Authorization"))
+        return _Response(json.dumps(_SVG).encode("utf-8"))
+
+    service, fb, _ = _services(tmp_path, _SVG)
+    fb.client = FallbackVisualClient(
+        "https://worker.example", opener=opener, token_provider=provider
+    )
+    assert fb.request(_failure(), _brief()).status == "ok"
+    assert fb.request(_failure(), _brief()).status == "ok"
+    assert calls["n"] == 2  # once per request, never cached at build
+    assert seen == ["Bearer fake-token-1", "Bearer fake-token-2"]
+
+
+def test_fallback_401_is_unavailable_never_raised(tmp_path):
+    def denied_opener(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"{}")
+        )
+
+    service, fb, _ = _services(tmp_path, _SVG)
+    fb.client = FallbackVisualClient(
+        "https://worker.example",
+        opener=denied_opener,
+        token_provider=lambda: "fake-token",
+    )
+    outcome = fb.request(_failure(), _brief())
+    assert outcome.status == "unavailable"
+    assert outcome.visual is None
+    assert "NOT AVAILABLE" in outcome.plain()
+
+
+def test_fallback_service_threads_provider_into_built_client(tmp_path):
+    """The service builds its own client over the checker URL:
+    the token provider must reach that built client, so a real
+    fallback fetch carries the Bearer header too."""
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("Authorization"))
+        return _Response(json.dumps(_SVG).encode("utf-8"))
+
+    checker_client = CheckerClient(
+        "https://worker.example",
+        opener=_opener_returning({"verdict": "agree"}, []),
+    )
+    # The built client uses the default opener; swap it for the
+    # capturing one after construction to observe the header.
+    service = CheckerService(
+        tmp_path / "checker-state.json", client=checker_client
+    )
+    fb = FallbackVisualService(
+        service, token_provider=lambda: "fake-token"
+    )
+    fb.client._opener = opener
+    assert fb.request(_failure(), _brief()).status == "ok"
+    assert seen == ["Bearer fake-token"]
 
 
 def test_fallback_label_cannot_be_constructed_away():

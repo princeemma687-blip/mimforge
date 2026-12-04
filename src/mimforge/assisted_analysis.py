@@ -73,7 +73,12 @@ Transport contract (the Worker is Prince's to deploy later):
 - Timeout and daily cap reuse the checker's machinery values:
   :data:`mimforge.checker.DEFAULT_TIMEOUT_S` (5 s) and
   :data:`mimforge.checker.DEFAULT_DAILY_CAP` (50), persisted with
-  the same state-file shape the checker uses.
+  the same state-file shape the checker uses. The timeout is the
+  one exception: :data:`DEFAULT_ASSISTED_TIMEOUT_S` (120 s)
+  covers the Worker's own budget -- 45 s per attempt plus one
+  retry on the vision routes -- so a real call is never cut off
+  mid-flight by the client. The daily cap still reuses the
+  checker's :data:`mimforge.checker.DEFAULT_DAILY_CAP` (50).
 """
 
 from __future__ import annotations
@@ -89,7 +94,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
-from .checker import DEFAULT_DAILY_CAP, DEFAULT_TIMEOUT_S
+from .checker import DEFAULT_DAILY_CAP
 from .models import MotionPrimitiveType
 from .visuals import robot_action_for_primitive
 
@@ -101,6 +106,7 @@ __all__ = [
     "AssistedResult",
     "AssistedService",
     "COVERAGE_HONESTY_THRESHOLD",
+    "DEFAULT_ASSISTED_TIMEOUT_S",
     "JPEG_QUALITY",
     "MAX_SAMPLED_FRAMES",
     "OfferDecision",
@@ -142,6 +148,12 @@ JPEG_QUALITY = 80
 
 #: The Worker route for assisted analysis (the checker's is /check).
 ASSISTED_ROUTE = "/assisted-analysis"
+
+#: Default client timeout for assisted analysis, in seconds: the
+#: Worker allows 45 s per attempt plus one retry on the vision
+#: routes, so 120 s covers a full two-attempt call with margin.
+#: The checker's 5 s default would cut a real call off mid-flight.
+DEFAULT_ASSISTED_TIMEOUT_S = 120.0
 
 # ------------------------------------------------------------- vocabulary
 #
@@ -808,17 +820,41 @@ def worker_url_from_env() -> str:
 class AssistedClient:
     """One POST of sampled frames to the owner's Worker. Never
     raises: every transport failure is the ``unavailable`` status,
-    and every reply passes through the strict validator."""
+    and every reply passes through the strict validator.
+
+    ``token_provider`` is an optional callable returning the
+    current Firebase ID token (or None when signed out). It is
+    called fresh on EVERY request -- tokens expire, so nothing
+    is cached at construction -- and the token value is never
+    logged. Without a token the request goes out unauthenticated
+    and the Worker answers 401, which is the same ``unavailable``
+    status as any other failure."""
 
     def __init__(
         self,
         url: str,
-        timeout_s: float = DEFAULT_TIMEOUT_S,
+        timeout_s: float = DEFAULT_ASSISTED_TIMEOUT_S,
         opener: Optional[Callable] = None,
+        token_provider: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.timeout_s = timeout_s
         self._opener = opener or urllib.request.urlopen
+        self._token_provider = token_provider
+
+    def _auth_headers(self) -> dict:
+        """The Authorization header for this request, or nothing.
+        A provider that fails or returns nothing yields no
+        header -- never a raise, never a logged token."""
+        if self._token_provider is None:
+            return {}
+        try:
+            token = self._token_provider()
+        except Exception:
+            return {}
+        if not isinstance(token, str) or not token.strip():
+            return {}
+        return {"Authorization": f"Bearer {token.strip()}"}
 
     def analyse(
         self,
@@ -837,10 +873,12 @@ class AssistedClient:
                 "frames": [frame.to_wire() for frame in frames],
             }
         ).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        headers.update(self._auth_headers())
         request = urllib.request.Request(
             f"{self.url}{ASSISTED_ROUTE}",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:
@@ -974,14 +1012,16 @@ class AssistedService:
 
 def build_assisted_client(
     opener: Optional[Callable] = None,
+    token_provider: Optional[Callable[[], Optional[str]]] = None,
 ) -> Optional[AssistedClient]:
     """An :class:`AssistedClient` over the configured Worker
     address, or None when no endpoint is configured -- exactly the
-    checker's configuration rule."""
+    checker's configuration rule. ``token_provider`` is passed
+    through untouched: the client calls it fresh per request."""
     url = worker_url_from_env()
     if not url:
         return None
-    return AssistedClient(url, opener=opener)
+    return AssistedClient(url, opener=opener, token_provider=token_provider)
 
 
 # ------------------------------------------------------------- entry point

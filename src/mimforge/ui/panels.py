@@ -18,6 +18,8 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDoubleSpinBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -25,6 +27,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -671,6 +674,18 @@ class DesignPanel(QWidget):
             else None
         )
         layout.addWidget(self.build_it_button)
+        # Muse design: configure the standard platform from the
+        # stored video analysis. The result is an offered
+        # alternative to the local template design, never a
+        # replacement the teacher did not ask for.
+        self.muse_design_button = QPushButton("✦  GENERATE DESIGN WITH MUSE")
+        self.muse_design_button.setFont(mono_font(11, bold=True))
+        self.muse_design_button.clicked.connect(
+            lambda: self.host.generate_design_with_muse()
+            if self.host is not None
+            else None
+        )
+        layout.addWidget(self.muse_design_button)
         self.readout = QPlainTextEdit()
         self.readout.setFont(mono_font(10))
         self.readout.setReadOnly(True)
@@ -1002,7 +1017,17 @@ class SimulatePanel(QWidget):
     def __init__(self, host, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.host = host
-        layout = QVBoxLayout(self)
+        # The panel's content is taller than a short window, and
+        # the vary group tipped it over: at 1280x900 the machine
+        # view -- the primary visual -- was squeezed to 177 px
+        # against a 324 px hint, its pages clipping below their
+        # own minimum (caught by the Stage 2 screenshot audit).
+        # Like Playback, the content lives in a scroll area, so
+        # nothing is ever cut off: the machine keeps its full
+        # height and the readout scrolls. Every widget below is
+        # built into the inner body exactly as before.
+        body = QWidget()
+        layout = QVBoxLayout(body)
         layout.addWidget(_plate("SIMULATE — VERIFICATION"))
         self.project_label = _status("PROJECT: —")
         layout.addWidget(self.project_label)
@@ -1030,12 +1055,52 @@ class SimulatePanel(QWidget):
         )
         self.replay_button.setEnabled(False)
         layout.addWidget(self.replay_button)
+        # Vary the conditions: ask Muse to revise the design around
+        # one parameter. The dropdown lists the design's own
+        # varyable parameters with their honest ranges; the value
+        # entry is bounded by the chosen parameter's range. The
+        # host owns the call and the re-verification.
+        layout.addWidget(
+            _caption("VARY THE CONDITIONS — ASK MUSE TO REVISE THE DESIGN")
+        )
+        vary_row = QHBoxLayout()
+        self.vary_combo = QComboBox()
+        self.vary_combo.setFont(mono_font(10))
+        self.vary_combo.currentIndexChanged.connect(
+            self._on_vary_parameter_changed
+        )
+        vary_row.addWidget(self.vary_combo, stretch=1)
+        self.vary_spin = QDoubleSpinBox()
+        self.vary_spin.setFont(mono_font(10))
+        self.vary_spin.setDecimals(1)
+        self.vary_spin.setSingleStep(10.0)
+        self.vary_spin.setRange(-1e9, 1e9)
+        vary_row.addWidget(self.vary_spin)
+        self.vary_button = QPushButton("APPLY VARIATION")
+        self.vary_button.setFont(mono_font(10, bold=True))
+        self.vary_button.clicked.connect(self._on_apply_variation)
+        vary_row.addWidget(self.vary_button)
+        layout.addLayout(vary_row)
+        self.vary_note_label = QLabel("")
+        self.vary_note_label.setFont(mono_font(9))
+        self.vary_note_label.setStyleSheet(f"color: {MUTED};")
+        self.vary_note_label.setWordWrap(True)
+        layout.addWidget(self.vary_note_label)
+        self._vary_parameters: dict = {}
+        self.refresh_vary_parameters()
         # Stage 1: the machine performing is the primary visual;
         # the graph (the marking) and the flat track stay as
         # readouts beneath it.
         from .machine_view import MachineViewWidget
 
         self.machine_view = MachineViewWidget()
+        # The rendered frame fills the view, as Playback's does:
+        # without this the half-scale render sits as a small stamp
+        # in a large black frame (caught by the Stage 2
+        # screenshot audit). The render is produced at the
+        # label's own aspect ratio, so the stretch does not
+        # distort it.
+        self.machine_view.image_label.setScaledContents(True)
         layout.addWidget(self.machine_view, stretch=1)
         self.graph = FitGraphView()
         layout.addWidget(self.graph)
@@ -1055,6 +1120,15 @@ class SimulatePanel(QWidget):
         layout.addWidget(self.results, stretch=1)
         self.status_label = _status("STATUS: READY")
         layout.addWidget(self.status_label)
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setWidget(body)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(self._scroll)
         self._anim_outcome = None
         self._anim_step = 0
         self._anim_timer = QTimer(self)
@@ -1086,6 +1160,92 @@ class SimulatePanel(QWidget):
         self.machine_view.set_timeline(MachineTimeline.rest(params))
         self.results.setPlainText("No run yet.")
         self.status_label.setText("STATUS: READY")
+        self.refresh_vary_parameters()
+
+    def refresh_vary_parameters(self) -> None:
+        """Fill the vary dropdown from the current design's
+        varyable parameters: name, value, min/max and unit, all
+        derived from the design itself -- never invented. A
+        parameter with no honest bound on a side leaves that side
+        open in the entry box; the Worker and the app-side
+        validator still enforce the real range."""
+        from ..muse_stations import design_parameters_from_gantry
+
+        try:
+            template_data = getattr(
+                self.host, "current_template_data", None
+            )
+            parameters = design_parameters_from_gantry(
+                self._host_params(), template_data
+            )
+        except Exception:
+            parameters = {}
+        self._vary_parameters = dict(parameters)
+        current = self.vary_combo.currentData()
+        self.vary_combo.blockSignals(True)
+        self.vary_combo.clear()
+        for name, spec in parameters.items():
+            unit = spec.get("unit") or ""
+            label = f"{name} — {float(spec['value']):g} {unit}".rstrip()
+            self.vary_combo.addItem(label, name)
+        self.vary_combo.blockSignals(False)
+        if current is not None:
+            index = self.vary_combo.findData(current)
+            if index >= 0:
+                self.vary_combo.setCurrentIndex(index)
+        self._on_vary_parameter_changed()
+
+    def _on_vary_parameter_changed(self) -> None:
+        """Bound the value entry by the chosen parameter's range
+        and show the range in plain words."""
+        name = self.vary_combo.currentData()
+        spec = self._vary_parameters.get(name) if name else None
+        if not isinstance(spec, dict):
+            self.vary_spin.setRange(-1e9, 1e9)
+            self.vary_spin.setValue(0.0)
+            self.vary_note_label.setText("")
+            # No parameter to vary: the button stays off rather
+            # than offering a click that can only report that.
+            self.vary_button.setEnabled(False)
+            return
+        minimum = spec.get("min")
+        maximum = spec.get("max")
+        self.vary_spin.setMinimum(
+            float(minimum)
+            if isinstance(minimum, (int, float))
+            else -1e9
+        )
+        self.vary_spin.setMaximum(
+            float(maximum)
+            if isinstance(maximum, (int, float))
+            else 1e9
+        )
+        self.vary_spin.setValue(float(spec["value"]))
+        unit = spec.get("unit") or ""
+        low = f"{minimum:g}" if isinstance(minimum, (int, float)) else "—"
+        high = (
+            f"{maximum:g}" if isinstance(maximum, (int, float)) else "—"
+        )
+        self.vary_note_label.setText(
+            f"RANGE {low} – {high} {unit} — CURRENT "
+            f"{float(spec['value']):g} {unit}".rstrip()
+        )
+        self.vary_button.setEnabled(True)
+
+    def _on_apply_variation(self) -> None:
+        if self.host is None:
+            return
+        runner = getattr(self.host, "run_vary", None)
+        if callable(runner):
+            runner()
+
+    def selected_variation(self) -> tuple[str | None, float | None]:
+        """The (parameter, value) the teacher chose, or
+        (None, None) when no parameter is available."""
+        name = self.vary_combo.currentData()
+        if not name:
+            return None, None
+        return str(name), float(self.vary_spin.value())
 
     def show_message(self, text: str) -> None:
         self.graph.clear()
@@ -1182,6 +1342,10 @@ class SimulatePanel(QWidget):
         if motion_enabled() and self.isVisible():
             self._anim_outcome = outcome
             self._anim_step = 0
+            # set_data() leaves the graph at full progress: the
+            # sweep must start from zero, or the fit line flashes
+            # fully drawn and then jumps back to the left.
+            self.graph.set_progress(0.0)
             self._anim_timer.start()
             self._render_outcome(outcome, 0.0)
         else:

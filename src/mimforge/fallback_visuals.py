@@ -76,7 +76,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from .checker import DEFAULT_TIMEOUT_S, CheckerService
+from .checker import CheckerService
 
 #: The exact label every fallback visual carries, human-readable.
 #: The wrapper also embeds it in ``to_dict()`` for machine readers.
@@ -96,6 +96,12 @@ VISUAL_KINDS = (
 
 #: Largest accepted visual payload (decoded bytes / SVG text bytes).
 MAX_VISUAL_BYTES = 512_000
+
+#: Default client timeout for a fallback visual, in seconds: the
+#: Worker allows 45 s per attempt plus one retry on the model
+#: routes, so 120 s covers a full two-attempt call with margin.
+#: The checker's 5 s default would cut a real call off mid-flight.
+DEFAULT_FALLBACK_TIMEOUT_S = 120.0
 
 _IMAGE_MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp")
 
@@ -256,17 +262,41 @@ def fallback_may_engage(
 class FallbackVisualClient:
     """One POST to the owner's Worker per fallback visual. Never
     raises: every failure or contract violation returns None,
-    which the service reports as ``unavailable``."""
+    which the service reports as ``unavailable``.
+
+    ``token_provider`` is an optional callable returning the
+    current Firebase ID token (or None when signed out). It is
+    called fresh on EVERY request -- tokens expire, so nothing
+    is cached at construction -- and the token value is never
+    logged. Without a token the request goes out unauthenticated
+    and the Worker answers 401, which is the same ``unavailable``
+    outcome as any other failure."""
 
     def __init__(
         self,
         url: str,
-        timeout_s: float = DEFAULT_TIMEOUT_S,
+        timeout_s: float = DEFAULT_FALLBACK_TIMEOUT_S,
         opener: Optional[Callable] = None,
+        token_provider: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.timeout_s = timeout_s
         self._opener = opener or urllib.request.urlopen
+        self._token_provider = token_provider
+
+    def _auth_headers(self) -> dict:
+        """The Authorization header for this request, or nothing.
+        A provider that fails or returns nothing yields no
+        header -- never a raise, never a logged token."""
+        if self._token_provider is None:
+            return {}
+        try:
+            token = self._token_provider()
+        except Exception:
+            return {}
+        if not isinstance(token, str) or not token.strip():
+            return {}
+        return {"Authorization": f"Bearer {token.strip()}"}
 
     def fetch(self, brief: VisualBrief) -> Optional[FallbackVisual]:
         if not isinstance(brief, VisualBrief):
@@ -275,10 +305,12 @@ class FallbackVisualClient:
                 f"got {type(brief).__name__}"
             )
         payload = json.dumps({"brief": brief.to_payload()}).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        headers.update(self._auth_headers())
         request = urllib.request.Request(
             f"{self.url}/fallback-visual",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:
@@ -338,17 +370,24 @@ class FallbackVisualService:
     toggle, and the shared daily cap (see the module docstring).
     ``client`` may be injected (tests); otherwise one is built
     over the checker client's Worker URL -- the same endpoint.
+    ``token_provider`` is passed to a client built here (an
+    injected client keeps its own); it is called fresh per
+    request, never cached.
     """
 
     def __init__(
         self,
         checker_service: CheckerService,
         client: Optional[FallbackVisualClient] = None,
+        token_provider: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         self.checker_service = checker_service
         if client is None and checker_service is not None \
                 and checker_service.client is not None:
-            client = FallbackVisualClient(checker_service.client.url)
+            client = FallbackVisualClient(
+                checker_service.client.url,
+                token_provider=token_provider,
+            )
         self.client = client
 
     def request(self, failure, brief: VisualBrief) -> FallbackOutcome:

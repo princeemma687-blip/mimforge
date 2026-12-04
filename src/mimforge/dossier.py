@@ -6,13 +6,17 @@ The dossier is the paper twin of the app: the machine from every
 side (rendered views + the taken-apart internals), what it does,
 how it is coupled together step by step, its wiring and its
 control panel, the full materials at every tier's prices, the
-signed risk assessment, and the checked controller code. It sits
+signed risk assessment, the checked controller code -- and, first
+among the written sections, the mandatory specification: what the
+machine is, what it does, its panel, wiring, materials and limits,
+built from the same local data, with anything unknown stated as
+missing rather than guessed. It sits
 beside the signed ``.tmachine`` package in Deliver, and it is
 gated exactly like it: :func:`export_production_document` runs
 the sign-off gate FIRST, before a single image is rendered or a
 byte is written -- a production document is how someone would
 build the machine, so it does not leave without a teacher's
-signature.
+signature -- and the specification gate right after it.
 
 Everything in it is generated from the same data the app runs
 on (design parameters, the parts database, the assembly table,
@@ -28,18 +32,24 @@ import base64
 import html
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from . import risk
 from .assembly import AssemblyPlan, build_assembly_plan
-from .bom import TIERS, Bom, PartsDB
+from .bom import TIERS, Bom, BomLine, PartsDB
 from .codegen import (
     QNX_FAULT_SCENARIOS,
     QNX_PRIORITY_TABLE,
     qnx_safety_parameters,
 )
-from .delivery import CodeBundle, design_parameters
+from .delivery import (
+    CodeBundle,
+    assert_specification_ready,
+    design_parameters,
+)
 from .design import GantryParameters, PLATFORM_ID
+from .manifest import manifest_from_design
+from .models import SafetyLimits
 from .risk import RiskAssessment
 from .visuals import part_layout
 from .wiring import (
@@ -51,9 +61,11 @@ from .wiring import (
 
 __all__ = [
     "build_dossier_html",
+    "build_specification",
     "export_production_document",
     "machine_image_data_uris",
     "qnx_section_html",
+    "specification_section_html",
 ]
 
 
@@ -447,6 +459,628 @@ def _bom_table(bom: Bom) -> str:
     )
 
 
+# ------------------------------------------------------- specification
+# Prince's rule (2026-12-04): no creation export leaves without
+# the machine's full specification, so a builder is never "at a
+# loss" about what a robot is. The specification is built from
+# local data only -- the design parameters, the parts database, the
+# wiring/panel generators, the capability manifest -- never
+# authored by a model and never padded with an invented value: a
+# section whose data does not exist is omitted and recorded in
+# "missing", and the export gate in delivery refuses a
+# specification that lacks what_it_is, what_it_does, materials or
+# limits. The one exception is what_it_does: a template that
+# states no steps still gets the section, with an empty step list
+# -- the empty list is itself the honest statement (the template
+# states no task), and the section says so in plain words rather
+# than inventing a task.
+
+_SPEC_SECTIONS = (
+    "what_it_is",
+    "what_it_does",
+    "panels",
+    "wiring",
+    "materials",
+    "limits",
+    "capability_manifest",
+)
+
+
+def _spec_step_rows(template_data: dict, lesson) -> list[dict[str, Any]]:
+    """Ordered step titles, from the lesson when one exists, else
+    the template's own steps. Lesson steps arrive as objects (a
+    LessonPackage) or as plain dicts (a stored lesson)."""
+    steps = None
+    if lesson is not None:
+        steps = getattr(lesson, "steps", None)
+        if steps is None and isinstance(lesson, dict):
+            steps = lesson.get("steps") or []
+    rows: list[dict[str, Any]] = []
+
+    def add(order, title, narration=""):
+        title = str(title or "").strip()
+        if title:
+            rows.append(
+                {
+                    "order": order,
+                    "title": title,
+                    "narration": str(narration or ""),
+                }
+            )
+
+    if steps is not None:
+        for step in steps:
+            if isinstance(step, dict):
+                add(
+                    step.get("order", 0),
+                    step.get("title", ""),
+                    step.get("narration", ""),
+                )
+            else:
+                add(
+                    getattr(step, "order", 0),
+                    getattr(step, "title", ""),
+                    getattr(step, "narration", ""),
+                )
+        return rows
+    raw = sorted(
+        template_data.get("steps", []) or [],
+        key=lambda s: s.get("order", 0),
+    )
+    for step in raw:
+        add(
+            step.get("order", 0),
+            step.get("title", ""),
+            step.get("narration", ""),
+        )
+    return rows
+
+
+def _as_bom(value: Any) -> Bom | None:
+    """A tier BOM as a Bom object, whether it arrived as one or as
+    bom_to_dict output (the form a stored package carries)."""
+    if isinstance(value, Bom):
+        return value
+    if isinstance(value, dict):
+        try:
+            return Bom(
+                tier=str(value.get("tier", "")),
+                lines=[
+                    BomLine(
+                        part_id=str(line.get("part_id", "")),
+                        name=str(line.get("name", "")),
+                        quantity=int(line.get("quantity", 0)),
+                        unit_price_ngn=float(
+                            line.get("unit_price_ngn", 0.0)
+                        ),
+                        line_total_ngn=float(
+                            line.get("line_total_ngn", 0.0)
+                        ),
+                        trace=str(line.get("trace", "")),
+                    )
+                    for line in value.get("lines", []) or []
+                ],
+            )
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _manifest_dict(manifest: Any) -> dict[str, Any] | None:
+    """A capability manifest as a plain dict, whether it arrived
+    as a CapabilityManifest or as its to_dict form."""
+    if manifest is None:
+        return None
+    if isinstance(manifest, dict):
+        return dict(manifest)
+    to_dict = getattr(manifest, "to_dict", None)
+    if callable(to_dict):
+        try:
+            return dict(to_dict())
+        except Exception:
+            return None
+    return None
+
+
+def _derive_manifest(
+    params: GantryParameters | None, template_data: dict
+) -> dict[str, Any] | None:
+    """The manifest for this design, derived from its own
+    dimensions and the project's SafetyLimits defaults -- local
+    computation, never a guess. None when the design gives
+    nothing to derive from."""
+    if params is None:
+        return None
+    try:
+        return _manifest_dict(
+            manifest_from_design(params, SafetyLimits(), template_data)
+        )
+    except Exception:
+        return None
+
+
+def build_specification(
+    *,
+    project_title: str,
+    template_data: dict,
+    params: GantryParameters | None,
+    tier_boms: dict,
+    assessment: RiskAssessment | None,
+    code: CodeBundle | None,
+    manifest=None,
+    lesson=None,
+) -> dict[str, Any]:
+    """The mandatory specification for one machine, as JSON-safe
+    data, built from local data only.
+
+    Sections (omitted only when their data genuinely does not
+    exist, the omission recorded in the top-level "missing" list):
+    what_it_is (title, practical/template, platform, end effector
+    when known, dimensions), what_it_does (step titles plus the
+    expected outcome when the template states one), panels (the
+    control-panel layout and its safety elements, from wiring.py),
+    wiring (the harness list, from wiring.py), materials (BOM lines
+    per tier, with totals), limits (SafetyLimits caps, the reach and
+    the QNX reference from the manifest), capability_manifest (the
+    manifest itself, when one was supplied).
+
+    ``assessment`` and ``code`` are accepted so the builder takes
+    the same arguments as the dossier builder; the specification
+    describes the machine, not its sign-off or its code, so they
+    contribute no section. Nothing here raises for missing data:
+    a section that cannot be formed is left out and recorded.
+    """
+    template_data = template_data if isinstance(template_data, dict) else {}
+    tier_boms = tier_boms if isinstance(tier_boms, dict) else {}
+    supplied_manifest = _manifest_dict(manifest)
+    derived_manifest = (
+        None
+        if supplied_manifest is not None
+        else _derive_manifest(params, template_data)
+    )
+    manifest_data = supplied_manifest or derived_manifest
+
+    spec: dict[str, Any] = {}
+    missing: list[str] = []
+
+    def attempt(name: str, builder):
+        try:
+            value = builder()
+        except Exception:
+            value = None
+        if value is None:
+            missing.append(name)
+        else:
+            spec[name] = value
+
+    def _what_it_is():
+        title = str(project_title or "").strip()
+        if not title:
+            return None
+        section: dict[str, Any] = {"project_title": title}
+        practical = template_data.get("practical", {}) or {}
+        if isinstance(practical, dict):
+            if practical.get("title"):
+                section["practical_title"] = str(practical["title"])
+            if practical.get("subject"):
+                section["subject"] = str(practical["subject"])
+            if practical.get("outcome_spec"):
+                section["outcome_spec"] = str(practical["outcome_spec"])
+        if template_data.get("template_id"):
+            section["template_id"] = str(template_data["template_id"])
+        section["platform_id"] = str(
+            template_data.get("platform_id") or PLATFORM_ID
+        )
+        if params is not None:
+            low, high = params.suspension_range_mm
+            section["dimensions_mm"] = {
+                "span_mm": float(params.span_mm),
+                "height_mm": float(params.height_mm),
+                "section_mm": float(params.section_mm),
+                "base_depth_mm": float(params.base_depth_mm),
+                "suspension_range_mm": [float(low), float(high)],
+            }
+        if manifest_data and manifest_data.get("end_effector"):
+            section["end_effector"] = str(manifest_data["end_effector"])
+        return section
+
+    def _what_it_does():
+        section: dict[str, Any] = {}
+        hint = template_data.get("machine_design_hint", {}) or {}
+        if isinstance(hint, dict) and hint.get("description"):
+            section["description"] = str(hint["description"])
+        practical = template_data.get("practical", {}) or {}
+        if isinstance(practical, dict) and practical.get("outcome_spec"):
+            section["expected_outcome"] = str(practical["outcome_spec"])
+        section["steps"] = _spec_step_rows(template_data, lesson)
+        return section
+
+    def _panels():
+        layout = build_panel_layout(template_data)
+        safety = [
+            {
+                "control_id": control.control_id,
+                "label": control.label,
+                "kind": control.kind,
+                "x_mm": float(control.x),
+                "y_mm": float(control.y),
+            }
+            for control in layout.controls
+            if control.kind == "estop"
+        ]
+        return {
+            "title": layout.title,
+            "face_mm": {
+                "width_mm": float(layout.width_mm),
+                "height_mm": float(layout.height_mm),
+            },
+            "controls": [
+                {
+                    "control_id": control.control_id,
+                    "label": control.label,
+                    "kind": control.kind,
+                    "x_mm": float(control.x),
+                    "y_mm": float(control.y),
+                    "width_mm": float(control.w),
+                    "height_mm": float(control.h),
+                    "shape": control.shape,
+                }
+                for control in layout.controls
+            ],
+            "safety_elements": safety,
+            "notes": list(layout.notes),
+        }
+
+    def _wiring():
+        if params is None:
+            return None
+        bom = None
+        for tier in TIERS:
+            if tier in tier_boms:
+                bom = _as_bom(tier_boms[tier])
+                if bom is not None:
+                    break
+        if bom is None:
+            return None
+        diagram = build_wiring_diagram(params, bom)
+        return {
+            "tier": diagram.tier,
+            "title": diagram.title,
+            "nodes": [
+                {
+                    "role": node.role,
+                    "label": node.label,
+                    "detail": node.detail,
+                }
+                for node in diagram.nodes
+            ],
+            "runs": [
+                {
+                    "from_role": run.from_role,
+                    "to_role": run.to_role,
+                    "label": run.label,
+                    "kind": run.kind,
+                }
+                for run in diagram.runs
+            ],
+            "notes": list(diagram.notes),
+        }
+
+    def _materials():
+        from .bom import bom_to_dict
+
+        tiers = {}
+        for tier in TIERS:
+            if tier not in tier_boms:
+                continue
+            bom = _as_bom(tier_boms[tier])
+            if bom is not None and bom.lines:
+                tiers[tier] = bom_to_dict(bom)
+        if not tiers:
+            return None
+        return {"tiers": tiers}
+
+    def _limits():
+        limits = SafetyLimits()
+        section: dict[str, Any] = {
+            "max_tool_speed_mm_s": float(limits.max_tool_speed_mm_s),
+            "max_force_n": limits.max_force_n,
+            "max_payload_kg": limits.max_payload_kg,
+        }
+        if manifest_data is not None:
+            section["max_tool_speed_mm_s"] = float(
+                manifest_data["max_tool_speed_mm_s"]
+            )
+            section["max_payload_kg"] = manifest_data.get("max_payload_kg")
+            section["reach_mm"] = manifest_data.get("reach_mm")
+            section["reach_note"] = str(manifest_data.get("reach_note", ""))
+            qnx_ref = manifest_data.get("qnx_ref") or {}
+            if qnx_ref:
+                section["qnx_ref"] = dict(qnx_ref)
+        else:
+            section["reach_mm"] = None
+            section["reach_note"] = (
+                "the reach cannot be stated: the design gives no "
+                "usable dimensions"
+            )
+        return section
+
+    def _capability_manifest():
+        if supplied_manifest is None:
+            return None
+        return dict(supplied_manifest)
+
+    attempt("what_it_is", _what_it_is)
+    attempt("what_it_does", _what_it_does)
+    attempt("panels", _panels)
+    attempt("wiring", _wiring)
+    attempt("materials", _materials)
+    attempt("limits", _limits)
+    attempt("capability_manifest", _capability_manifest)
+    spec["missing"] = missing
+    return spec
+
+
+def _spec_table(rows: list[tuple[str, str]]) -> str:
+    body = "".join(
+        f"<tr><td>{_esc(label)}</td><td>{_esc(value)}</td></tr>"
+        for label, value in rows
+    )
+    return f"<table><tbody>{body}</tbody></table>"
+
+
+def _specification_section_html_inner(spec: dict) -> str:
+    """The specification as a dossier section, headed
+    "SPECIFICATION — WHAT THIS MACHINE IS". A section the
+    specification does not state is said plainly -- never papered
+    over, never failing the document."""
+    out = [
+        "<h2>SPECIFICATION — WHAT THIS MACHINE IS</h2>",
+        "<p>The mandatory specification for this machine: what it "
+        "is, what it does, its control panel, its wiring, its "
+        "materials and its limits. Every number comes from the "
+        "design, the parts database and the capability manifest. "
+        "Anything not stated here is not known, not guessed.</p>",
+    ]
+    identity = spec.get("what_it_is")
+    if isinstance(identity, dict):
+        rows = [("PROJECT", str(identity.get("project_title", "")))]
+        if identity.get("practical_title"):
+            rows.append(("PRACTICAL", str(identity["practical_title"])))
+        if identity.get("subject"):
+            rows.append(("SUBJECT", str(identity["subject"])))
+        if identity.get("template_id"):
+            rows.append(("TEMPLATE", str(identity["template_id"])))
+        rows.append(("PLATFORM", str(identity.get("platform_id", ""))))
+        if identity.get("end_effector"):
+            rows.append(
+                ("END EFFECTOR", str(identity["end_effector"]))
+            )
+        dims = identity.get("dimensions_mm") or {}
+        if dims:
+            rows.append(
+                (
+                    "DIMENSIONS (MM)",
+                    "span {span_mm:.0f} · height {height_mm:.0f} · "
+                    "section {section_mm:.0f} · base depth "
+                    "{base_depth_mm:.0f} · suspension "
+                    "{low:.0f}–{high:.0f}".format(
+                        span_mm=dims.get("span_mm", 0.0),
+                        height_mm=dims.get("height_mm", 0.0),
+                        section_mm=dims.get("section_mm", 0.0),
+                        base_depth_mm=dims.get("base_depth_mm", 0.0),
+                        low=(dims.get("suspension_range_mm") or [0.0, 0.0])[0],
+                        high=(dims.get("suspension_range_mm") or [0.0, 0.0])[1],
+                    ),
+                )
+            )
+        out.append("<h3>WHAT IT IS</h3>")
+        out.append(_spec_table(rows))
+    task = spec.get("what_it_does")
+    if isinstance(task, dict):
+        out.append("<h3>WHAT IT DOES</h3>")
+        if task.get("description"):
+            out.append(f"<p>{_esc(task['description'])}</p>")
+        if task.get("expected_outcome"):
+            out.append(
+                "<p><b>Expected outcome:</b> "
+                f"{_esc(task['expected_outcome'])}</p>"
+            )
+        steps = task.get("steps") or []
+        if steps:
+            items = "".join(
+                f"<li><b>{_esc(step.get('title', ''))}</b>"
+                + (
+                    f" — {_esc(step['narration'])}"
+                    if step.get("narration")
+                    else ""
+                )
+                + "</li>"
+                for step in steps
+            )
+            out.append(f"<ol>{items}</ol>")
+        else:
+            out.append(
+                "<p>No steps stated — this template states no task "
+                "steps for the machine to perform.</p>"
+            )
+    panels = spec.get("panels")
+    if isinstance(panels, dict):
+        face = panels.get("face_mm") or {}
+        out.append("<h3>CONTROL PANEL</h3>")
+        out.append(
+            "<p>Panel face "
+            f"{face.get('width_mm', 0.0):.0f} mm × "
+            f"{face.get('height_mm', 0.0):.0f} mm.</p>"
+        )
+        controls = panels.get("controls") or []
+        if controls:
+            rows = "".join(
+                "<tr>"
+                f"<td>{_esc(control.get('label', ''))}</td>"
+                f"<td>{_esc(control.get('kind', ''))}</td>"
+                f"<td class=\"num\">{control.get('x_mm', 0.0):.0f}</td>"
+                f"<td class=\"num\">{control.get('y_mm', 0.0):.0f}</td>"
+                "</tr>"
+                for control in controls
+            )
+            out.append(
+                "<table><thead><tr><th>CONTROL</th><th>KIND</th>"
+                "<th class='num'>X (MM)</th>"
+                "<th class='num'>Y (MM)</th></tr></thead>"
+                f"<tbody>{rows}</tbody></table>"
+            )
+        safety = panels.get("safety_elements") or []
+        if safety:
+            names = ", ".join(
+                _esc(element.get("label", "")) for element in safety
+            )
+            out.append(
+                f"<p><b>Safety elements:</b> {names} — the latching "
+                "stop sits at the top right, reachable without "
+                "looking, and latches until a teacher resets it.</p>"
+            )
+        for note in panels.get("notes") or []:
+            out.append(f'<p class="meta">{_esc(note)}</p>')
+    wiring = spec.get("wiring")
+    if isinstance(wiring, dict):
+        out.append("<h3>WIRING</h3>")
+        out.append(
+            f"<p>Wiring for the {_esc(wiring.get('tier', ''))} tier: "
+            f"{len(wiring.get('nodes') or [])} nodes, "
+            f"{len(wiring.get('runs') or [])} runs.</p>"
+        )
+        nodes = wiring.get("nodes") or []
+        if nodes:
+            rows = "".join(
+                "<tr>"
+                f"<td>{_esc(node.get('label', ''))}</td>"
+                f"<td>{_esc(node.get('detail', ''))}</td>"
+                "</tr>"
+                for node in nodes
+            )
+            out.append(
+                "<table><thead><tr><th>NODE</th><th>DETAIL</th></tr>"
+                f"</thead><tbody>{rows}</tbody></table>"
+            )
+        runs = wiring.get("runs") or []
+        if runs:
+            rows = "".join(
+                "<tr>"
+                f"<td>{_esc(run.get('from_role', ''))} → "
+                f"{_esc(run.get('to_role', ''))}</td>"
+                f"<td>{_esc(run.get('label', ''))}</td>"
+                f"<td>{_esc(run.get('kind', ''))}</td>"
+                "</tr>"
+                for run in runs
+            )
+            out.append(
+                "<table><thead><tr><th>RUN</th><th>LABEL</th><th>KIND</th>"
+                f"</tr></thead><tbody>{rows}</tbody></table>"
+            )
+        for note in wiring.get("notes") or []:
+            out.append(f'<p class="meta">{_esc(note)}</p>')
+    materials = spec.get("materials")
+    if isinstance(materials, dict):
+        out.append("<h3>MATERIALS</h3>")
+        for tier in TIERS:
+            tier_data = (materials.get("tiers") or {}).get(tier)
+            if not tier_data:
+                continue
+            bom = _as_bom(tier_data)
+            if bom is not None:
+                out.append(_bom_table(bom))
+    limits = spec.get("limits")
+    if isinstance(limits, dict):
+        out.append("<h3>LIMITS</h3>")
+        rows = [
+            (
+                "MAX TOOL SPEED",
+                f"{limits.get('max_tool_speed_mm_s', 0.0):.0f} mm/s",
+            ),
+        ]
+        if limits.get("max_force_n") is not None:
+            rows.append(
+                ("MAX FORCE", f"{limits['max_force_n']} N")
+            )
+        if limits.get("max_payload_kg") is not None:
+            rows.append(
+                ("MAX PAYLOAD", f"{limits['max_payload_kg']} kg")
+            )
+        if limits.get("reach_mm") is not None:
+            rows.append(
+                ("REACH", f"{limits['reach_mm']:.0f} mm from the centre "
+                 "of the beam")
+            )
+        else:
+            rows.append(("REACH", "not stated"))
+        if limits.get("reach_note"):
+            rows.append(("REACH NOTE", str(limits["reach_note"])))
+        qnx_ref = limits.get("qnx_ref") or {}
+        for key in sorted(qnx_ref):
+            rows.append((f"QNX {key}", str(qnx_ref[key])))
+        out.append(_spec_table(rows))
+    manifest_data = spec.get("capability_manifest")
+    if isinstance(manifest_data, dict):
+        out.append("<h3>CAPABILITY MANIFEST</h3>")
+        rows = [
+            ("PLATFORM", str(manifest_data.get("platform_id", ""))),
+            ("END EFFECTOR", str(manifest_data.get("end_effector", ""))),
+            (
+                "AXES",
+                ", ".join(str(a) for a in manifest_data.get("axes", [])),
+            ),
+            (
+                "ALLOWED MOTIONS",
+                ", ".join(
+                    str(p)
+                    for p in manifest_data.get("allowed_primitives", [])
+                ),
+            ),
+        ]
+        if manifest_data.get("reach_mm") is not None:
+            rows.append(
+                ("REACH", f"{manifest_data['reach_mm']:.0f} mm")
+            )
+        out.append(_spec_table(rows))
+    missing = spec.get("missing") or [
+        name for name in _SPEC_SECTIONS if name not in spec
+    ]
+    if missing:
+        out.append("<h3>NOT STATED</h3>")
+        out.append(
+            "<p>The specification does not state: "
+            + _esc(", ".join(missing))
+            + ". These are missing, not assumed — a builder must not "
+            "guess them.</p>"
+        )
+    return "\n".join(out)
+
+
+def specification_section_html(spec: Any) -> str:
+    """The specification as a dossier section. A specification
+    that cannot be built, or one whose contents cannot be read as
+    a specification, is stated plainly instead of failing the
+    document -- the section never raises."""
+    if not isinstance(spec, dict):
+        return (
+            "<h2>SPECIFICATION — WHAT THIS MACHINE IS</h2>"
+            "<p>No specification was built for this machine, so this "
+            "document does not state what the machine is, what it "
+            "does, its materials or its limits. Nothing here is "
+            "assumed.</p>"
+        )
+    try:
+        return _specification_section_html_inner(spec)
+    except Exception:
+        return (
+            "<h2>SPECIFICATION — WHAT THIS MACHINE IS</h2>"
+            "<p>The specification could not be shown: its contents "
+            "could not be read as a specification, so nothing is "
+            "stated here rather than guessed.</p>"
+        )
+
+
 def build_dossier_html(
     *,
     project_title: str,
@@ -459,11 +1093,16 @@ def build_dossier_html(
     db: PartsDB | None = None,
     assembly_tier: str = "prototype",
     images: Optional[dict[str, str]] = None,
+    specification: dict | None = None,
 ) -> str:
     """Assemble the production document. Pure builder -- the
     sign-off gate lives in :func:`export_production_document`
     (and in the shell, before any dialog), exactly as the signed
-    package splits its gate the same way."""
+    package splits its gate the same way. The specification
+    section is always included: when ``specification`` is None it
+    is built here from the same arguments, and when it cannot be
+    built the section states plainly what is missing instead of
+    failing."""
     db = db if db is not None else PartsDB()
     practical = template_data.get("practical", {}) or {}
     hint = template_data.get("machine_design_hint", {}) or {}
@@ -572,6 +1211,24 @@ def build_dossier_html(
         "</tbody></table>"
     )
 
+    # -- the mandatory specification: built here when the caller
+    #    did not supply one, and stated plainly (never failing the
+    #    document) when it cannot be built.
+    if specification is None:
+        try:
+            specification = build_specification(
+                project_title=project_title,
+                template_data=template_data,
+                params=params,
+                tier_boms=tier_boms,
+                assessment=assessment,
+                code=code,
+                lesson=lesson,
+            )
+        except Exception:
+            specification = None
+    spec_html = specification_section_html(specification)
+
     views_html = "".join(
         f'<figure><img src="{images[key]}" alt="{key} view">'
         f"<figcaption>{key.upper()} VIEW</figcaption></figure>"
@@ -618,6 +1275,7 @@ performing in Playback and Simulate, drawn here to scale.</p>
 <p>{_esc(outcome_spec)}</p>
 {voice_note}
 <ol>{task_html}</ol>
+{spec_html}
 <h2>HOW IT IS BUILT — STEP-BY-STEP COUPLING</h2>
 <p class="meta">Assembly priced at the {_esc(plan.tier.upper())} tier;
 the full materials for every tier are listed below. Total materials
@@ -656,14 +1314,32 @@ def export_production_document(
     *,
     out_path: str | Path,
     assessment: RiskAssessment,
+    specification: dict | None = None,
     **build_kwargs,
 ) -> Path:
     """Write the production document. The sign-off gate runs
     FIRST -- before any rendering or writing -- exactly as the
     signed package's gate does: ``risk.ExportBlocked`` propagates
-    until a named teacher's valid sign-off exists."""
+    until a named teacher's valid sign-off exists. The
+    specification gate runs right after it: when ``specification``
+    is None one is built from the same arguments, and a
+    specification missing what_it_is, what_it_does, materials or
+    limits refuses the export before a byte is written."""
     risk.assert_export_ready(assessment)
-    doc = build_dossier_html(assessment=assessment, **build_kwargs)
+    if specification is None:
+        specification = build_specification(
+            project_title=str(build_kwargs.get("project_title", "")),
+            template_data=build_kwargs.get("template_data") or {},
+            params=build_kwargs.get("params"),
+            tier_boms=build_kwargs.get("tier_boms") or {},
+            assessment=assessment,
+            code=build_kwargs.get("code"),
+            lesson=build_kwargs.get("lesson"),
+        )
+    assert_specification_ready(specification)
+    doc = build_dossier_html(
+        assessment=assessment, specification=specification, **build_kwargs
+    )
     out = Path(out_path)
     out.write_text(doc, encoding="utf-8")
     return out

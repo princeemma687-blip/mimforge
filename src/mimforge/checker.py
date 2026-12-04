@@ -77,7 +77,12 @@ STEP_LABELS = {
 }
 
 DEFAULT_DAILY_CAP = 50
-DEFAULT_TIMEOUT_S = 5.0
+# The Worker gives /check 20 s per attempt plus one retry (up to
+# ~40 s server-side), so the client timeout must cover the full
+# two-attempt budget with margin: 5 s cut real checks off
+# mid-flight, the same bug the assisted/fallback 120 s fix cured
+# (Stage 2 Wave 1-A finding; raised 2026-12-04).
+DEFAULT_TIMEOUT_S = 60.0
 
 #: Transcript step bound: at most this many characters of a step's
 #: own narration text travel in a ``transcript`` check summary.
@@ -285,25 +290,51 @@ class CheckVerdict:
 
 class CheckerClient:
     """One POST to the owner's Worker per check. Never raises:
-    every failure is the ``unavailable`` verdict."""
+    every failure is the ``unavailable`` verdict.
+
+    ``token_provider`` is an optional callable returning the
+    current Firebase ID token (or None when signed out). It is
+    called fresh on EVERY request -- tokens expire, so nothing
+    is cached at construction -- and the token value is never
+    logged. Without a token the request goes out unauthenticated
+    and the Worker answers 401, which is the same ``unavailable``
+    verdict as any other failure."""
 
     def __init__(
         self,
         url: str,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         opener: Optional[Callable] = None,
+        token_provider: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.timeout_s = timeout_s
         self._opener = opener or urllib.request.urlopen
+        self._token_provider = token_provider
+
+    def _auth_headers(self) -> dict:
+        """The Authorization header for this request, or nothing.
+        A provider that fails or returns nothing yields no
+        header -- never a raise, never a logged token."""
+        if self._token_provider is None:
+            return {}
+        try:
+            token = self._token_provider()
+        except Exception:
+            return {}
+        if not isinstance(token, str) or not token.strip():
+            return {}
+        return {"Authorization": f"Bearer {token.strip()}"}
 
     def check(self, step: str, summary: dict) -> CheckVerdict:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
         payload = json.dumps({"step": step, "summary": summary}).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        headers.update(self._auth_headers())
         request = urllib.request.Request(
             f"{self.url}/check",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:

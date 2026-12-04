@@ -1,0 +1,475 @@
+"""Capability manifest + task-plan export (Stage 2, Wave 1-C).
+
+The manifest states what one built machine body can do; the
+task-plan validator refuses any plan that commands motion the body
+cannot do, with plain-words reasons and never a silent clamp; the
+export binds a validated plan to its manifest by digest; and the
+signed delivery package carries both files.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+
+import pytest
+
+from mimforge import delivery, risk, signing
+from mimforge.design import GantryParameters, build_gantry
+from mimforge.manifest import (
+    CapabilityManifest,
+    TaskPlanError,
+    export_task_plan,
+    manifest_digest,
+    manifest_from_design,
+    validate_task_plan,
+)
+from mimforge.models import MachineDesign, MotionPrimitiveType, SafetyLimits
+from mimforge.templates import load_template_data
+
+
+@pytest.fixture(scope="module")
+def template_data():
+    return load_template_data("pendulum")
+
+
+def _design():
+    return build_gantry(GantryParameters())
+
+
+def _manifest(**kwargs):
+    return manifest_from_design(_design(), SafetyLimits(), **kwargs)
+
+
+def _plan(**overrides):
+    plan = {
+        "task_id": "t1",
+        "title": "Move and release",
+        "steps": [
+            {"action": "reach", "target_mm": 100.0, "speed_mm_s": 50.0},
+            {"action": "release"},
+        ],
+    }
+    plan.update(overrides)
+    return plan
+
+
+# ------------------------------------------------------------ derivation
+
+
+def test_manifest_derives_from_a_real_gantry_design():
+    manifest = _manifest()
+    assert manifest.platform_id == "bench_gantry"
+    # Reach: half the 600 mm span, less one 40 mm upright section,
+    # less half the 120 mm carriage width = 200 mm from the centre.
+    assert manifest.reach_mm == 200.0
+    assert manifest.max_tool_speed_mm_s == 250.0
+    assert manifest.max_payload_kg is None
+    assert manifest.axis_count == 2
+    assert manifest.axes == ["carriage_x", "suspension_z"]
+    assert manifest.end_effector == "spool drum and release gate"
+    assert set(manifest.allowed_primitives) == {
+        "reach",
+        "translate",
+        "hold",
+        "release",
+    }
+    assert manifest.allowed_primitive_types == [
+        MotionPrimitiveType.REACH,
+        MotionPrimitiveType.TRANSLATE,
+        MotionPrimitiveType.HOLD,
+        MotionPrimitiveType.RELEASE,
+    ]
+    ranges = manifest.parameter_ranges
+    assert ranges["tool_speed_mm_s"] == {
+        "min": 0.0,
+        "max": 250.0,
+        "unit": "mm/s",
+    }
+    assert ranges["suspension_length_mm"] == {
+        "min": 500.0,
+        "max": 1000.0,
+        "unit": "mm",
+    }
+    assert ranges["carriage_x_mm"] == {
+        "min": -200.0,
+        "max": 200.0,
+        "unit": "mm",
+    }
+    assert manifest.qnx_ref == {
+        "monitor_priority": 60,
+        "controller_priority": 50,
+        "heartbeat_priority": 51,
+        "heartbeat_ms": 100,
+        "protocol": "safety_protocol.h",
+        "protocol_version": 1,
+        "speed_cap_um_s": 250000,
+    }
+
+
+def test_manifest_tracks_design_dimensions_and_limits():
+    manifest = manifest_from_design(
+        build_gantry(GantryParameters(span_mm=800.0)),
+        SafetyLimits(max_tool_speed_mm_s=100.0, max_payload_kg=2.5),
+    )
+    assert manifest.reach_mm == 300.0
+    assert manifest.max_tool_speed_mm_s == 100.0
+    assert manifest.max_payload_kg == 2.5
+    assert manifest.parameter_ranges["tool_speed_mm_s"]["max"] == 100.0
+    assert manifest.parameter_ranges["carriage_x_mm"] == {
+        "min": -300.0,
+        "max": 300.0,
+        "unit": "mm",
+    }
+
+
+def test_manifest_accepts_bare_parameters_and_machine_design():
+    from_params = manifest_from_design(GantryParameters())
+    assert from_params.reach_mm == 200.0
+    machine = MachineDesign(
+        platform_id="bench_gantry",
+        parameters={
+            "span_mm": 600.0,
+            "section_mm": 40.0,
+            "carriage_width_mm": 120.0,
+            "suspension_low_mm": 500.0,
+            "suspension_high_mm": 1000.0,
+        },
+        end_effectors=["gripper"],
+    )
+    from_machine = manifest_from_design(machine, SafetyLimits())
+    assert from_machine.reach_mm == 200.0
+    assert from_machine.end_effector == "gripper"
+    assert "grasp" in from_machine.allowed_primitives
+    # A fitted gripper adds grasp; it never removes the platform set.
+    assert "release" in from_machine.allowed_primitives
+
+
+def test_reach_is_null_with_a_plain_reason_when_dimensions_missing():
+    machine = MachineDesign(platform_id="bench_gantry", parameters={})
+    manifest = manifest_from_design(machine, SafetyLimits())
+    assert manifest.reach_mm is None
+    assert "span_mm" in manifest.reach_note
+    assert "cannot be stated" in manifest.reach_note
+    assert "carriage_x_mm" not in manifest.parameter_ranges
+
+
+def test_manifest_refuses_a_nonsensical_speed_cap():
+    with pytest.raises(ValueError):
+        manifest_from_design(
+            _design(), SafetyLimits(max_tool_speed_mm_s=0.0)
+        )
+    with pytest.raises(ValueError):
+        manifest_from_design(
+            _design(), SafetyLimits(max_tool_speed_mm_s=float("nan"))
+        )
+
+
+def test_manifest_round_trip_is_json_safe():
+    manifest = _manifest()
+    data = manifest.to_dict()
+    json.dumps(data)  # must not raise: JSON-safe
+    restored = CapabilityManifest.from_dict(data)
+    assert restored == manifest
+    assert restored.to_dict() == data
+    assert manifest_digest(restored) == manifest_digest(manifest)
+
+
+def test_manifest_round_trip_keeps_an_unknown_reach():
+    machine = MachineDesign(platform_id="bench_gantry", parameters={})
+    manifest = manifest_from_design(machine, SafetyLimits())
+    restored = CapabilityManifest.from_dict(manifest.to_dict())
+    assert restored.reach_mm is None
+    assert restored.reach_note == manifest.reach_note
+
+
+def test_manifest_from_dict_rejects_an_unknown_primitive():
+    data = _manifest().to_dict()
+    data["allowed_primitives"] = ["fly"]
+    with pytest.raises(ValueError):
+        CapabilityManifest.from_dict(data)
+
+
+# ------------------------------------------------------------ validation
+
+
+def test_valid_plan_passes():
+    valid, reasons = validate_task_plan(_plan(), _manifest())
+    assert valid
+    assert reasons == []
+
+
+def test_validation_rejects_an_action_the_body_cannot_do():
+    plan = _plan(steps=[{"action": "cut", "speed_mm_s": 10.0}])
+    valid, reasons = validate_task_plan(plan, _manifest())
+    assert not valid
+    assert any("cut" in r and "cannot do" in r for r in reasons)
+
+
+def test_validation_rejects_a_speed_over_the_cap():
+    plan = _plan(steps=[{"action": "reach", "speed_mm_s": 251.0}])
+    valid, reasons = validate_task_plan(plan, _manifest())
+    assert not valid
+    assert any("251.0 mm/s" in r and "250.0 mm/s" in r for r in reasons)
+
+
+def test_validation_accepts_a_speed_exactly_at_the_cap():
+    plan = _plan(steps=[{"action": "reach", "speed_mm_s": 250.0}])
+    valid, _ = validate_task_plan(plan, _manifest())
+    assert valid
+
+
+def test_validation_rejects_a_target_beyond_reach():
+    plan = _plan(steps=[{"action": "reach", "target_mm": 201.0}])
+    valid, reasons = validate_task_plan(plan, _manifest())
+    assert not valid
+    assert any("201.0 mm" in r and "200.0 mm" in r for r in reasons)
+
+
+def test_validation_accepts_a_target_exactly_at_reach():
+    plan = _plan(steps=[{"action": "reach", "target_mm": -200.0}])
+    valid, _ = validate_task_plan(plan, _manifest())
+    assert valid
+
+
+def test_validation_rejects_a_target_when_reach_is_unknown():
+    machine = MachineDesign(platform_id="bench_gantry", parameters={})
+    manifest = manifest_from_design(machine, SafetyLimits())
+    plan = _plan(steps=[{"action": "reach", "target_mm": 10.0}])
+    valid, reasons = validate_task_plan(plan, manifest)
+    assert not valid
+    assert any("reach is unknown" in r for r in reasons)
+
+
+def test_validation_rejects_a_parameter_change_outside_its_range():
+    plan = _plan(
+        steps=[
+            {
+                "action": "hold",
+                "parameter_changes": {"suspension_length_mm": 1200.0},
+            }
+        ]
+    )
+    valid, reasons = validate_task_plan(plan, _manifest())
+    assert not valid
+    assert any(
+        "suspension_length_mm" in r and "500.0 to 1000.0" in r
+        for r in reasons
+    )
+
+
+def test_validation_accepts_a_parameter_change_inside_its_range():
+    plan = _plan(
+        steps=[
+            {
+                "action": "hold",
+                "parameter_changes": {"suspension_length_mm": 750.0},
+            }
+        ]
+    )
+    valid, _ = validate_task_plan(plan, _manifest())
+    assert valid
+
+
+def test_validation_rejects_an_unknown_parameter():
+    plan = _plan(
+        steps=[
+            {
+                "action": "hold",
+                "parameter_changes": {"mystery_knob": 3.0},
+            }
+        ]
+    )
+    valid, reasons = validate_task_plan(plan, _manifest())
+    assert not valid
+    assert any("mystery_knob" in r for r in reasons)
+
+
+def test_validation_rejects_unknown_fields():
+    plan = _plan(surprise=True)
+    valid, reasons = validate_task_plan(plan, _manifest())
+    assert not valid
+    assert any("surprise" in r for r in reasons)
+    plan = _plan(steps=[{"action": "hold", "wiggle": 1.0}])
+    valid, reasons = validate_task_plan(plan, _manifest())
+    assert not valid
+    assert any("wiggle" in r for r in reasons)
+
+
+def test_validation_rejects_a_malformed_plan_shape():
+    manifest = _manifest()
+    for bad in (None, [], "run it", _plan(task_id=""), _plan(title="  ")):
+        valid, reasons = validate_task_plan(bad, manifest)
+        assert not valid
+        assert reasons
+    for bad_steps in (None, "steps", [], [{"action": "hold"}, "nope"]):
+        valid, reasons = validate_task_plan(
+            _plan(steps=bad_steps), manifest
+        )
+        assert not valid
+        assert reasons
+
+
+def test_validation_rejects_negative_and_non_finite_speeds():
+    manifest = _manifest()
+    for bad_speed in (-1.0, float("nan"), float("inf"), "fast"):
+        plan = _plan(
+            steps=[{"action": "reach", "speed_mm_s": bad_speed}]
+        )
+        valid, reasons = validate_task_plan(plan, manifest)
+        assert not valid
+        assert reasons
+
+
+def test_validation_collects_every_failure_at_once():
+    plan = {
+        "task_id": "t9",
+        "title": "Bad in every way",
+        "steps": [
+            {"action": "cut", "speed_mm_s": 999.0, "target_mm": 999.0},
+            {
+                "action": "hold",
+                "parameter_changes": {"suspension_length_mm": 5.0},
+            },
+        ],
+    }
+    valid, reasons = validate_task_plan(plan, _manifest())
+    assert not valid
+    assert len(reasons) == 4  # unknown action + speed + target + range
+
+
+def test_digest_binds_the_plan_to_the_body_it_was_checked_against():
+    fast = _manifest()
+    slow = manifest_from_design(
+        _design(), SafetyLimits(max_tool_speed_mm_s=100.0)
+    )
+    assert manifest_digest(fast) != manifest_digest(slow)
+    plan = _plan(steps=[{"action": "reach", "speed_mm_s": 150.0}])
+    assert validate_task_plan(plan, fast)[0]
+    valid, reasons = validate_task_plan(plan, slow)
+    assert not valid
+    assert any("150.0 mm/s" in r for r in reasons)
+
+
+# ---------------------------------------------------------------- export
+
+
+def test_export_writes_a_valid_plan_with_its_manifest_digest(tmp_path):
+    manifest = _manifest()
+    plan = _plan()
+    out = export_task_plan(plan, manifest, tmp_path / "plan.json")
+    assert out == tmp_path / "plan.json"
+    stored = json.loads(out.read_text(encoding="utf-8"))
+    assert stored["task_plan"] == plan
+    assert stored["manifest_digest"] == manifest_digest(manifest)
+    assert stored["qnx"] == manifest.qnx_ref
+
+
+def test_export_refuses_an_invalid_plan_and_writes_nothing(tmp_path):
+    manifest = _manifest()
+    plan = _plan(steps=[{"action": "reach", "speed_mm_s": 999.0}])
+    out = tmp_path / "plan.json"
+    with pytest.raises(TaskPlanError) as excinfo:
+        export_task_plan(plan, manifest, out)
+    assert "999.0 mm/s" in str(excinfo.value)
+    assert "250.0 mm/s" in str(excinfo.value)
+    assert excinfo.value.reasons
+    assert not out.exists()
+
+
+# -------------------------------------------------------------- delivery
+
+
+def _package_kwargs(template_data, **extra):
+    kwargs = dict(
+        project_id="p1",
+        project_title="Demo",
+        template_name="pendulum",
+        template_data=template_data,
+        draft=None,
+        lesson=None,
+        assessment=delivery.build_assessment(template_data),
+        params=GantryParameters(),
+        code=delivery.generate_checked_code(
+            template_data, GantryParameters()
+        ),
+    )
+    kwargs.update(extra)
+    return kwargs
+
+
+def test_package_always_carries_the_capability_manifest(template_data):
+    files = delivery.package_files(**_package_kwargs(template_data))
+    assert "capability-manifest.json" in files
+    stored = json.loads(files["capability-manifest.json"])
+    assert stored["platform_id"] == "bench_gantry"
+    assert stored["reach_mm"] == 200.0
+    assert stored["max_tool_speed_mm_s"] == 250.0
+    # No task plan for this project: no task-plan file.
+    assert "task-plan.json" not in files
+
+
+def test_package_carries_a_validated_task_plan(template_data, tmp_path):
+    manifest = manifest_from_design(
+        build_gantry(GantryParameters()), SafetyLimits()
+    )
+    plan = _plan()
+    files = delivery.package_files(
+        **_package_kwargs(
+            template_data, manifest=manifest, task_plan=plan
+        )
+    )
+    assert "capability-manifest.json" in files
+    assert "task-plan.json" in files
+    stored = json.loads(files["task-plan.json"])
+    assert stored["task_plan"] == plan
+    assert stored["manifest_digest"] == manifest_digest(manifest)
+
+
+def test_package_refuses_an_invalid_task_plan(template_data):
+    plan = _plan(steps=[{"action": "reach", "speed_mm_s": 999.0}])
+    with pytest.raises(delivery.DeliveryError) as excinfo:
+        delivery.package_files(
+            **_package_kwargs(template_data, task_plan=plan)
+        )
+    assert "999.0 mm/s" in str(excinfo.value)
+
+
+def test_package_uses_a_supplied_manifest(template_data):
+    manifest = manifest_from_design(
+        build_gantry(GantryParameters(span_mm=800.0)),
+        SafetyLimits(max_tool_speed_mm_s=100.0),
+    )
+    files = delivery.package_files(
+        **_package_kwargs(template_data, manifest=manifest)
+    )
+    stored = json.loads(files["capability-manifest.json"])
+    assert stored["reach_mm"] == 300.0
+    assert stored["max_tool_speed_mm_s"] == 100.0
+
+
+def test_signed_package_carries_both_json_files(
+    template_data, tmp_path
+):
+    assessment = delivery.build_assessment(template_data)
+    risk.sign(assessment, "Mrs A. Teacher")
+    files = delivery.package_files(
+        **_package_kwargs(
+            template_data,
+            assessment=assessment,
+            task_plan=_plan(),
+        )
+    )
+    private_pem, public_pem = signing.generate_keypair()
+    out = delivery.export_signed_package(
+        files, assessment, tmp_path / "pkg.tmachine", private_pem
+    )
+    verified = signing.verify_package(out, public_pem)
+    assert "capability-manifest.json" in verified["files"]
+    assert "task-plan.json" in verified["files"]
+    payload = signing.load_verified_package(out, public_pem)
+    manifest = json.loads(payload["capability-manifest.json"])
+    plan = json.loads(payload["task-plan.json"])
+    assert plan["manifest_digest"] == manifest_digest(
+        CapabilityManifest.from_dict(manifest)
+    )
