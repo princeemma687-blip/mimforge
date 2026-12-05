@@ -15,7 +15,7 @@ import urllib.error
 
 import pytest
 
-from mimforge.checker import CheckerClient, CheckerService
+from mimforge.checker import WORKER_USER_AGENT, CheckerClient, CheckerService
 
 
 class _Response(io.BytesIO):
@@ -240,3 +240,19 @@ def test_service_state_persists_and_the_day_rolls_over(tmp_path):
     day["today"] = "2026-11-27"
     assert again.calls_today == 0
     assert again.check("draft", {}).verdict == "agree"
+
+
+def test_client_sends_the_worker_user_agent():
+    """Cloudflare's edge rejects the Python-urllib default agent
+    (error 1010) before the request reaches the Worker, so every
+    checker request must carry the shared Mimforge agent string --
+    pinned here to the exact value proven live on 2026-12-05."""
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("User-agent"))
+        return _Response(json.dumps({"verdict": "agree"}).encode("utf-8"))
+
+    client = CheckerClient("https://worker.example", opener=opener)
+    assert client.check("draft", {}).verdict == "agree"
+    assert seen == [WORKER_USER_AGENT] == ["Mimforge/1.0 (desktop)"]

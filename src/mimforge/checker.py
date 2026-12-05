@@ -84,6 +84,17 @@ DEFAULT_DAILY_CAP = 50
 # (Stage 2 Wave 1-A finding; raised 2026-12-04).
 DEFAULT_TIMEOUT_S = 60.0
 
+#: Every request any Mimforge client sends to the owner's Worker
+#: carries this User-Agent. Cloudflare's edge rejects the
+#: Python-urllib default agent outright (error 1010) BEFORE the
+#: request reaches the Worker, so a request without it never gets
+#: a verdict at all -- verified live 2026-12-05: the same signed
+#: request succeeds with this header and 403s without it. One
+#: shared constant, imported by every Worker client (checker,
+#: assisted analysis, fallback visuals, muse stations, drafting
+#: advisor), so the spelling can never drift between clients.
+WORKER_USER_AGENT = "Mimforge/1.0 (desktop)"
+
 #: Transcript step bound: at most this many characters of a step's
 #: own narration text travel in a ``transcript`` check summary.
 TRANSCRIPT_EXCERPT_CHARS_PER_STEP = 200
@@ -329,7 +340,10 @@ class CheckerClient:
     def check(self, step: str, summary: dict) -> CheckVerdict:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
         payload = json.dumps({"step": step, "summary": summary}).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": WORKER_USER_AGENT,
+        }
         headers.update(self._auth_headers())
         request = urllib.request.Request(
             f"{self.url}/check",

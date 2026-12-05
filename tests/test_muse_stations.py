@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from mimforge.assisted_analysis import PROVENANCE, SampledFrame
-from mimforge.checker import CheckerClient, CheckerService
+from mimforge.checker import WORKER_USER_AGENT, CheckerClient, CheckerService
 from mimforge.design import GantryParameters
 from mimforge.muse_stations import (
     DEFAULT_TIMEOUT_S,
@@ -1232,3 +1232,50 @@ def test_polish_service_builds_client_from_the_checker_url(tmp_path):
     assert service.polish_client.url == "https://worker.example"
     # The `configured` property still speaks only of the four stations.
     assert service.configured is True
+
+
+def test_every_station_client_sends_the_worker_user_agent():
+    """All five station clients share the one ``_post_json`` path,
+    and every request on it must carry the shared Mimforge
+    User-Agent -- Cloudflare's edge rejects the urllib default
+    agent (error 1010) before the Worker ever sees the request.
+    The polish client is covered explicitly: it is the
+    final-touches path the blueprint export depends on."""
+    design = _design_with_parameters()
+    changes = {"span_mm": 650.0, "carriage_x_mm": 50.0}
+    payloads = {
+        "/ai/analyse-video": _valid_analyse_payload(),
+        "/ai/design": _valid_design_payload(),
+        "/ai/vary": _valid_vary_payload(design, changes),
+        "/ai/explain": {"answer": "Because the thread shortens."},
+        "/ai/polish-document": _valid_polish_payload(),
+    }
+    seen: list = []
+
+    def routing_opener(request, timeout=None):
+        seen.append(request)
+        for route, payload in payloads.items():
+            if request.full_url.endswith(route):
+                return _Response(json.dumps(payload).encode("utf-8"))
+        raise AssertionError(f"unexpected route: {request.full_url}")
+
+    base = "https://worker.example"
+    assert AnalyseVideoClient(base, opener=routing_opener).analyse(
+        _frames(), 2.0
+    ).status == "ok"
+    assert DesignClient(base, opener=routing_opener).design(
+        {"apparatus": []}
+    ).status == "ok"
+    assert VaryClient(base, opener=routing_opener).vary(
+        design, changes
+    ).status == "ok"
+    assert ExplainClient(base, opener=routing_opener).explain(
+        "Why does the period fall?"
+    ).status == "ok"
+    assert PolishDocumentClient(base, opener=routing_opener).polish(
+        _polish_input()
+    ).status == "ok"
+    assert len(seen) == 5
+    assert [r.get_header("User-agent") for r in seen] == (
+        [WORKER_USER_AGENT] * 5
+    ) == ["Mimforge/1.0 (desktop)"] * 5

@@ -34,6 +34,7 @@ from mimforge.assisted_analysis import (
     should_offer_assisted_analysis,
     validate_assisted_payload,
 )
+from mimforge.checker import WORKER_USER_AGENT
 
 
 class _Response(io.BytesIO):
@@ -488,3 +489,19 @@ def test_measured_and_assisted_figures_stay_distinct():
     assert "combined_coverage" not in report
     assert "never blended" in report["note"]
     assert "never blended" in report["summary"]
+
+
+def test_client_sends_the_worker_user_agent():
+    """The assisted-analysis request must carry the shared
+    Mimforge User-Agent: Cloudflare's edge rejects the urllib
+    default agent (error 1010) before the Worker ever sees it."""
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("User-agent"))
+        return _Response(json.dumps(_valid_payload()).encode("utf-8"))
+
+    client = AssistedClient("https://worker.example", opener=opener)
+    result = client.analyse(_frames(), duration_s=2.0, fps=10.0)
+    assert result.status == "ok"
+    assert seen == [WORKER_USER_AGENT] == ["Mimforge/1.0 (desktop)"]

@@ -76,7 +76,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from .checker import CheckerService
+from .checker import WORKER_USER_AGENT, CheckerService
 
 #: The exact label every fallback visual carries, human-readable.
 #: The wrapper also embeds it in ``to_dict()`` for machine readers.
@@ -305,7 +305,10 @@ class FallbackVisualClient:
                 f"got {type(brief).__name__}"
             )
         payload = json.dumps({"brief": brief.to_payload()}).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": WORKER_USER_AGENT,
+        }
         headers.update(self._auth_headers())
         request = urllib.request.Request(
             f"{self.url}/fallback-visual",

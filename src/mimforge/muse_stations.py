@@ -70,7 +70,7 @@ from .assisted_analysis import (
     SampledFrame,
     sample_frames,
 )
-from .checker import DEFAULT_DAILY_CAP, CheckerService
+from .checker import DEFAULT_DAILY_CAP, WORKER_USER_AGENT, CheckerService
 from .design import GantryParameters
 
 __all__ = [
@@ -292,7 +292,10 @@ def _auth_headers(token_provider) -> dict:
     """The request headers, with a Bearer token when the
     provider supplies one. A failing provider means no token,
     never an exception."""
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": WORKER_USER_AGENT,
+    }
     if token_provider is None:
         return headers
     try:

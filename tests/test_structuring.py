@@ -8,6 +8,7 @@ completes through the offline fallback.
 
 import pytest
 
+from mimforge.checker import WORKER_USER_AGENT
 from mimforge.narration import Transcript, TranscriptSegment, manual_transcript
 from mimforge.structuring import (
     AuthoringDraft,
@@ -171,3 +172,24 @@ def test_advisor_receives_the_teachers_spoken_words():
     first_step = template.steps[0].id
     assert "clamp the thread" in captured[first_step]["spoken"]
     assert captured[first_step]["spoken_spans"].startswith("[0.0-4.0s]")
+
+
+def test_worker_advisor_sends_the_worker_user_agent(monkeypatch):
+    """The drafting advisor posts to the same Worker, so its
+    request must carry the shared Mimforge User-Agent too --
+    Cloudflare's edge rejects the urllib default agent
+    (error 1010) before the Worker ever sees the request."""
+    import urllib.request
+
+    seen: list = []
+
+    def fake_urlopen(request, timeout=None):
+        seen.append(request)
+        return _FakeResponse(b'{"text": "Draft words."}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    advisor = WorkerAdvisor("http://worker.invalid")
+    assert advisor.draft("s1", "Title", {}) == "Draft words."
+    assert len(seen) == 1
+    assert seen[0].get_header("User-agent") == WORKER_USER_AGENT
+    assert WORKER_USER_AGENT == "Mimforge/1.0 (desktop)"

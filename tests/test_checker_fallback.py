@@ -23,6 +23,7 @@ from mimforge.checker import (
     CHECK_STEPS,
     STEP_LABELS,
     TRANSCRIPT_EXCERPT_CHARS_PER_STEP,
+    WORKER_USER_AGENT,
     CheckerClient,
     CheckerService,
     build_import_summary,
@@ -480,3 +481,18 @@ def test_fallback_api_rejects_non_visual_payloads(tmp_path):
         )
     assert calls == []  # nothing non-visual was ever sent
     assert service.calls_today == 0
+
+
+def test_fallback_client_sends_the_worker_user_agent():
+    """The fallback-visual request goes to the same Worker behind
+    the same Cloudflare edge, so it must carry the same shared
+    User-Agent as every other Worker client (error 1010 otherwise)."""
+    seen: list = []
+
+    def opener(request, timeout=None):
+        seen.append(request.get_header("User-agent"))
+        return _Response(json.dumps(_SVG).encode("utf-8"))
+
+    client = FallbackVisualClient("https://worker.example", opener=opener)
+    assert client.fetch(_brief()) is not None
+    assert seen == [WORKER_USER_AGENT] == ["Mimforge/1.0 (desktop)"]

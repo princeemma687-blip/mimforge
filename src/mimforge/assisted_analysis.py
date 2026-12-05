@@ -94,7 +94,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
-from .checker import DEFAULT_DAILY_CAP
+from .checker import DEFAULT_DAILY_CAP, WORKER_USER_AGENT
 from .models import MotionPrimitiveType
 from .visuals import robot_action_for_primitive
 
@@ -878,7 +878,10 @@ class AssistedClient:
                 "frames": [frame.to_wire() for frame in frames],
             }
         ).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": WORKER_USER_AGENT,
+        }
         headers.update(self._auth_headers())
         request = urllib.request.Request(
             f"{self.url}{ASSISTED_ROUTE}",

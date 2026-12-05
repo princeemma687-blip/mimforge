@@ -24,6 +24,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol
 
+from .checker import WORKER_USER_AGENT
 from .models import PracticalTemplate
 from .narration import Transcript
 
@@ -198,7 +199,10 @@ class WorkerAdvisor:
         request = urllib.request.Request(
             f"{self.url}/draft-step",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": WORKER_USER_AGENT,
+            },
             method="POST",
         )
         try:
