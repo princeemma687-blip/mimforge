@@ -47,6 +47,8 @@ import sys
 from pathlib import Path
 
 from .design import GantryParameters
+from .robot_model import robot_parts_3d
+from .visuals import robot_layout, solve_robot_pose
 
 __all__ = [
     "THREE_REVISION",
@@ -160,7 +162,86 @@ def _part(
     }
 
 
-def scene_spec_from_params(params: GantryParameters) -> dict:
+_PROP_SHAPES = ("box", "cylinder", "sphere")
+_PROP_BASES = ("working_point", "bench")
+
+
+def _vec3(value) -> list[float] | None:
+    """``value`` as a list of three finite floats, else None."""
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return None
+    out = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            return None
+        number = float(item)
+        if number != number or number in (float("inf"), float("-inf")):
+            return None
+        out.append(number)
+    return out
+
+
+def _apparatus_parts(scene_props, bases: dict) -> list[dict]:
+    """Resolve apparatus prop declarations to scene parts.
+
+    Each declaration is ``{"name", "shape", "size_mm",
+    "colour", "at", "offset_mm"}`` (``offset_mm`` optional,
+    default zero; ``axis`` optional for cylinders and passed
+    through when it is a valid vector). ``at`` names a base
+    point -- ``"working_point"`` (the suspended load's centre)
+    or ``"bench"`` (directly below the carriage, on the bench)
+    -- and the part's centre is base + offset, all in
+    millimetres in the design frame. A declaration that is
+    malformed in any way (not a dict, empty name, unknown
+    shape or base, non-positive or malformed sizes, malformed
+    offset, unusable colour) is dropped silently: one bad prop
+    must never break the scene, and no prop is ever invented.
+    """
+    if not isinstance(scene_props, (list, tuple)):
+        return []
+    parts = []
+    for entry in scene_props:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        shape = entry.get("shape")
+        at = entry.get("at")
+        size = _vec3(entry.get("size_mm"))
+        offset = _vec3(entry.get("offset_mm", [0.0, 0.0, 0.0]))
+        colour = entry.get("colour")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if shape not in _PROP_SHAPES or at not in _PROP_BASES:
+            continue
+        if size is None or any(v <= 0 for v in size):
+            continue
+        if offset is None:
+            continue
+        if (
+            not isinstance(colour, str)
+            or len(colour) != 7
+            or not colour.startswith("#")
+        ):
+            continue
+        base = bases[at]
+        part = {
+            "name": name,
+            "shape": shape,
+            "size_mm": size,
+            "position_mm": [b + o for b, o in zip(base, offset)],
+            "colour": colour,
+        }
+        if shape == "cylinder":
+            axis = _vec3(entry.get("axis")) if "axis" in entry else None
+            if axis is not None and any(v != 0 for v in axis):
+                part["axis"] = axis
+        parts.append(part)
+    return parts
+
+
+def scene_spec_from_params(
+    params: GantryParameters, scene_props=None
+) -> dict:
     """The gantry machine as a 3D scene specification.
 
     Pure: the same parameters always give the same spec, and
@@ -179,6 +260,29 @@ def scene_spec_from_params(params: GantryParameters) -> dict:
     ``suspension_length_mm`` (the mid suspension length, the
     app's rest state), the ``suspension_range_mm`` and the
     machine's ``overall_mm`` extents.
+
+    It also carries ``robot_parts``: the robot teacher, from
+    the ONE robot definition in :mod:`mimforge.robot_model`,
+    posed doing the design's task. The pose source is the
+    design's suspended-load working point at the mid
+    suspension length (the rest state): the target is the
+    suspended load's centre in metres, ``(carriage_x, 0,
+    height - mid_suspension_length)``, solved with
+    :func:`mimforge.visuals.solve_robot_pose` at action
+    ``"hold"`` with the gripper nearly closed
+    (``grip_open`` 0.15) -- the robot is holding the load at
+    its working point. ``robot_pose`` records that action,
+    grip and target for traceability. Robot parts are kept
+    OUT of ``parts``: machine parts keep exactly their four
+    keys, and robot parts carry their own richer shape keys.
+
+    ``scene_props`` optionally declares the practical's own
+    apparatus (see :func:`_apparatus_parts` for the contract):
+    when at least one declaration resolves, the spec gains
+    ``apparatus_parts`` in the same shape as ``robot_parts``.
+    With no props -- or none that resolve -- there is NO
+    ``apparatus_parts`` key at all, so an apparatus-free
+    design's spec is exactly what it was before props existed.
     """
     params.validate()
     s = float(params.section_mm)
@@ -256,8 +360,20 @@ def scene_spec_from_params(params: GantryParameters) -> dict:
             (cx, 0.0, pivot_z - length),
         ),
     ]
-    return {
+    # The robot, posed holding the suspended load at its
+    # working point (see the docstring): the load centre at the
+    # mid suspension length, straight below the carriage.
+    layout = robot_layout(params)
+    target_m = (cx / 1000.0, 0.0, (h - length) / 1000.0)
+    pose = solve_robot_pose(layout, target_m, 0.15, "hold")
+    spec = {
         "parts": parts,
+        "robot_parts": robot_parts_3d(layout, pose),
+        "robot_pose": {
+            "action": "hold",
+            "grip_open": 0.15,
+            "target_mm": [float(v) * 1000.0 for v in target_m],
+        },
         "pivot_mm": [cx, 0.0, pivot_z],
         "suspension_length_mm": length,
         "suspension_range_mm": [low, high],
@@ -268,3 +384,13 @@ def scene_spec_from_params(params: GantryParameters) -> dict:
         ],
         "units": "mm",
     }
+    apparatus = _apparatus_parts(
+        scene_props,
+        {
+            "working_point": [cx, 0.0, h - length],
+            "bench": [cx, 0.0, 0.0],
+        },
+    )
+    if apparatus:
+        spec["apparatus_parts"] = apparatus
+    return spec

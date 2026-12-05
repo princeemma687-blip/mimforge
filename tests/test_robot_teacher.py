@@ -181,12 +181,51 @@ def test_robot_outline_is_one_consistent_drawing():
     layout = visuals.robot_layout(PARAMS)
     closed = visuals.robot_outline(layout, _pose("hold", 0.0))
     opened = visuals.robot_outline(layout, _pose("release", 1.0))
-    assert len(closed["rects"]) == 6  # foot, legs, pelvis, torso, neck, head
+    assert len(closed["rects"]) == 6  # deck, column, pelvis, torso, neck, head
     assert closed["height_m"] == pytest.approx(layout.height_m)
     assert closed["station_x_m"] == pytest.approx(layout.station_x_m)
     assert len(closed["arm"]) == 3  # shoulder, elbow, hand
     # The prongs spread as the grip opens.
     assert _prong_gap(opened) > _prong_gap(closed)
+
+
+def test_robot_outline_circles_come_from_the_shared_proportions():
+    from mimforge.robot_model import robot_proportions
+
+    layout = visuals.robot_layout(PARAMS)
+    pose = _pose("hold", 0.0)
+    outline = visuals.robot_outline(layout, pose)
+    props = robot_proportions(layout)
+    circles = outline["circles"]
+    kinds = [c[3] for c in circles]
+    assert kinds.count("eye") == 2
+    assert kinds.count("wheel") == 2
+    for kind in ("shoulder", "elbow", "wrist", "chest_light"):
+        assert kinds.count(kind) == 1, kind
+    by_kind = {}
+    for cx, cz, r, kind in circles:
+        by_kind.setdefault(kind, []).append((cx, cz, r))
+    # The wrist circle sits exactly on the pose's hand point.
+    (wx, wz, wr), = by_kind["wrist"]
+    assert (wx, wz) == pytest.approx(
+        (pose.hand_m[0], pose.hand_m[2]), abs=1e-9
+    )
+    assert wr == pytest.approx(props["wrist_radius_m"])
+    (sx_, sz_, sr), = by_kind["shoulder"]
+    assert (sx_, sz_) == pytest.approx(
+        (pose.shoulder_m[0], pose.shoulder_m[2]), abs=1e-9
+    )
+    assert sr == pytest.approx(props["shoulder_radius_m"])
+    # Both wheels project to a circle at the station, one wheel
+    # radius off the bench, of wheel radius.
+    for cx, cz, r in by_kind["wheel"]:
+        assert cx == pytest.approx(layout.station_x_m)
+        assert cz == pytest.approx(props["wheel_radius_m"])
+        assert r == pytest.approx(props["wheel_radius_m"])
+    # The base reads as deck + column, not a legs block.
+    rect_kinds = [r[4] for r in outline["rects"]]
+    assert "deck" in rect_kinds and "column" in rect_kinds
+    assert "legs" not in rect_kinds and "foot" not in rect_kinds
 
 
 def _pose(action: str, grip: float) -> visuals.RobotState:
@@ -360,6 +399,121 @@ def test_render_model_robot_gripper_lands_on_the_solved_hand():
     head_pos = data.geom_xpos[head]
     assert head_pos[0] == pytest.approx(layout0.station_x_m, abs=0.02)
     assert head_pos[2] > 0.9 * layout0.height_m
+
+
+# Every robot geom name the model carried before the robot
+# rebuild -- the visibility toggle and the Gate probe collect
+# robot geoms by the "robot_" prefix, and these names must not
+# be lost.
+_LEGACY_ROBOT_GEOMS = {
+    "robot_foot_l", "robot_foot_r", "robot_leg_l", "robot_leg_r",
+    "robot_pelvis", "robot_torso", "robot_chest", "robot_neck",
+    "robot_head", "robot_visor", "robot_upper_arm",
+    "robot_forearm_geom", "robot_gripper_base",
+    "robot_finger_fixed", "robot_finger_geom",
+}
+
+_NEW_ROBOT_GEOMS = {
+    "robot_wheel_left", "robot_wheel_right", "robot_base_deck",
+    "robot_column", "robot_chest_light", "robot_eye_left",
+    "robot_eye_right", "robot_antenna", "robot_antenna_tip",
+    "robot_shoulder_joint", "robot_elbow_joint",
+}
+
+
+def _robot_geoms(model, mujoco):
+    return {
+        mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, i): i
+        for i in range(model.ngeom)
+        if (mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, i)
+            or "").startswith("robot_")
+    }
+
+
+def test_render_model_robot_reads_as_a_robot():
+    mujoco = pytest.importorskip("mujoco")
+    xml = visuals.build_render_xml(PARAMS, length_m=0.75)
+    model = mujoco.MjModel.from_xml_string(xml)
+    geoms = _robot_geoms(model, mujoco)
+    # No legacy name lost, and the new robot features are in.
+    assert _LEGACY_ROBOT_GEOMS <= set(geoms)
+    assert _NEW_ROBOT_GEOMS <= set(geoms)
+    types = {
+        name: model.geom_type[i] for name, i in geoms.items()
+    }
+    cyl = mujoco.mjtGeom.mjGEOM_CYLINDER
+    capsule = mujoco.mjtGeom.mjGEOM_CAPSULE
+    sphere = mujoco.mjtGeom.mjGEOM_SPHERE
+    # Wheels, deck and column are cylinders; the arm segments
+    # are capsules; eyes, antenna tip and joints are spheres.
+    for name in ("robot_wheel_left", "robot_wheel_right",
+                 "robot_base_deck", "robot_column",
+                 "robot_chest_light", "robot_antenna"):
+        assert types[name] == cyl, name
+    for name in ("robot_upper_arm", "robot_forearm_geom"):
+        assert types[name] == capsule, name
+    for name in ("robot_eye_left", "robot_eye_right",
+                 "robot_antenna_tip", "robot_shoulder_joint",
+                 "robot_elbow_joint"):
+        assert types[name] == sphere, name
+    # The wheels' cylinder axes run along Y (the track), not Z:
+    # their world rotation takes the local Z axis to +/-Y.
+    import numpy as np
+
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    for name in ("robot_wheel_left", "robot_wheel_right"):
+        rot = data.geom_xmat[geoms[name]].reshape(3, 3)
+        axis = rot @ np.array([0.0, 0.0, 1.0])
+        assert abs(float(axis[1])) == pytest.approx(1.0, abs=1e-6)
+    # The chest light's cylinder axis faces -X (out of the chest).
+    rot = data.geom_xmat[geoms["robot_chest_light"]].reshape(3, 3)
+    axis = rot @ np.array([0.0, 0.0, 1.0])
+    assert abs(float(axis[0])) == pytest.approx(1.0, abs=1e-6)
+
+
+@pytest.mark.skipif(
+    not visuals.renderer_available(), reason="no GL renderer here"
+)
+def test_renderer_collects_every_robot_geom_and_robot_is_visible():
+    import numpy as np
+
+    renderer = visuals.MachineRenderer(PARAMS, width=320, height=240)
+    hidden = visuals.MachineRenderer(
+        PARAMS, width=320, height=240, show_robot=False
+    )
+    try:
+        # MachineRenderer's prefix collection sees the whole
+        # rebuilt figure, legacy and new geoms alike.
+        collected = {
+            renderer._mujoco.mj_id2name(
+                renderer._model, renderer._mujoco.mjtObj.mjOBJ_GEOM, i
+            )
+            for i in renderer._robot_geom_ids
+        }
+        assert _LEGACY_ROBOT_GEOMS | _NEW_ROBOT_GEOMS <= collected
+        timeline = visuals.MachineTimeline.rest(PARAMS)
+        state = timeline.state_at(0.0)
+        pose = timeline.robot_state_at(0.0)
+        for view in ("front", "side", "top"):
+            frame = renderer.render(state, view, pose)
+            assert visuals.frame_is_alive(frame)
+            absent = hidden.render(state, view, pose)
+            changed = int((frame != absent).any(axis=2).sum())
+            assert changed > 100, view
+        # In the front view the robot's station region (right of
+        # the machine) is where the robot changes the picture.
+        frame = renderer.render(state, "front", pose)
+        absent = hidden.render(state, "front", pose)
+        diff = (frame != absent).any(axis=2)
+        right = diff[:, int(diff.shape[1] * 0.55):]
+        assert int(right.sum()) > 50
+        assert np.abs(
+            frame.astype(int) - absent.astype(int)
+        ).max() > 0
+    finally:
+        renderer.close()
+        hidden.close()
 
 
 @pytest.mark.skipif(

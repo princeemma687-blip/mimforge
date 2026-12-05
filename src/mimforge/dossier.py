@@ -193,6 +193,18 @@ def robot_outline_svg(params: GantryParameters) -> str:
         f'width="{max(vw * scale, 2):.1f}" height="{max(vh * scale, 2):.1f}" '
         f'fill="#00E5FF"/>'
     )
+    for cx, cz, r, kind in outline["circles"]:
+        if kind in ("eye", "chest_light"):
+            out.append(
+                f'<circle cx="{px(cx):.1f}" cy="{py(cz):.1f}" '
+                f'r="{max(r * scale, 1.5):.1f}" fill="#00E5FF"/>'
+            )
+        else:
+            out.append(
+                f'<circle cx="{px(cx):.1f}" cy="{py(cz):.1f}" '
+                f'r="{max(r * scale, 1.5):.1f}" fill="none" '
+                f'stroke="#00E5FF" stroke-width="1.6"/>'
+            )
     arm = outline["arm"]
     points = " ".join(f"{px(x):.1f},{py(z):.1f}" for x, z in arm)
     out.append(

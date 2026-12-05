@@ -380,6 +380,60 @@ _SCENE_SCRIPT = """
       mesh.position.set(pos[0], pos[1], pos[2]);
       machine.add(mesh);
     });
+    // Shaped parts -- the robot (from the ONE robot definition)
+    // and the practical's own apparatus props -- are richer
+    // primitives (boxes, spheres, cylinders -- some running
+    // joint-to-joint) in the same design frame, so they join
+    // the same rotated group as the machine and share this one
+    // renderer.
+    var glowWords = ['visor', 'eye', 'light', 'antenna tip'];
+    function renderShapedPart(part) {
+      var size = part.size_mm, pos = part.position_mm;
+      var lower = part.name.toLowerCase();
+      var glow = glowWords.some(function (w) { return lower.indexOf(w) >= 0; });
+      var material = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(part.colour),
+        emissive: glow ? new THREE.Color(part.colour) : new THREE.Color(0x000000),
+        emissiveIntensity: glow ? 0.35 : 0,
+        metalness: 0.25, roughness: 0.6 });
+      var mesh = null;
+      var up = new THREE.Vector3(0, 1, 0);
+      if (part.shape === 'sphere') {
+        mesh = new THREE.Mesh(
+          new THREE.SphereGeometry(size[0] / 2, 20, 14), material);
+        mesh.position.set(pos[0], pos[1], pos[2]);
+      } else if (part.shape === 'cylinder' && part.from_mm && part.to_mm) {
+        var from = new THREE.Vector3(
+          part.from_mm[0], part.from_mm[1], part.from_mm[2]);
+        var to = new THREE.Vector3(
+          part.to_mm[0], part.to_mm[1], part.to_mm[2]);
+        var dir = to.clone().sub(from);
+        var len = dir.length();
+        mesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(size[0] / 2, size[0] / 2, len, 16),
+          material);
+        mesh.position.copy(from.clone().add(to).multiplyScalar(0.5));
+        mesh.quaternion.setFromUnitVectors(up, dir.normalize());
+      } else if (part.shape === 'cylinder') {
+        mesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(size[0] / 2, size[0] / 2, size[2], 20),
+          material);
+        mesh.position.set(pos[0], pos[1], pos[2]);
+        // A cylinder with an axis follows it; one without
+        // stands upright in the design frame (its length along
+        // Z) -- the natural pose for an apparatus prop.
+        var axis = part.axis || [0, 0, 1];
+        mesh.quaternion.setFromUnitVectors(up, new THREE.Vector3(
+          axis[0], axis[1], axis[2]).normalize());
+      } else {
+        mesh = new THREE.Mesh(
+          new THREE.BoxGeometry(size[0], size[1], size[2]), material);
+        mesh.position.set(pos[0], pos[1], pos[2]);
+      }
+      machine.add(mesh);
+    }
+    (spec.robot_parts || []).forEach(renderShapedPart);
+    (spec.apparatus_parts || []).forEach(renderShapedPart);
     var overall = spec.overall_mm;
     var span = Math.max(overall[0], overall[1]);
     var grid = new THREE.GridHelper(span * 1.6, 16, 0x00e5ff, 0x343a42);
@@ -429,9 +483,23 @@ _SCENE_SCRIPT = """
 
 
 def _scene_section_html(
-    params: GantryParameters, front_uri: str | None = None
+    params: GantryParameters,
+    front_uri: str | None = None,
+    scene_props=None,
 ) -> str:
-    spec = scene_spec_from_params(params)
+    spec = scene_spec_from_params(params, scene_props=scene_props)
+    # When the practical declares apparatus props and they are
+    # in the scene, the intro names them -- the names come from
+    # the spec itself, so no per-practical wording lives here.
+    apparatus_sentence = ""
+    if spec.get("apparatus_parts"):
+        names = ", ".join(
+            _esc(part["name"]) for part in spec["apparatus_parts"]
+        )
+        apparatus_sentence = (
+            " Also in the scene, from the practical's own "
+            f"apparatus: {names}."
+        )
     # "<" is escaped so the embedded JSON can never close the
     # script element early; the values are the spec's own.
     spec_json = json.dumps(spec).replace("<", "\\u003c")
@@ -461,7 +529,7 @@ design's own dimensions — span {spec['overall_mm'][0]:.0f} mm,
 depth {spec['overall_mm'][1]:.0f} mm, overall height
 {spec['overall_mm'][2]:.0f} mm — with the suspended load at the
 mid suspension length ({spec['suspension_length_mm']:.0f} mm of
-the {spec['suspension_range_mm'][0]:.0f}–{spec['suspension_range_mm'][1]:.0f} mm range).</p>
+the {spec['suspension_range_mm'][0]:.0f}–{spec['suspension_range_mm'][1]:.0f} mm range).{apparatus_sentence}</p>
 <div class="stage"><div id="blueprint-3d">{fallback_html}</div></div>
 <div class="stage-tools">
 <button id="btn-rotate" type="button">AUTO-ROTATE</button>
@@ -851,7 +919,7 @@ def build_blueprint_html(
 <div class="dim">SIGN-OFF: {_esc(signoff)}</div>
 </header>
 <main>
-{_scene_section_html(params, images.get("front"))}
+{_scene_section_html(params, images.get("front"), template_data.get("scene_props"))}
 <section class="frame">
 <h2><span class="secno">02</span>DRAWING SHEET — ELEVATIONS AND INTERNALS</h2>
 <div class="views">{views_html}</div>

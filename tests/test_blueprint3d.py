@@ -192,6 +192,234 @@ def test_default_params_produce_the_default_machine():
     )
 
 
+# ------------------------------------------------------------ the robot
+
+
+def _robot_part(spec: dict, name: str) -> dict:
+    for part in spec["robot_parts"]:
+        if part["name"] == name:
+            return part
+    raise AssertionError(f"no robot part named {name!r}")
+
+
+def test_robot_parts_present_and_prefixed():
+    spec = scene_spec_from_params(PARAMS)
+    robot = spec["robot_parts"]
+    assert robot, "the scene carries the robot"
+    for part in robot:
+        assert part["name"].startswith("Robot — ")
+        assert part["shape"] in ("box", "cylinder", "sphere")
+    names = [p["name"] for p in robot]
+    for landmark in (
+        "Robot — Head",
+        "Robot — Visor",
+        "Robot — Shoulder",
+        "Robot — Elbow",
+        "Robot — Wrist",
+        "Robot — Gripper palm",
+        "Robot — Rest arm upper",
+        "Robot — Rest arm forearm",
+    ):
+        assert landmark in names, landmark
+    assert sum("Wheel" in n for n in names) == 2
+    assert sum("Eye" in n for n in names) == 2
+    assert sum("Gripper prong" in n for n in names) == 2
+    # Machine parts are untouched by the robot: exactly the
+    # four pinned keys, and no robot names among them.
+    for part in spec["parts"]:
+        assert set(part) == {"name", "size_mm", "position_mm", "colour"}
+        assert not part["name"].startswith("Robot — ")
+
+
+def test_robot_pose_is_the_working_point_hold():
+    spec = scene_spec_from_params(PARAMS)
+    low, high = PARAMS.suspension_range_mm
+    mid = (low + high) / 2
+    target = [PARAMS.carriage_x_mm, 0.0, PARAMS.height_mm - mid]
+    assert spec["robot_pose"] == {
+        "action": "hold",
+        "grip_open": 0.15,
+        "target_mm": target,
+    }
+    # The wrist sits AT the working point: the robot is
+    # holding the suspended load where the load hangs.
+    wrist = _robot_part(spec, "Robot — Wrist")
+    assert wrist["position_mm"] == pytest.approx(target, abs=1e-6)
+    palm = _robot_part(spec, "Robot — Gripper palm")
+    assert palm["position_mm"] == pytest.approx(target, abs=1e-6)
+    # The prongs straddle the load position in Y and hang
+    # below the hand.
+    spread = (0.006 + 0.014 * 0.15) * 1000.0
+    prongs = [p for p in spec["robot_parts"] if "Gripper prong" in p["name"]]
+    ys = sorted(p["position_mm"][1] for p in prongs)
+    assert ys[0] < target[1] < ys[1]
+    assert ys[0] == pytest.approx(target[1] - spread)
+    assert ys[1] == pytest.approx(target[1] + spread)
+    for prong in prongs:
+        assert prong["position_mm"][2] < target[2]
+
+
+def test_robot_scales_with_the_design():
+    base = scene_spec_from_params(PARAMS)
+    taller = scene_spec_from_params(
+        GantryParameters(**{**PARAMS.__dict__, "height_mm": 1950.0})
+    )
+    head_base = _robot_part(base, "Robot — Head")
+    head_taller = _robot_part(taller, "Robot — Head")
+    # Head top tracks the layout height (0.92 of the design
+    # height) in both designs.
+    from mimforge.visuals import robot_layout
+
+    taller_params = GantryParameters(
+        **{**PARAMS.__dict__, "height_mm": 1950.0}
+    )
+    for spec, params in ((base, PARAMS), (taller, taller_params)):
+        head = _robot_part(spec, "Robot — Head")
+        layout = robot_layout(params)
+        assert head["position_mm"][2] + head["size_mm"][2] / 2 == (
+            pytest.approx(layout.height_m * 1000.0)
+        )
+    assert head_taller["size_mm"][2] > head_base["size_mm"][2]
+    wider = scene_spec_from_params(
+        GantryParameters(**{**PARAMS.__dict__, "span_mm": 1200.0})
+    )
+    # A wider span stations the robot further out.
+    assert _robot_part(wider, "Robot — Head")["position_mm"][0] > (
+        head_base["position_mm"][0]
+    )
+
+
+# --------------------------------------------------------- apparatus props
+
+PROPS = [
+    {
+        "name": "Electrolytic cell",
+        "shape": "box",
+        "size_mm": [180.0, 120.0, 90.0],
+        "colour": "#9aa3ab",
+        "at": "bench",
+        "offset_mm": [0.0, 0.0, 45.0],
+    },
+    {
+        "name": "Anode",
+        "shape": "cylinder",
+        "size_mm": [12.0, 12.0, 140.0],
+        "colour": "#bf993f",
+        "at": "bench",
+        "offset_mm": [-40.0, 0.0, 110.0],
+    },
+    {
+        "name": "Cathode",
+        "shape": "cylinder",
+        "size_mm": [12.0, 12.0, 140.0],
+        "colour": "#6b7580",
+        "at": "working_point",
+        "offset_mm": [40.0, 0.0, 0.0],
+    },
+]
+
+
+def test_props_resolve_against_their_base_points():
+    spec = scene_spec_from_params(PARAMS, scene_props=PROPS)
+    apparatus = spec["apparatus_parts"]
+    assert [p["name"] for p in apparatus] == [
+        "Electrolytic cell",
+        "Anode",
+        "Cathode",
+    ]
+    for part in apparatus:
+        assert set(part) == {
+            "name", "shape", "size_mm", "position_mm", "colour",
+        }
+    low, high = PARAMS.suspension_range_mm
+    mid = (low + high) / 2
+    cell = apparatus[0]
+    assert cell["position_mm"] == [PARAMS.carriage_x_mm, 0.0, 45.0]
+    assert cell["size_mm"] == [180.0, 120.0, 90.0]
+    anode = apparatus[1]
+    assert anode["position_mm"] == [PARAMS.carriage_x_mm - 40.0, 0.0, 110.0]
+    cathode = apparatus[2]
+    assert cathode["position_mm"] == [
+        PARAMS.carriage_x_mm + 40.0,
+        0.0,
+        PARAMS.height_mm - mid,
+    ]
+
+
+def test_prop_at_working_point_with_zero_offset_is_the_load_centre():
+    props = [
+        {
+            "name": "Load marker",
+            "shape": "sphere",
+            "size_mm": [20.0, 20.0, 20.0],
+            "colour": "#00e5ff",
+            "at": "working_point",
+            "offset_mm": [0.0, 0.0, 0.0],
+        }
+    ]
+    spec = scene_spec_from_params(PARAMS, scene_props=props)
+    (marker,) = spec["apparatus_parts"]
+    low, high = PARAMS.suspension_range_mm
+    mid = (low + high) / 2
+    assert marker["position_mm"] == [
+        PARAMS.carriage_x_mm,
+        0.0,
+        PARAMS.height_mm - mid,
+    ]
+    # The same point the suspended mass hangs at and the robot
+    # pose targets.
+    mass = _part(spec, "Suspended mass")
+    assert marker["position_mm"] == mass["position_mm"]
+    assert marker["position_mm"] == spec["robot_pose"]["target_mm"]
+
+
+def test_malformed_props_are_dropped_silently():
+    bad = [
+        {"name": "No shape", "size_mm": [1, 1, 1],
+         "colour": "#112233", "at": "bench"},
+        {"name": "Bad shape", "shape": "cone", "size_mm": [1, 1, 1],
+         "colour": "#112233", "at": "bench"},
+        {"name": "Bad base", "shape": "box", "size_mm": [1, 1, 1],
+         "colour": "#112233", "at": "ceiling"},
+        {"name": "Zero size", "shape": "box", "size_mm": [1, 0, 1],
+         "colour": "#112233", "at": "bench"},
+        {"name": "Negative size", "shape": "box", "size_mm": [1, -2, 1],
+         "colour": "#112233", "at": "bench"},
+        {"name": "Short size", "shape": "box", "size_mm": [1, 1],
+         "colour": "#112233", "at": "bench"},
+        {"name": "Text size", "shape": "box", "size_mm": [1, "x", 1],
+         "colour": "#112233", "at": "bench"},
+        {"name": "Bad offset", "shape": "box", "size_mm": [1, 1, 1],
+         "colour": "#112233", "at": "bench", "offset_mm": [0, 0]},
+        {"name": "Bad colour", "shape": "box", "size_mm": [1, 1, 1],
+         "colour": "red", "at": "bench"},
+        {"shape": "box", "size_mm": [1, 1, 1],
+         "colour": "#112233", "at": "bench"},
+        {"name": "", "shape": "box", "size_mm": [1, 1, 1],
+         "colour": "#112233", "at": "bench"},
+        "not a dict",
+        None,
+        42,
+    ]
+    spec = scene_spec_from_params(PARAMS, scene_props=bad + PROPS[:1])
+    # Only the one valid declaration survives.
+    assert [p["name"] for p in spec["apparatus_parts"]] == [
+        "Electrolytic cell"
+    ]
+    # When nothing resolves, there is no key at all.
+    spec_none = scene_spec_from_params(PARAMS, scene_props=bad)
+    assert "apparatus_parts" not in spec_none
+
+
+def test_no_props_means_no_apparatus_key_and_an_identical_spec():
+    base = scene_spec_from_params(PARAMS)
+    assert "apparatus_parts" not in base
+    assert scene_spec_from_params(PARAMS, scene_props=None) == base
+    assert scene_spec_from_params(PARAMS, scene_props=[]) == base
+    assert scene_spec_from_params(PARAMS, scene_props="junk") == base
+    json.dumps(base)  # still JSON-safe
+
+
 # -------------------------------------------------------------- assets
 
 

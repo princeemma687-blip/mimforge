@@ -848,15 +848,24 @@ def robot_outline(
     gripper as two prongs at the hand. The Qt elevations, the
     canvas fallback and the dossier's SVG all draw from this one
     description, so the robot is the same figure everywhere."""
+    # Local import: robot_model imports this module, so the
+    # shared proportions are fetched at call time, not load time.
+    from .robot_model import robot_proportions
+
+    p = robot_proportions(layout)
     sx = layout.station_x_m
     leg = layout.leg_height_m
     torso_base = layout.torso_base_m
     torso_top = torso_base + layout.torso_height_m
     head_bottom = layout.height_m - 0.0875
     rects = [
-        # (centre_x, centre_z, width, height, kind)
-        (sx - 0.012, 0.012, 0.105, 0.024, "foot"),
-        (sx, leg / 2, 0.078, leg, "legs"),
+        # (centre_x, centre_z, width, height, kind) -- the wheeled
+        # base: a deck disc and the pedestal column, not a legs
+        # block (the wheels themselves are circles, below).
+        (sx, p["deck_centre_z_m"], 2.0 * p["deck_radius_m"],
+         p["deck_height_m"], "deck"),
+        (sx, p["pedestal_centre_z_m"], 2.0 * p["pedestal_radius_m"],
+         p["pedestal_height_m"], "column"),
         (sx, leg + 0.022, 0.088, 0.045, "pelvis"),
         (sx, (torso_base + torso_top) / 2, 0.098, layout.torso_height_m, "torso"),
         (sx, (torso_top + head_bottom) / 2, 0.030,
@@ -869,8 +878,29 @@ def robot_outline(
         ((hx - spread, hz + 0.012), (hx - spread, hz - 0.034)),
         ((hx + spread, hz + 0.012), (hx + spread, hz - 0.034)),
     ]
+    head_cz = p["head_centre_z_m"]
+    eye_r = p["eye_diameter_m"] / 2.0
+    eye_dx = p["eye_separation_m"] / 2.0
+    chest_z = torso_base + 0.55 * layout.torso_height_m
+    chest_x = sx - p["torso_size_m"][0] / 2.0 - p["chest_panel_size_m"][0] / 2.0
+    circles = [
+        # (centre_x, centre_z, radius, kind)
+        (pose.shoulder_m[0], pose.shoulder_m[2],
+         p["shoulder_radius_m"], "shoulder"),
+        (pose.elbow_m[0], pose.elbow_m[2],
+         p["elbow_radius_m"], "elbow"),
+        (hx, hz, p["wrist_radius_m"], "wrist"),
+        (sx - eye_dx, head_cz, eye_r, "eye"),
+        (sx + eye_dx, head_cz, eye_r, "eye"),
+        (chest_x, chest_z, p["chest_light_diameter_m"] / 2.0, "chest_light"),
+        # The Y-axis wheels project to circles in the front plane;
+        # both wheels share this centre and radius.
+        (sx, p["wheel_radius_m"], p["wheel_radius_m"], "wheel"),
+        (sx, p["wheel_radius_m"], p["wheel_radius_m"], "wheel"),
+    ]
     return {
         "rects": rects,
+        "circles": circles,
         "arm": [
             (pose.shoulder_m[0], pose.shoulder_m[2]),
             (pose.elbow_m[0], pose.elbow_m[2]),
@@ -1010,8 +1040,23 @@ _RENDER_XML = """<mujoco model="mimforge_machine_view">
               specular="0.45" shininess="0.4"/>
     <material name="line_mat" rgba="0.8 0.8 0.8 1"
               specular="0.3" shininess="0.3"/>
-    <material name="cyan_glow" rgba="0.0 0.9 1.0 1"
+    <material name="cyan_glow" rgba="0.0 0.898 1.0 1"
               specular="0.4" shininess="0.4" emission="0.3"/>
+    <!-- Robot materials, mapped 1:1 from robot_model.ROBOT_COLOURS
+         (the ONE robot definition): robot_body = body #7d8791,
+         robot_dark = body_dark #23262c, robot_panel = panel
+         #0094a8, cyan_glow = accent #00e5ff, robot_joint = joint
+         #4a5158, robot_gripper = gripper #d94d33. -->
+    <material name="robot_body" rgba="0.490 0.529 0.569 1"
+              specular="0.65" shininess="0.6"/>
+    <material name="robot_dark" rgba="0.137 0.149 0.173 1"
+              specular="0.5" shininess="0.45"/>
+    <material name="robot_panel" rgba="0.0 0.580 0.659 1"
+              specular="0.55" shininess="0.5"/>
+    <material name="robot_joint" rgba="0.290 0.318 0.345 1"
+              specular="0.6" shininess="0.55"/>
+    <material name="robot_gripper" rgba="0.851 0.302 0.200 1"
+              specular="0.45" shininess="0.4"/>
   </asset>
   <worldbody>
     <light name="key_light" pos="0.8 -0.9 1.6" dir="-0.3 0.35 -1"
@@ -1059,27 +1104,76 @@ _RENDER_XML = """<mujoco model="mimforge_machine_view">
       </body>
     </body>
     <body name="robot" pos="{robot_x} {robot_y} 0">
-      <geom name="robot_foot_l" type="box" size="0.052 0.02 0.012"
-            pos="-0.012 0.052 0.012" material="steel_dark"/>
-      <geom name="robot_foot_r" type="box" size="0.052 0.02 0.012"
-            pos="-0.012 -0.052 0.012" material="steel_dark"/>
-      <geom name="robot_leg_l" type="box" size="0.039 0.03 {robot_leg_half}"
-            pos="0 0.052 {robot_leg_half}" material="steel_dark"/>
-      <geom name="robot_leg_r" type="box" size="0.039 0.03 {robot_leg_half}"
-            pos="0 -0.052 {robot_leg_half}" material="steel_dark"/>
-      <geom name="robot_pelvis" type="box" size="0.044 0.048 0.022"
-            pos="0 0 {robot_pelvis_z}" material="steel"/>
+      <!-- Wheeled base, from robot_proportions: two Y-axis wheels
+           (cylinders rolled 90 degrees about X), hub caps where
+           the old feet stood, a deck disc and a pedestal column
+           (the old leg boxes slimmed to twin struts around it). -->
+      <geom name="robot_wheel_left" type="cylinder"
+            size="{robot_wheel_radius} {robot_wheel_half_width}"
+            pos="0 {robot_wheel_track_half} {robot_wheel_radius}"
+            quat="0.7071068 0.7071068 0 0" material="robot_dark"/>
+      <geom name="robot_wheel_right" type="cylinder"
+            size="{robot_wheel_radius} {robot_wheel_half_width}"
+            pos="0 -{robot_wheel_track_half} {robot_wheel_radius}"
+            quat="0.7071068 0.7071068 0 0" material="robot_dark"/>
+      <geom name="robot_foot_l" type="cylinder"
+            size="{robot_hub_radius} {robot_hub_half_width}"
+            pos="0 {robot_wheel_track_half} {robot_wheel_radius}"
+            quat="0.7071068 0.7071068 0 0" material="robot_joint"/>
+      <geom name="robot_foot_r" type="cylinder"
+            size="{robot_hub_radius} {robot_hub_half_width}"
+            pos="0 -{robot_wheel_track_half} {robot_wheel_radius}"
+            quat="0.7071068 0.7071068 0 0" material="robot_joint"/>
+      <geom name="robot_base_deck" type="cylinder"
+            size="{robot_deck_radius} {robot_deck_half_height}"
+            pos="0 0 {robot_deck_centre_z}" material="robot_body"/>
+      <geom name="robot_column" type="cylinder"
+            size="{robot_pedestal_radius} {robot_pedestal_half}"
+            pos="0 0 {robot_pedestal_centre_z}" material="robot_dark"/>
+      <geom name="robot_leg_l" type="cylinder"
+            size="{robot_strut_radius} {robot_pedestal_half}"
+            pos="0 {robot_strut_y} {robot_pedestal_centre_z}"
+            material="robot_dark"/>
+      <geom name="robot_leg_r" type="cylinder"
+            size="{robot_strut_radius} {robot_pedestal_half}"
+            pos="0 -{robot_strut_y} {robot_pedestal_centre_z}"
+            material="robot_dark"/>
+      <geom name="robot_pelvis" type="box"
+            size="{robot_pelvis_half_x} {robot_pelvis_half_y} {robot_pelvis_half_z}"
+            pos="0 0 {robot_pelvis_z}" material="robot_body"/>
       <geom name="robot_torso" type="box"
-            size="0.049 0.052 {robot_torso_half}"
-            pos="0 0 {robot_torso_z}" material="steel"/>
-      <geom name="robot_chest" type="box" size="0.004 0.032 0.05"
-            pos="-0.051 0 {robot_chest_z}" material="teal"/>
-      <geom name="robot_neck" type="box" size="0.015 0.015 {robot_neck_half}"
-            pos="0 0 {robot_neck_z}" material="steel_dark"/>
-      <geom name="robot_head" type="box" size="0.038 0.04 0.042"
-            pos="0 0 {robot_head_z}" material="steel_light"/>
-      <geom name="robot_visor" type="box" size="0.005 0.028 0.011"
-            pos="-0.041 0 {robot_head_z}" material="cyan_glow"/>
+            size="{robot_torso_half_x} {robot_torso_half_y} {robot_torso_half}"
+            pos="0 0 {robot_torso_z}" material="robot_body"/>
+      <geom name="robot_chest" type="box"
+            size="{robot_chest_half_x} {robot_chest_half_y} {robot_chest_half_z}"
+            pos="{robot_chest_x} 0 {robot_chest_z}" material="robot_panel"/>
+      <geom name="robot_chest_light" type="cylinder"
+            size="{robot_chest_light_radius} {robot_chest_light_half}"
+            pos="{robot_chest_light_x} 0 {robot_chest_z}"
+            quat="0.7071068 0 0.7071068 0" material="cyan_glow"/>
+      <geom name="robot_neck" type="cylinder"
+            size="{robot_neck_radius} {robot_neck_half}"
+            pos="0 0 {robot_neck_z}" material="robot_dark"/>
+      <geom name="robot_head" type="box"
+            size="{robot_head_half_x} {robot_head_half_y} {robot_head_half_z}"
+            pos="0 0 {robot_head_z}" material="robot_body"/>
+      <geom name="robot_visor" type="box"
+            size="{robot_visor_half_x} {robot_visor_half_y} {robot_visor_half_z}"
+            pos="{robot_visor_x} 0 {robot_head_z}" material="cyan_glow"/>
+      <geom name="robot_eye_left" type="sphere" size="{robot_eye_radius}"
+            pos="{robot_eye_x} {robot_eye_half_sep} {robot_head_z}"
+            material="cyan_glow"/>
+      <geom name="robot_eye_right" type="sphere" size="{robot_eye_radius}"
+            pos="{robot_eye_x} -{robot_eye_half_sep} {robot_head_z}"
+            material="cyan_glow"/>
+      <geom name="robot_antenna" type="cylinder"
+            size="{robot_antenna_radius} {robot_antenna_half}"
+            pos="{robot_antenna_x} 0 {robot_antenna_z}"
+            material="robot_dark"/>
+      <geom name="robot_antenna_tip" type="sphere"
+            size="{robot_antenna_tip_radius}"
+            pos="{robot_antenna_x} 0 {robot_antenna_tip_z}"
+            material="cyan_glow"/>
       <body name="robot_arm_yaw" pos="{robot_shoulder_rel_x} 0 {robot_shoulder_z}">
         <joint name="robot_yaw" type="hinge" axis="0 0 1"/>
         <inertial pos="0 0 -0.05" mass="0.05"
@@ -1087,27 +1181,33 @@ _RENDER_XML = """<mujoco model="mimforge_machine_view">
         <body name="robot_arm_pitch">
           <joint name="robot_shoulder" type="hinge" axis="0 1 0"
                  range="-2.6 2.6"/>
-          <geom name="robot_upper_arm" type="box"
-                size="0.014 0.014 {robot_l1_half}"
-                pos="0 0 -{robot_l1_half}" material="steel_light"/>
+          <geom name="robot_shoulder_joint" type="sphere"
+                size="{robot_shoulder_radius}" pos="0 0 0"
+                material="robot_joint"/>
+          <geom name="robot_upper_arm" type="capsule"
+                size="{robot_upper_arm_radius} {robot_l1_half}"
+                pos="0 0 -{robot_l1_half}" material="robot_body"/>
           <body name="robot_forearm" pos="0 0 -{robot_l1}">
             <joint name="robot_elbow" type="hinge" axis="0 1 0"
                    range="-2.8 2.8"/>
-            <geom name="robot_forearm_geom" type="box"
-                  size="0.012 0.012 {robot_l2_half}"
-                  pos="0 0 -{robot_l2_half}" material="steel_light"/>
+            <geom name="robot_elbow_joint" type="sphere"
+                  size="{robot_elbow_radius}" pos="0 0 0"
+                  material="robot_joint"/>
+            <geom name="robot_forearm_geom" type="capsule"
+                  size="{robot_forearm_radius} {robot_l2_half}"
+                  pos="0 0 -{robot_l2_half}" material="robot_body"/>
             <geom name="robot_gripper_base" type="box"
-                  size="0.016 0.016 0.011"
-                  pos="0 0 -{robot_grip_base_z}" material="red"/>
+                  size="{robot_palm_half_x} {robot_palm_half_y} {robot_palm_half_z}"
+                  pos="0 0 -{robot_grip_base_z}" material="robot_gripper"/>
             <geom name="robot_finger_fixed" type="box"
-                  size="0.004 0.003 0.017"
-                  pos="0 0.014 -{robot_finger_z}" material="red"/>
+                  size="{robot_prong_half_x} {robot_prong_half_y} {robot_prong_half_z}"
+                  pos="0 0.014 -{robot_finger_z}" material="robot_gripper"/>
             <body name="robot_finger" pos="0 -0.014 -{robot_l2}">
               <joint name="robot_grip" type="slide" axis="0 1 0"
                      range="-0.02 0"/>
               <geom name="robot_finger_geom" type="box"
-                    size="0.004 0.003 0.017"
-                    pos="0 0 -0.017" material="red"/>
+                    size="{robot_prong_half_x} {robot_prong_half_y} {robot_prong_half_z}"
+                    pos="0 0 -{robot_prong_half_z}" material="robot_gripper"/>
             </body>
           </body>
         </body>
@@ -1146,20 +1246,91 @@ def build_render_xml(params: GantryParameters, *, length_m: float) -> str:
     robot = robot_layout(params)
     torso_top = robot.torso_base_m + robot.torso_height_m
     head_bottom = robot.height_m - 0.0875
+    # The robot's measurements come from the ONE shared robot
+    # definition (local import: robot_model imports this module).
+    from .robot_model import robot_proportions
+
+    rp = robot_proportions(robot)
+    torso_x, torso_y, _torso_z = rp["torso_size_m"]
+    pelvis_x, pelvis_y, pelvis_h = rp["pelvis_size_m"]
+    panel_x, panel_y, panel_z = rp["chest_panel_size_m"]
+    head_x, head_y, _head_z = rp["head_size_m"]
+    visor_x, visor_y, visor_z = rp["visor_size_m"]
+    palm_x, palm_y, palm_z = rp["gripper_palm_size_m"]
+    prong_x, prong_y, prong_z = rp["gripper_prong_size_m"]
+    chest_x = -(torso_x / 2.0 + panel_x / 2.0)
+    light_len = rp["chest_light_length_m"]
+    visor_cx = -(head_x / 2.0 + visor_x / 2.0)
     return _RENDER_XML.format(
         bench_half_x=max(
             params.span_mm / 2000.0 + 0.15, robot.station_x_m + 0.17
         ),
         robot_x=robot.station_x_m,
         robot_y=robot.station_y_m,
-        robot_leg_half=robot.leg_height_m / 2.0,
-        robot_pelvis_z=robot.leg_height_m + 0.022,
+        robot_wheel_radius=rp["wheel_radius_m"],
+        robot_wheel_half_width=rp["wheel_width_m"] / 2.0,
+        robot_wheel_track_half=rp["wheel_track_m"] / 2.0,
+        robot_hub_radius=rp["wheel_radius_m"] * 0.35,
+        robot_hub_half_width=rp["wheel_width_m"] / 2.0 + 0.002,
+        robot_deck_radius=rp["deck_radius_m"],
+        robot_deck_half_height=rp["deck_height_m"] / 2.0,
+        robot_deck_centre_z=rp["deck_centre_z_m"],
+        robot_pedestal_radius=rp["pedestal_radius_m"],
+        robot_pedestal_half=rp["pedestal_height_m"] / 2.0,
+        robot_pedestal_centre_z=rp["pedestal_centre_z_m"],
+        robot_strut_radius=rp["pedestal_radius_m"] * 0.45,
+        robot_strut_y=rp["pedestal_radius_m"] * 0.9,
+        robot_pelvis_half_x=pelvis_x / 2.0,
+        robot_pelvis_half_y=pelvis_y / 2.0,
+        robot_pelvis_half_z=pelvis_h / 2.0,
+        robot_pelvis_z=robot.leg_height_m + pelvis_h / 2.0,
+        robot_torso_half_x=torso_x / 2.0,
+        robot_torso_half_y=torso_y / 2.0,
         robot_torso_half=robot.torso_height_m / 2.0,
         robot_torso_z=robot.torso_base_m + robot.torso_height_m / 2.0,
+        robot_chest_half_x=panel_x / 2.0,
+        robot_chest_half_y=panel_y / 2.0,
+        robot_chest_half_z=panel_z / 2.0,
+        robot_chest_x=chest_x,
         robot_chest_z=robot.torso_base_m + robot.torso_height_m * 0.55,
+        robot_chest_light_radius=rp["chest_light_diameter_m"] / 2.0,
+        robot_chest_light_half=light_len / 2.0,
+        robot_chest_light_x=(
+            chest_x - panel_x / 2.0 - light_len / 2.0
+            + 0.002 * robot.height_m
+        ),
+        robot_neck_radius=rp["neck_radius_m"],
         robot_neck_half=max(head_bottom - torso_top, 0.0) / 2.0,
         robot_neck_z=(torso_top + head_bottom) / 2.0,
-        robot_head_z=robot.height_m - 0.045,
+        robot_head_half_x=head_x / 2.0,
+        robot_head_half_y=head_y / 2.0,
+        robot_head_half_z=rp["head_height_m"] / 2.0,
+        robot_head_z=rp["head_centre_z_m"],
+        robot_visor_half_x=visor_x / 2.0,
+        robot_visor_half_y=visor_y / 2.0,
+        robot_visor_half_z=visor_z / 2.0,
+        robot_visor_x=visor_cx,
+        robot_eye_radius=rp["eye_diameter_m"] / 2.0,
+        robot_eye_x=(
+            visor_cx - visor_x / 2.0 - rp["eye_diameter_m"] / 4.0
+        ),
+        robot_eye_half_sep=rp["eye_separation_m"] / 2.0,
+        robot_antenna_radius=rp["antenna_radius_m"],
+        robot_antenna_half=rp["antenna_length_m"] / 2.0,
+        robot_antenna_x=head_x * 0.25,
+        robot_antenna_z=robot.height_m + rp["antenna_length_m"] / 2.0,
+        robot_antenna_tip_radius=rp["antenna_tip_diameter_m"] / 2.0,
+        robot_antenna_tip_z=robot.height_m + rp["antenna_length_m"],
+        robot_shoulder_radius=rp["shoulder_radius_m"],
+        robot_elbow_radius=rp["elbow_radius_m"],
+        robot_upper_arm_radius=rp["upper_arm_radius_m"],
+        robot_forearm_radius=rp["forearm_radius_m"],
+        robot_palm_half_x=palm_x / 2.0,
+        robot_palm_half_y=palm_y / 2.0,
+        robot_palm_half_z=palm_z / 2.0,
+        robot_prong_half_x=prong_x / 2.0,
+        robot_prong_half_y=prong_y / 2.0,
+        robot_prong_half_z=prong_z / 2.0,
         robot_shoulder_rel_x=robot.shoulder_x_m - robot.station_x_m,
         robot_shoulder_z=robot.shoulder_z_m,
         robot_l1=robot.upper_arm_m,
@@ -1167,7 +1338,7 @@ def build_render_xml(params: GantryParameters, *, length_m: float) -> str:
         robot_l2=robot.forearm_m,
         robot_l2_half=robot.forearm_m / 2.0,
         robot_grip_base_z=robot.forearm_m + robot.gripper_m / 2.0,
-        robot_finger_z=robot.forearm_m + robot.gripper_m / 2.0 + 0.006,
+        robot_finger_z=robot.forearm_m + prong_z / 2.0,
         section_half=s_mm / 2000.0,
         upright_half_height=height_m / 2.0,
         upright_x=(params.span_mm - s_mm) / 2000.0,

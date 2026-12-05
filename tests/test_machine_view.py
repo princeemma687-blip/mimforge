@@ -123,6 +123,41 @@ def test_render_model_has_the_machine_and_robot_axes():
     ]
 
 
+def test_fallback_painter_draws_the_outline_circles(app):
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    from mimforge.ui.machine_view import draw_robot_figure
+
+    layout = visuals.robot_layout(PARAMS)
+    pose = visuals.robot_state_default(PARAMS)
+    outline = visuals.robot_outline(layout, pose)
+    image = QImage(800, 800, QImage.Format_RGB32)
+    image.fill(QColor("#101216"))
+    scale = 500.0
+    px = lambda v: 60.0 + v * scale  # noqa: E731
+    py = lambda v: 740.0 - v * scale  # noqa: E731
+    painter = QPainter(image)
+    draw_robot_figure(painter, layout, pose, "front", px, py)
+    painter.end()
+    accent = (0x00, 0xE5, 0xFF)
+
+    def is_accent(x: float, z: float) -> bool:
+        return image.pixelColor(int(px(x)), int(py(z))).getRgb()[:3] == accent
+
+    # The eyes are filled accent: their centres are accent.
+    eyes = [c for c in outline["circles"] if c[3] == "eye"]
+    assert len(eyes) == 2
+    for cx, cz, _r, _kind in eyes:
+        assert is_accent(cx, cz)
+    # The wheel circle is stroked accent: its topmost point is.
+    (wx, wz, wr, _kind), = [c for c in outline["circles"]
+                            if c[3] == "wheel"][:1]
+    assert any(
+        is_accent(wx + dx / scale, wz + wr)
+        for dx in range(-3, 4)
+    )
+
+
 # --------------------------------------------------------------- renderer
 
 

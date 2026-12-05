@@ -126,6 +126,90 @@ def test_embedded_scene_matches_the_design_exactly():
     assert "1300" in doc and "800" in doc
 
 
+def test_scene_script_renders_the_robot_primitives():
+    doc = _build()
+    # Robot parts are spheres and cylinders, not just boxes:
+    # the script builds them and orients cylinders both from an
+    # axis and from joint-to-joint (from/to) endpoints.
+    assert "SphereGeometry" in doc
+    assert "CylinderGeometry" in doc
+    assert "setFromUnitVectors" in doc
+    assert "spec.robot_parts" in doc
+    assert "from_mm" in doc and "to_mm" in doc
+    # The embedded scene carries the robot, posed at the
+    # design's working point.
+    match = re.search(
+        r'id="scene-spec">(.*?)</script>', doc, flags=re.DOTALL
+    )
+    embedded = json.loads(match.group(1))
+    names = [p["name"] for p in embedded["robot_parts"]]
+    assert "Robot — Head" in names and "Robot — Visor" in names
+    assert embedded["robot_pose"]["action"] == "hold"
+
+
+def test_blueprint_with_scene_props_names_the_apparatus():
+    props = [
+        {
+            "name": "Electrolytic cell",
+            "shape": "box",
+            "size_mm": [180.0, 120.0, 90.0],
+            "colour": "#9aa3ab",
+            "at": "bench",
+            "offset_mm": [0.0, 0.0, 45.0],
+        },
+        {
+            "name": "Anode",
+            "shape": "cylinder",
+            "size_mm": [12.0, 12.0, 140.0],
+            "colour": "#bf993f",
+            "at": "bench",
+            "offset_mm": [-40.0, 0.0, 110.0],
+        },
+        {
+            "name": "Cathode",
+            "shape": "cylinder",
+            "size_mm": [12.0, 12.0, 140.0],
+            "colour": "#6b7580",
+            "at": "bench",
+            "offset_mm": [40.0, 0.0, 110.0],
+        },
+    ]
+    template = {**TEMPLATE, "scene_props": props}
+    doc = _build(template_data=template)
+    # The section-01 intro gains the one data-driven sentence
+    # listing the apparatus, names from the spec itself.
+    assert (
+        "Also in the scene, from the practical's own apparatus: "
+        "Electrolytic cell, Anode, Cathode."
+    ) in doc
+    # The embedded scene carries the resolved apparatus parts,
+    # and the script renders them through the shaped-part path.
+    match = re.search(
+        r'id="scene-spec">(.*?)</script>', doc, flags=re.DOTALL
+    )
+    embedded = json.loads(match.group(1))
+    assert embedded == scene_spec_from_params(
+        PARAMS, scene_props=props
+    )
+    assert [p["name"] for p in embedded["apparatus_parts"]] == [
+        "Electrolytic cell",
+        "Anode",
+        "Cathode",
+    ]
+    assert "spec.apparatus_parts" in doc
+    assert "renderShapedPart" in doc
+
+
+def test_blueprint_without_scene_props_has_no_apparatus_sentence():
+    doc = _build()
+    assert "Also in the scene" not in doc
+    match = re.search(
+        r'id="scene-spec">(.*?)</script>', doc, flags=re.DOTALL
+    )
+    embedded = json.loads(match.group(1))
+    assert "apparatus_parts" not in embedded
+
+
 # -------------------------------------------------------- single file
 
 

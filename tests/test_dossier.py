@@ -154,6 +154,17 @@ def test_export_writes_the_document_when_signed(tmp_path):
         assert heading in text
 
 
+def test_robot_outline_svg_draws_the_circles():
+    svg = dossier.robot_outline_svg(PARAMS)
+    assert "<circle" in svg
+    # Joints + wheels stroked, eyes + chest light filled: both
+    # forms of the shared outline's circles reach the document.
+    assert 'fill="#00E5FF"' in svg
+    assert 'stroke="#00E5FF"' in svg
+    # shoulder, elbow, wrist, two eyes, chest light, two wheels.
+    assert svg.count("<circle") == 8
+
+
 def test_machine_images_fall_back_to_png_projections():
     # No GL renderer: the views are the drafting projections,
     # and the internals the exploded drawing -- all of them

@@ -61,6 +61,7 @@ SELF_TEST_MODULES = [
     "mimforge.resources",
     "mimforge.retarget",
     "mimforge.risk",
+    "mimforge.robot_model",
     "mimforge.safety",
     "mimforge.sam_tracker",
     "mimforge.selftest_flows",

@@ -106,6 +106,19 @@ def draw_robot_figure(
             max(int(vw * abs(px(1.0) - px(0.0))), 2),
             max(int(vh * abs(py(0.0) - py(1.0))), 1),
         )
+        sx_px = abs(px(1.0) - px(0.0))
+        sy_px = abs(py(0.0) - py(1.0))
+        for cx, cz, r, kind in outline["circles"]:
+            rw = max(int(r * sx_px), 2)
+            rh = max(int(r * sy_px), 2)
+            if kind in ("eye", "chest_light"):
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(ACCENT))
+            else:
+                painter.setPen(accent)
+                painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(int(px(cx)) - rw, int(py(cz)) - rh,
+                                2 * rw, 2 * rh)
         arm = outline["arm"]
         gripper = outline["gripper"]
     elif plane == "side":
