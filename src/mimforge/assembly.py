@@ -25,10 +25,18 @@ plain-words voice labels, at BUILD IT open time.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .bom import Bom, BomLine, PartsDB, generate_bom
+from .bom import (
+    Bom,
+    BomLine,
+    PartsDB,
+    _apparatus_key,
+    apparatus_keys_for_template,
+    generate_bom,
+)
 from .design import (
     APPROACH_TEXT,
     ASSEMBLY_TABLE,
@@ -197,26 +205,81 @@ def build_assembly_plan(
     tier: str,
     db: PartsDB | None = None,
     design: GantryDesign | None = None,
+    template_data: dict | None = None,
+    end_effector: str | None = None,
 ) -> AssemblyPlan:
     """Generate the coupling sequence for one design at one tier.
 
     The step for a part carries the tier's BOM lines traced to
     that part (so a tier switch re-prices every card from the
     same database the Design panel reads), and the consumable
-    lines the table says fasten it."""
-    design = design if design is not None else build_gantry(params)
-    validate_assembly(design)
+    lines the table says fasten it. With ``template_data`` the
+    sequence is practical-aware: the nine gantry coupling steps
+    keep their structure, and the practical's own fitted
+    apparatus follows as further steps, in the order the
+    template's steps first use each item, each carrying its own
+    tier BOM lines -- so a titration build fits the burette and
+    an electrolysis build fits the cell and its electrodes. The
+    plan's total is then the tier BOM's own total for the whole
+    machine (gantry + apparatus + robot); without template data
+    the plan is exactly the gantry alone, as before.
+
+    ``end_effector`` is the fitted hardware's own: when the
+    design carries a servo gate or a clamp instead of the spool
+    drum and release gate (see :func:`mimforge.design.
+    build_gantry`), the coupling sequence drops those two steps
+    and renumbers the rest 1..N -- a titration build never fits
+    a spool drum. With no end effector stated the sequence is
+    exactly the nine gantry steps, as before."""
+    design = (
+        design
+        if design is not None
+        else build_gantry(params, end_effector=end_effector)
+    )
+    ordered = tuple(
+        dataclasses.replace(entry, order=index + 1)
+        for index, entry in enumerate(
+            sorted(
+                (
+                    entry
+                    for entry in ASSEMBLY_TABLE
+                    if entry.part_id in set(design.part_ids)
+                ),
+                key=lambda e: e.order,
+            )
+        )
+    )
+    validate_assembly(design, table=ordered)
     db = db if db is not None else PartsDB()
-    bom = generate_bom(db, tier, design.part_ids)
+    bom = generate_bom(
+        db,
+        tier,
+        design.part_ids,
+        apparatus_keys=(
+            apparatus_keys_for_template(template_data)
+            if template_data is not None
+            else None
+        ),
+        include_robot=template_data is not None,
+    )
     by_part: dict[str, list[BomLine]] = {}
+    by_apparatus: dict[str, list[BomLine]] = {}
     for line in bom.lines:
         traced = _line_cad_parts(db, line)
         for cad_id in traced:
             by_part.setdefault(cad_id, []).append(line)
+        part = db.parts.get(line.part_id)
+        if part is not None and part.apparatus_key:
+            by_apparatus.setdefault(part.apparatus_key, []).append(line)
     by_id = {line.part_id: line for line in bom.lines}
     names = {part.part_id: part.name for part in design.parts}
-    ordered = sorted(ASSEMBLY_TABLE, key=lambda e: e.order)
-    total = len(ordered)
+    fitted = _fitted_apparatus(template_data)
+    fitted.sort(
+        key=lambda item: _apparatus_step_order(
+            template_data, str(item.get("name", ""))
+        )
+    )
+    total = len(ordered) + len(fitted)
     steps: list[AssemblyStep] = []
     for entry in ordered:
         lines = list(by_part.get(entry.part_id, []))
@@ -240,7 +303,84 @@ def build_assembly_plan(
                 shared=shared,
             )
         )
+    for position, item in enumerate(fitted):
+        name = str(item.get("name", ""))
+        key = _apparatus_key(name)
+        steps.append(
+            AssemblyStep(
+                index=len(ordered) + position + 1,
+                total=total,
+                part_id=f"apparatus:{key}",
+                part_name=name,
+                action=_apparatus_action(template_data, item),
+                approach="lower",
+                approach_text=APPROACH_TEXT["lower"],
+                bom_lines=list(by_apparatus.get(key, [])),
+            )
+        )
     return AssemblyPlan(params=params, tier=tier, steps=steps, bom=bom)
+
+
+# Apparatus names that are fitted as build steps, and names
+# that are not: a reagent or solution is bought, not fitted, so
+# it takes no coupling step (it still takes a BOM line). The
+# match is on words in the apparatus name, lower-cased.
+_NON_FITTED_WORDS = ("acid", "alkali", "solution", "indicator", "sulfate")
+
+
+def _fitted_apparatus(template_data: dict | None) -> list[dict]:
+    """The template's apparatus items that take a build step, in
+    apparatus-list order: every item except reagents and
+    solutions. A template with no apparatus list fits nothing
+    beyond the gantry."""
+    practical = (template_data or {}).get("practical", {}) or {}
+    items = []
+    for item in practical.get("apparatus", []) or []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        lowered = name.lower()
+        if any(word in lowered for word in _NON_FITTED_WORDS):
+            continue
+        items.append(item)
+    return items
+
+
+def _apparatus_step_order(template_data: dict | None, name: str) -> int:
+    """The order of the first template step that uses this
+    apparatus item -- the set-up order the build steps follow.
+    An item no step names sorts after every named one."""
+    steps = ((template_data or {}).get("steps") or [])
+    best = None
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        refs = step.get("apparatus_refs", []) or []
+        if name in refs:
+            order = step.get("order")
+            if isinstance(order, (int, float)):
+                best = order if best is None else min(best, order)
+    return int(best) if best is not None else 10**6
+
+
+def _apparatus_action(template_data: dict | None, item: dict) -> str:
+    """The fitting instruction for one apparatus item: the
+    template's own words from the first step that uses it, or a
+    plain fitting instruction when no step names it."""
+    name = str(item.get("name", ""))
+    steps = ((template_data or {}).get("steps") or [])
+    for step in sorted(
+        (s for s in steps if isinstance(s, dict)),
+        key=lambda s: s.get("order", 0),
+    ):
+        refs = step.get("apparatus_refs", []) or []
+        if name in refs and isinstance(step.get("narration"), str):
+            return step["narration"]
+    specification = item.get("specification")
+    detail = f" ({specification})" if isinstance(specification, str) else ""
+    return f"Fit the {name}{detail} in place on the bench."
 
 
 def _line_cad_parts(db: PartsDB, line: BomLine) -> tuple[str, ...]:

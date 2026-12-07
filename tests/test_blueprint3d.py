@@ -20,10 +20,14 @@ import pytest
 
 from mimforge.blueprint3d import (
     THREE_REVISION,
+    bench_footprint_mm,
+    check_robot_placement,
+    robot_base_footprint_mm,
     scene_spec_from_params,
     three_js_assets,
 )
 from mimforge.design import GantryParameters
+from mimforge.templates import load_template_data
 
 PARAMS = GantryParameters(
     span_mm=800.0,
@@ -170,10 +174,14 @@ def test_changing_a_param_changes_the_spec():
     )
     assert wider != base
     assert _part(wider, "Top beam")["size_mm"][0] == 900.0
+    # 1350 mm is the tallest machine whose robot base still
+    # stands clear of the bench (see check_robot_placement):
+    # taller, and the export refuses the design instead of
+    # drawing the robot through the bench.
     taller = scene_spec_from_params(
-        GantryParameters(**{**PARAMS.__dict__, "height_mm": 1400.0})
+        GantryParameters(**{**PARAMS.__dict__, "height_mm": 1350.0})
     )
-    assert _part(taller, "Upright, left")["size_mm"][2] == 1400.0
+    assert _part(taller, "Upright, left")["size_mm"][2] == 1350.0
     moved = scene_spec_from_params(
         GantryParameters(**{**PARAMS.__dict__, "carriage_x_mm": -80.0})
     )
@@ -261,8 +269,12 @@ def test_robot_pose_is_the_working_point_hold():
 
 def test_robot_scales_with_the_design():
     base = scene_spec_from_params(PARAMS)
+    # The station rule scales the deck clearance with height
+    # (see check_robot_placement): a 1350 mm machine and a
+    # 1950 mm machine both station their robots clear of the
+    # bench with the same 20 mm gap, so both build.
     taller = scene_spec_from_params(
-        GantryParameters(**{**PARAMS.__dict__, "height_mm": 1950.0})
+        GantryParameters(**{**PARAMS.__dict__, "height_mm": 1350.0})
     )
     head_base = _robot_part(base, "Robot — Head")
     head_taller = _robot_part(taller, "Robot — Head")
@@ -271,7 +283,7 @@ def test_robot_scales_with_the_design():
     from mimforge.visuals import robot_layout
 
     taller_params = GantryParameters(
-        **{**PARAMS.__dict__, "height_mm": 1950.0}
+        **{**PARAMS.__dict__, "height_mm": 1350.0}
     )
     for spec, params in ((base, PARAMS), (taller, taller_params)):
         head = _robot_part(spec, "Robot — Head")
@@ -454,3 +466,116 @@ def test_recorded_revision_matches_what_node_reports():
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == THREE_REVISION
+
+
+# ------------------------------------------- robot-placement safety check
+
+
+def test_robot_base_footprint_is_the_deck_square_at_its_station():
+    footprint = robot_base_footprint_mm(PARAMS)
+    # Station: half the 800 mm span + the deck radius
+    # (0.135 x the 0.92 x 1300 mm robot height = 161.46 mm)
+    # + a 20 mm clear gap from the bench edge, at y 240 mm.
+    assert footprint["centre_mm"] == pytest.approx(
+        [581.46, 240.0], abs=0.01
+    )
+    assert footprint["half_extents_mm"] == pytest.approx(
+        [161.46, 161.46], abs=0.01
+    )
+    bench = bench_footprint_mm(PARAMS)
+    assert bench == {
+        "centre_mm": [0.0, 0.0],
+        "half_extents_mm": [400.0, 180.0],
+    }
+
+
+def test_direct_hooke_v2_placement_is_refused():
+    # The regression: the direct Hooke v2 blueprint put the
+    # robot at (-190, 190) inside a bench of x ±750, z ±350 --
+    # the robot stood in the table. That placement must fail.
+    with pytest.raises(ValueError, match="stands in the bench"):
+        check_robot_placement(
+            robot_centre_mm=(-190, 190),
+            robot_half_extents_mm=(280, 200),
+            bench_half_extents_mm=(750, 350),
+        )
+
+
+def test_proof_scenes_place_the_robot_clear():
+    # Every proof blueprint's own parameters pass the check:
+    # the app never ships the defect the direct build had.
+    for params in (
+        PARAMS,
+        GantryParameters(),  # defaults: 600 x 1100
+        GantryParameters(span_mm=700.0, height_mm=1100.0,
+                         base_depth_mm=320.0),
+        GantryParameters(span_mm=800.0, height_mm=1200.0,
+                         base_depth_mm=340.0),
+        GantryParameters(span_mm=700.0, height_mm=1200.0,
+                         base_depth_mm=400.0),
+        GantryParameters(span_mm=750.0, height_mm=1200.0,
+                         base_depth_mm=420.0),
+    ):
+        check_robot_placement(params)  # must not raise
+
+
+def test_tall_machine_now_passes_with_a_clear_deck_gap():
+    # The station rule accounts for the deck radius (FIX 1):
+    # a 1950 mm machine stations its robot clear of the bench
+    # with the same 20 mm gap as a short one, so the export
+    # passes instead of refusing. An explicit overlapping
+    # placement is still refused (see
+    # test_direct_hooke_v2_placement_is_refused above).
+    tall = GantryParameters(**{**PARAMS.__dict__, "height_mm": 1950.0})
+    check_robot_placement(tall)  # must not raise
+    spec = scene_spec_from_params(tall)
+    footprint = robot_base_footprint_mm(tall)
+    bench = bench_footprint_mm(tall)
+    gap_x = (
+        abs(footprint["centre_mm"][0])
+        - footprint["half_extents_mm"][0]
+        - bench["half_extents_mm"][0]
+    )
+    assert gap_x == pytest.approx(20.0, abs=0.01)
+    wrist = next(
+        p for p in spec["robot_parts"] if p["name"] == "Robot — Wrist"
+    )
+    assert max(
+        abs(a - b)
+        for a, b in zip(
+            wrist["position_mm"], spec["robot_pose"]["target_mm"]
+        )
+    ) < 1.0
+
+
+def test_rectangles_that_only_touch_are_allowed():
+    # Touching at an edge is not standing in the bench.
+    check_robot_placement(
+        robot_centre_mm=(950, 0),
+        robot_half_extents_mm=(200, 200),
+        bench_half_extents_mm=(750, 350),
+    )
+
+
+def test_hooke_and_moments_templates_carry_scene_props():
+    hooke = scene_spec_from_params(
+        GantryParameters(
+            span_mm=700.0, height_mm=1100.0, base_depth_mm=320.0,
+            carriage_x_mm=0.0, suspension_range_mm=(300.0, 700.0),
+        ),
+        scene_props=load_template_data("hooke")["scene_props"],
+    )
+    assert [p["name"] for p in hooke["apparatus_parts"]] == [
+        "Spring", "Scale (metre rule)", "Pointer", "Slotted masses",
+    ]
+    moments = scene_spec_from_params(
+        GantryParameters(
+            span_mm=800.0, height_mm=1200.0, base_depth_mm=340.0,
+            carriage_x_mm=-100.0, suspension_range_mm=(350.0, 650.0),
+        ),
+        scene_props=load_template_data("moments")["scene_props"],
+    )
+    assert [p["name"] for p in moments["apparatus_parts"]] == [
+        "Metre rule", "Knife-edge pivot", "Known mass (100 g)",
+        "Unknown mass",
+    ]

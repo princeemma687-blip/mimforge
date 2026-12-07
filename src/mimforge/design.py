@@ -94,8 +94,40 @@ class GantryDesign:
         return [p.part_id for p in self.parts]
 
 
-def build_gantry(params: GantryParameters) -> GantryDesign:
-    """Build the gantry solid from parameters. Units: mm."""
+#: End effectors whose fitted hardware replaces the spool
+#: drum and release gate instead of adding to it: a servo gate
+#: works a burette tap and a clamp holds a rod, so neither
+#: machine suspends a load from a spool. Every other end
+#: effector (including ``None`` -- no effector stated) keeps
+#: the spool drum and release gate, exactly as before.
+_NO_SPOOL_END_EFFECTORS: frozenset[str] = frozenset(
+    {"servo_gate", "clamp"}
+)
+
+
+def uses_spool_drum(end_effector: str | None) -> bool:
+    """Whether a machine with this end effector carries the
+    spool drum and release gate. ``None`` (or anything that is
+    not a servo gate or a clamp) keeps them; a servo gate or a
+    clamp replaces them."""
+    if not isinstance(end_effector, str):
+        return True
+    return end_effector.strip().lower() not in _NO_SPOOL_END_EFFECTORS
+
+
+def build_gantry(
+    params: GantryParameters, end_effector: str | None = None
+) -> GantryDesign:
+    """Build the gantry solid from parameters. Units: mm.
+
+    ``end_effector`` is the fitted hardware's own (a design
+    payload's, when the design came from the catalogue): a
+    servo gate or a clamp replaces the spool drum and release
+    gate, so those two parts -- solid and part list alike --
+    are left out and nothing downstream that derives from the
+    parts (BOM, wiring, build steps) can fit them. With no
+    end effector stated the gantry is exactly what it was
+    before, so existing callers are unaffected."""
     from build123d import Box, Cylinder, Pos, Rot
 
     params.validate()
@@ -119,15 +151,9 @@ def build_gantry(params: GantryParameters) -> GantryDesign:
         params.carriage_width_mm, s, params.carriage_height_mm
     )
     spool_z = h - params.carriage_height_mm - params.spool_radius_mm
-    spool = Pos(params.carriage_x_mm, 0, spool_z) * Rot(90, 0, 0) * Cylinder(
-        params.spool_radius_mm, params.spool_length_mm
-    )
-    gate = Pos(params.carriage_x_mm, 0, spool_z - params.spool_radius_mm - 10) * Box(
-        30, 20, 20
-    )
     sensor = Pos(half_span - s - 5, 0, h / 2) * Box(10, s, 80)
 
-    solid = uprights + beam + feet + carriage + spool + gate + sensor
+    solid = uprights + beam + feet + carriage + sensor
     parts = [
         GantryPart("upright_left", "Upright, left"),
         GantryPart("upright_right", "Upright, right"),
@@ -135,10 +161,20 @@ def build_gantry(params: GantryParameters) -> GantryDesign:
         GantryPart("foot_left", "Base foot, left"),
         GantryPart("foot_right", "Base foot, right"),
         GantryPart("carriage", "Travelling carriage"),
-        GantryPart("spool_drum", "Spool drum"),
-        GantryPart("release_gate", "Release gate"),
         GantryPart("sensor_bracket", "Sensor bracket"),
     ]
+    if uses_spool_drum(end_effector):
+        spool = Pos(params.carriage_x_mm, 0, spool_z) * Rot(90, 0, 0) * Cylinder(
+            params.spool_radius_mm, params.spool_length_mm
+        )
+        gate = Pos(params.carriage_x_mm, 0, spool_z - params.spool_radius_mm - 10) * Box(
+            30, 20, 20
+        )
+        solid = solid + spool + gate
+        parts[6:6] = [
+            GantryPart("spool_drum", "Spool drum"),
+            GantryPart("release_gate", "Release gate"),
+        ]
     return GantryDesign(
         parameters=params,
         solid=solid,

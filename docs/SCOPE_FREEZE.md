@@ -128,4 +128,52 @@ terms and fails the suite if any are found. The pendulum template itself
 is loaded by the tests as **data** and checked against the worked example
 — proving the separation rather than asserting it.
 
+## AMENDMENT — FIVE PRACTICALS (2026-12-07, Stage B2b)
+
+The single-demonstration scope above is superseded by the owner's
+later orders: the app now ships five practicals — pendulum, Hooke's
+law, moments, titration and electrolysis — as template data (the two
+chemistry practicals as project data in the proof generator), with
+template-driven core features the owner ordered in Stages B1/B2a/B2b
+(per-practical demo animations and inspector, variations with computed
+expected results, apparatus pricing and drawing, the stability
+budget). The freeze's mechanism is followed here: this change is
+recorded in this file, made under the coordinator's Stage B2b brief,
+and stands for the owner's confirmation at review.
+
+What REMAINS frozen — the invariant the test still enforces:
+
+- No practical's worked values (readings, results, apparatus lists)
+  are hardcoded in core: they live only in template data under
+  `src/mimforge/templates/` (or the proof generator's project data).
+  Core routes by practical key and computes from template data using
+  universal physics.
+- The terms that stay forbidden in core are the ones still specific
+  to the pendulum demo: the timing mark `fiducial`, and the
+  pendulum's graph symbols `T²` / `T^2` / `4π²` as a core field,
+  variable or label.
+
+What is NO LONGER forbidden, and why:
+
+- `pendulum` and `bob`: routing keys and parts-database apparatus
+  names for the five practicals (the demo, inspector, variations
+  and apparatus pricing route on them). The pendulum's worked
+  values are still data-only; only the key is code.
+- `retort`: a generic laboratory apparatus, priced in the parts
+  database as a part like any other ("retort stand with clamp").
+- `gravity` and `9.81`: universal physics, not demo-specific —
+  shared by Hooke's law, the pendulum and the robot stability
+  budget alike. The constant is used identically by the inspector
+  (Python and JavaScript), the variations and the stability budget,
+  and the tests check they agree.
+
+The same reasoning retired the library test's word-leak scan for
+`hooke` / `spring` on the same day (Stage B2b): the owner-ordered
+per-practical features route on practical keys by design, so the
+scan that forbade the keys themselves could not stand. It was
+replaced by a test pinning the rule that survives -- core routes
+on exactly the five known practicals, no sixth practical's
+specifics hardcoded -- and the picker-neutrality test remains
+the guard that no practical is pre-selected.
+
 Reviewer sign-off for this freeze: ____________________  Date: __________

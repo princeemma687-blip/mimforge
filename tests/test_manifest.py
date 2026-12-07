@@ -473,3 +473,86 @@ def test_signed_package_carries_both_json_files(
     assert plan["manifest_digest"] == manifest_digest(
         CapabilityManifest.from_dict(manifest)
     )
+
+
+# ------------------------------------------------- gap 2: end effector
+
+_TITRATION_TEMPLATE = {
+    "practical": {"title": "Titration"},
+    "steps": [
+        {"id": "pour", "order": 1, "title": "Run in the acid",
+         "motion_primitives": [{"type": "pour"}, {"type": "oscillate"},
+                               {"type": "read"}]},
+        {"id": "pipette", "order": 2, "title": "Pipette the alkali",
+         "motion_primitives": [{"type": "grasp"}, {"type": "pour"}]},
+    ],
+}
+
+_ELECTROLYSIS_TEMPLATE = {
+    "practical": {"title": "Electrolysis"},
+    "steps": [
+        {"id": "weigh", "order": 1, "title": "Weigh the cathode",
+         "motion_primitives": [{"type": "grasp"}, {"type": "read"}]},
+        {"id": "run", "order": 2, "title": "Electrolyse",
+         "motion_primitives": [{"type": "hold"}, {"type": "read"}]},
+    ],
+}
+
+
+def test_manifest_takes_the_design_payload_end_effector():
+    # The old fault: every blueprint declared "spool drum and
+    # release gate", even the titration (servo_gate) and the
+    # electrolysis (clamp) designs.
+    titration = manifest_from_design(
+        _design(), SafetyLimits(),
+        template_data=_TITRATION_TEMPLATE, end_effector="servo_gate",
+    )
+    assert titration.end_effector == "servo_gate"
+    assert "pour" in titration.allowed_primitives
+    assert set(_TITRATION_TEMPLATE["steps"][0]["motion_primitives"][i]["type"]
+               for i in range(3)) <= set(titration.allowed_primitives)
+    for primitive in ("pour", "oscillate", "read", "grasp"):
+        assert primitive in titration.allowed_primitives, primitive
+
+    electrolysis = manifest_from_design(
+        _design(), SafetyLimits(),
+        template_data=_ELECTROLYSIS_TEMPLATE, end_effector="clamp",
+    )
+    assert electrolysis.end_effector == "clamp"
+    assert "grasp" in electrolysis.allowed_primitives
+    assert "read" in electrolysis.allowed_primitives
+
+
+def test_manifest_end_effector_from_a_template_hint():
+    template = dict(_TITRATION_TEMPLATE)
+    template["machine_design_hint"] = {"end_effector": "servo_gate"}
+    manifest = manifest_from_design(
+        _design(), SafetyLimits(), template_data=template
+    )
+    assert manifest.end_effector == "servo_gate"
+    assert "pour" in manifest.allowed_primitives
+
+
+def test_manifest_refuses_a_blank_explicit_end_effector():
+    with pytest.raises(ValueError, match="end_effector must be"):
+        manifest_from_design(
+            _design(), SafetyLimits(), end_effector="   "
+        )
+
+
+def test_manifest_without_an_end_effector_keeps_the_default():
+    manifest = manifest_from_design(_design(), SafetyLimits())
+    assert manifest.end_effector == "spool drum and release gate"
+    assert set(manifest.allowed_primitives) == {
+        "reach", "translate", "hold", "release",
+    }
+
+
+def test_template_primitives_do_not_widen_an_unrelated_manifest():
+    # The union only applies when template data is actually
+    # supplied: a bare design still refuses a pour.
+    manifest = manifest_from_design(_design(), SafetyLimits())
+    plan = _plan(steps=[{"action": "pour"}])
+    valid, reasons = validate_task_plan(plan, manifest)
+    assert not valid
+    assert any("pour" in reason for reason in reasons)

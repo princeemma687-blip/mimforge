@@ -86,8 +86,18 @@ def test_dossier_has_every_section():
     # Materials carry all three tier totals.
     for total in ("₦69,500", "₦159,000", "₦359,500"):
         assert total in doc
-    # The coupling sequence is in, step by step.
-    assert "Step 1 of 9" in doc and "Step 9 of 9" in doc
+    # The coupling sequence is in, step by step -- gantry
+    # steps plus the practical's own apparatus steps (the
+    # dossier threads the template through, like the
+    # blueprint, so the pendulum's 6 apparatus fittings join
+    # its 9 gantry steps).
+    from mimforge.assembly import build_assembly_plan
+
+    steps = len(
+        build_assembly_plan(PARAMS, "prototype", template_data=TEMPLATE).steps
+    )
+    assert f"Step 1 of {steps}" in doc
+    assert f"Step {steps} of {steps}" in doc
     # The sign-off is stated, with the teacher's name.
     assert "SIGNED BY Ada Teacher" in doc
     # The generated drawings are embedded.

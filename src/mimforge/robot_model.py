@@ -47,8 +47,12 @@ from .visuals import RobotLayout, RobotState
 
 __all__ = [
     "ROBOT_COLOURS",
+    "ROBOT_MASS_GROUPS",
+    "ROBOT_PART_NAMES",
+    "robot_mass_model",
     "robot_parts_3d",
     "robot_proportions",
+    "robot_stability_budget",
 ]
 
 #: The robot's colours: the dossier palette's greys, its teal
@@ -63,6 +67,246 @@ ROBOT_COLOURS = {
 }
 
 _NAME_PREFIX = "Robot — "
+
+#: The robot's 27 named parts, in build order, without the
+#: "Robot — " prefix. :func:`robot_parts_3d` builds exactly
+#: these names; the parts database (:mod:`mimforge.bom`) prices
+#: the robot by covering every name here, so a part added to
+#: the figure without a price is caught, not silently free.
+ROBOT_PART_NAMES: tuple[str, ...] = (
+    "Wheel, left",
+    "Wheel, right",
+    "Base deck",
+    "Pedestal column",
+    "Pelvis",
+    "Torso",
+    "Chest panel",
+    "Chest light",
+    "Neck",
+    "Head",
+    "Visor",
+    "Eye, left",
+    "Eye, right",
+    "Antenna",
+    "Antenna tip",
+    "Shoulder",
+    "Upper arm",
+    "Elbow",
+    "Forearm",
+    "Wrist",
+    "Gripper palm",
+    "Gripper prong, left",
+    "Gripper prong, right",
+    "Rest arm shoulder",
+    "Rest arm upper",
+    "Rest arm forearm",
+    "Rest arm hand",
+)
+
+#: The robot's STATED mass model, for the stability budget
+#: (:func:`robot_stability_budget`). The robot has no weighed
+#: prototype, so these masses are the design's stated
+#: assumptions -- grouped by the parts above, with each
+#: group's centre height taken from
+#: :func:`robot_proportions`, never asserted -- and the
+#: budget is computed from them, never from a claimed safety
+#: factor. If the built robot weighs differently, the budget
+#: must be recomputed from the real masses: the numbers in
+#: the blueprint are only as true as this model. Every one
+#: of the 27 parts belongs to exactly one group, so the
+#: groups sum to the whole robot.
+#:
+#: (group name, part names, mass in kg, centre-height key)
+#: -- the centre height is a key of
+#: :func:`robot_proportions` (a height in metres) or a
+#: layout field name, resolved by :func:`robot_mass_model`.
+ROBOT_MASS_GROUPS: tuple[tuple[str, tuple[str, ...], float, str], ...] = (
+    (
+        "Base + battery + drive",
+        ("Wheel, left", "Wheel, right", "Base deck"),
+        8.0,
+        "deck_centre_z_m",
+    ),
+    (
+        "Pedestal column",
+        ("Pedestal column",),
+        2.0,
+        "pedestal_centre_z_m",
+    ),
+    (
+        "Pelvis + torso + chest",
+        ("Pelvis", "Torso", "Chest panel", "Chest light", "Neck"),
+        4.0,
+        "torso_mid_z_m",
+    ),
+    (
+        "Arms + gripper",
+        (
+            "Shoulder", "Upper arm", "Elbow", "Forearm", "Wrist",
+            "Gripper palm", "Gripper prong, left",
+            "Gripper prong, right",
+            "Rest arm shoulder", "Rest arm upper",
+            "Rest arm forearm", "Rest arm hand",
+        ),
+        3.0,
+        "shoulder_z_m",
+    ),
+    (
+        "Head",
+        ("Head", "Visor", "Eye, left", "Eye, right", "Antenna",
+         "Antenna tip"),
+        1.5,
+        "head_centre_z_m",
+    ),
+)
+
+#: Gravity, m/s^2 -- the same 9.81 the inspector and the
+#: worked examples use, so the budget agrees with them.
+_G = 9.81
+
+#: The torso-plus-head lean allowance in the overturning
+#: budget, in metres: the direct Hooke v2 budget's 40 mm,
+#: stated here as the same allowance for a robot that leans
+#: toward its work.
+_LEAN_ALLOWANCE_M = 0.04
+
+
+def robot_mass_model(layout: RobotLayout) -> list[dict]:
+    """The stated mass model for ``layout``: one row per group
+    of :data:`ROBOT_MASS_GROUPS` -- ``group``, the part
+    ``parts``, ``mass_kg``, the group's centre height
+    ``centre_z_m`` (from the layout's own proportions) and the
+    ``mh`` product (kg·m) the centre of gravity is computed
+    from. The rows cover all 27 robot parts exactly once."""
+    proportions = robot_proportions(layout)
+    torso_mid = float(layout.torso_base_m) + float(
+        layout.torso_height_m
+    ) / 2.0
+    heights = dict(proportions)
+    heights["torso_mid_z_m"] = torso_mid
+    heights["shoulder_z_m"] = float(layout.shoulder_z_m)
+    rows = []
+    for group, parts, mass_kg, height_key in ROBOT_MASS_GROUPS:
+        centre_z = float(heights[height_key])
+        rows.append(
+            {
+                "group": group,
+                "parts": list(parts),
+                "mass_kg": float(mass_kg),
+                "centre_z_m": centre_z,
+                "mh": float(mass_kg) * centre_z,
+            }
+        )
+    return rows
+
+
+def robot_stability_budget(
+    layout: RobotLayout, payload_kg: float = 0.0
+) -> dict:
+    """The no-fall budget for the robot at ``layout``,
+    computed from the stated mass model -- never asserted.
+
+    The worst case is the working arm at full reach holding
+    ``payload_kg`` (the heaviest mass the practical's worked
+    data has the arm carry; 0 when the practical gives the
+    arm no load), tipping about the edge of the support
+    polygon. The overturning terms follow the direct Hooke v2
+    pattern: each term is a mass times gravity times its
+    horizontal offset from the base centre (the payload at
+    full reach, the arm pair with its centre swung half a
+    reach forward, the torso and head leaned 40 mm toward
+    the work). The restoring moment is the whole robot's
+    weight times the support half-width -- the deck radius
+    forward, half the wheel track sideways -- because the
+    app's robot has no stabiliser pads: its support polygon
+    is its wheeled base, and the budget says so. The safety
+    factor is restoring over overturning, and the static tip
+    angle is atan(half-width / centre-of-gravity height),
+    computed separately for the forward and sideways
+    directions; the smaller safety factor is the binding one.
+    """
+    model = robot_mass_model(layout)
+    total_kg = sum(row["mass_kg"] for row in model)
+    sum_mh = sum(row["mh"] for row in model)
+    cog_m = sum_mh / total_kg
+    proportions = robot_proportions(layout)
+    reach_m = (
+        float(layout.upper_arm_m)
+        + float(layout.forearm_m)
+        + float(layout.gripper_m)
+    )
+    arm_kg = next(
+        row["mass_kg"] for row in model if row["group"] == "Arms + gripper"
+    )
+    torso_kg = next(
+        row["mass_kg"]
+        for row in model
+        if row["group"] == "Pelvis + torso + chest"
+    )
+    head_kg = next(
+        row["mass_kg"] for row in model if row["group"] == "Head"
+    )
+    payload_kg = max(0.0, float(payload_kg))
+    overturning = [
+        {
+            "term": "Payload at full reach",
+            "working": (
+                f"{payload_kg:.3f} kg × {_G} × {reach_m:.3f} m"
+            ),
+            "moment_n_m": payload_kg * _G * reach_m,
+        },
+        {
+            "term": "Arm pair, centres swung half a reach forward",
+            "working": (
+                f"{arm_kg:.1f} kg × {_G} × {reach_m / 2.0:.3f} m"
+            ),
+            "moment_n_m": arm_kg * _G * reach_m / 2.0,
+        },
+        {
+            "term": "Torso + head lean allowance",
+            "working": (
+                f"{torso_kg + head_kg:.1f} kg × {_G} × "
+                f"{_LEAN_ALLOWANCE_M:.2f} m"
+            ),
+            "moment_n_m": (torso_kg + head_kg) * _G * _LEAN_ALLOWANCE_M,
+        },
+    ]
+    overturning_total = sum(t["moment_n_m"] for t in overturning)
+    deck_radius_m = float(proportions["deck_radius_m"])
+    track_half_m = float(proportions["wheel_track_m"]) / 2.0
+    directions = []
+    for name, half_width_m in (
+        ("forward, about the deck edge", deck_radius_m),
+        ("sideways, about the wheel line", track_half_m),
+    ):
+        restoring = total_kg * _G * half_width_m
+        directions.append(
+            {
+                "direction": name,
+                "half_width_m": half_width_m,
+                "restoring_n_m": restoring,
+                "safety_factor": (
+                    restoring / overturning_total
+                    if overturning_total > 0
+                    else float("inf")
+                ),
+                "tip_angle_deg": math.degrees(
+                    math.atan2(half_width_m, cog_m)
+                ),
+            }
+        )
+    return {
+        "mass_model": model,
+        "total_mass_kg": total_kg,
+        "sum_mh": sum_mh,
+        "cog_height_m": cog_m,
+        "reach_m": reach_m,
+        "payload_kg": payload_kg,
+        "overturning": overturning,
+        "overturning_total_n_m": overturning_total,
+        "directions": directions,
+    }
+
 
 
 def robot_proportions(layout: RobotLayout) -> dict:

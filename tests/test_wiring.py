@@ -152,3 +152,105 @@ def test_panel_svg_is_self_contained_and_dimensioned():
     assert "CONTROL PANEL" in svg
     assert "320 mm" in svg
     assert "E-STOP" in svg
+
+
+# ------------------------------------------------- gap 2: practical nodes
+
+_TITRATION_TEMPLATE = {
+    "practical": {"title": "Titration"},
+    "machine_design_hint": {
+        "description": "Gantry carriage carries the burette over "
+                       "the flask station; a servo gate works the "
+                       "burette tap (run, trickle, single drop); "
+                       "an optical scale reads the meniscus; the "
+                       "flask sits on the swirl station at the "
+                       "working point.",
+        "control_panel": ["burette valve control", "endpoint camera",
+                          "readings table", "stop"],
+    },
+}
+
+_ELECTROLYSIS_TEMPLATE = {
+    "practical": {"title": "Electrolysis"},
+    "machine_design_hint": {
+        "description": "Gantry carriage lowers the cathode into "
+                       "the cell on its clamp and holds it at the "
+                       "working point for the timed run; the "
+                       "controller holds the current steady and "
+                       "times the run under the safety cap.",
+        "control_panel": ["current control", "run timer",
+                          "readings table", "stop"],
+    },
+}
+
+
+def _labels(diagram):
+    return [node.label for node in diagram.nodes]
+
+
+def _roles(diagram):
+    return {node.role for node in diagram.nodes}
+
+
+def test_titration_wiring_shows_the_burette_not_a_spool():
+    # The old fault: a titration bench wired with a spool drum,
+    # a release servo and a timing sensor.
+    diagram = build_wiring_diagram(
+        PARAMS, _bom("prototype"), db=DB,
+        template_data=_TITRATION_TEMPLATE, end_effector="servo_gate",
+    )
+    labels = " | ".join(_labels(diagram))
+    assert "BURETTE SERVO GATE" in labels
+    assert "ENDPOINT CAMERA" in labels
+    assert "SWIRL STATION" in labels
+    for wrong in ("SPOOL DRUM", "RELEASE ACTUATOR", "TIMING SENSOR"):
+        assert wrong not in labels
+    assert _roles(diagram) == {
+        "power_inlet", "psu", "estop", "limits", "controller",
+        "carriage", "burette_gate", "endpoint_camera", "swirl_station",
+    }
+    for run in diagram.runs:
+        assert run.from_role in _roles(diagram)
+        assert run.to_role in _roles(diagram)
+
+
+def test_electrolysis_wiring_shows_the_dc_supply_not_a_spool():
+    diagram = build_wiring_diagram(
+        PARAMS, _bom("prototype"), db=DB,
+        template_data=_ELECTROLYSIS_TEMPLATE, end_effector="clamp",
+    )
+    labels = " | ".join(_labels(diagram))
+    assert "DC POWER SUPPLY" in labels
+    assert "CURRENT CONTROL" in labels
+    for wrong in ("SPOOL DRUM", "RELEASE ACTUATOR", "TIMING SENSOR"):
+        assert wrong not in labels
+    assert "dc_supply" in _roles(diagram)
+    assert "current_control" in _roles(diagram)
+    for run in diagram.runs:
+        assert run.from_role in _roles(diagram)
+        assert run.to_role in _roles(diagram)
+
+
+def test_spool_machine_keeps_the_spool_set():
+    # A template with no practical hardware of its own -- and
+    # the spool default end effector -- wires exactly as before.
+    diagram = build_wiring_diagram(
+        PARAMS, _bom("prototype"), db=DB,
+        template_data=load_template_data("pendulum"),
+    )
+    assert _roles(diagram) == {
+        "power_inlet", "psu", "estop", "limits", "controller",
+        "carriage", "spool", "release", "sensor",
+    }
+    assert len(diagram.nodes) == 9
+    assert len(diagram.runs) == 9
+
+
+def test_practical_wiring_svg_is_self_contained():
+    diagram = build_wiring_diagram(
+        PARAMS, _bom("prototype"), db=DB,
+        template_data=_TITRATION_TEMPLATE, end_effector="servo_gate",
+    )
+    svg = wiring_svg(diagram)
+    assert "BURETTE SERVO GATE" in svg
+    assert "http://" not in svg and "https://" not in svg

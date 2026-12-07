@@ -234,10 +234,21 @@ def robot_outline_svg(params: GantryParameters) -> str:
     return "\n".join(out)
 
 
-def _projection_svg(params: GantryParameters, projection: str) -> str:
+def _projection_svg(
+    params: GantryParameters,
+    projection: str,
+    apparatus=None,
+) -> str:
     """One orthographic drawing of the assembled machine from
     the design's own part placements -- the fallback when no GL
-    renderer exists, and honest drafting either way."""
+    renderer exists, and honest drafting either way.
+
+    ``apparatus`` is the practical's own apparatus (the
+    resolved list from :mod:`mimforge.blueprint3d`): in the
+    front elevation it is drawn in place, labelled by name,
+    so the drawing shows the spring, the rule, the burette
+    and the cell -- not just the gantry. Other elevations
+    draw the machine alone."""
     parts = part_layout(params)
     axis = {"front": (0, 2), "side": (1, 2), "top": (0, 1)}[projection]
     width, height = 560.0, 400.0
@@ -246,6 +257,33 @@ def _projection_svg(params: GantryParameters, projection: str) -> str:
         c, s = pl.center_mm, pl.size_mm
         xs += [c[axis[0]] - s[axis[0]] / 2, c[axis[0]] + s[axis[0]] / 2]
         ys += [c[axis[1]] - s[axis[1]] / 2, c[axis[1]] + s[axis[1]] / 2]
+    front_apparatus = []
+    if projection == "front" and isinstance(apparatus, (list, tuple)):
+        for part in apparatus:
+            if not isinstance(part, dict):
+                continue
+            size = part.get("size_mm")
+            position = part.get("position_mm")
+            name = part.get("name")
+            if (
+                not isinstance(name, str) or not name.strip()
+                or not isinstance(size, (list, tuple)) or len(size) != 3
+                or not isinstance(position, (list, tuple))
+                or len(position) != 3
+                or not all(
+                    isinstance(v, (int, float)) for v in list(size) + list(position)
+                )
+            ):
+                continue
+            front_apparatus.append((str(name), tuple(position), tuple(size)))
+            xs += [
+                position[axis[0]] - size[axis[0]] / 2,
+                position[axis[0]] + size[axis[0]] / 2,
+            ]
+            ys += [
+                position[axis[1]] - size[axis[1]] / 2,
+                position[axis[1]] + size[axis[1]] / 2,
+            ]
     if projection == "front":
         # The robot teacher stands in the front drawing too, at
         # its station to the right of the frame.
@@ -276,6 +314,24 @@ def _projection_svg(params: GantryParameters, projection: str) -> str:
             f'width="{max(s[axis[0]] * scale, 2):.1f}" '
             f'height="{max(s[axis[1]] * scale, 2):.1f}" fill="none" '
             f'stroke="{_PART_COLOURS[i % len(_PART_COLOURS)]}" stroke-width="1.6"/>'
+        )
+    # The practical's own apparatus, drawn in place in the
+    # front elevation and labelled by name -- the spring, the
+    # rule, the burette, the cell -- so the drawing shows the
+    # machine doing its practical, not the bare gantry.
+    for name, position, size in front_apparatus:
+        x0 = px(position[axis[0]] - size[axis[0]] / 2)
+        y0 = py(position[axis[1]] + size[axis[1]] / 2)
+        out.append(
+            f'<rect x="{x0:.1f}" y="{y0:.1f}" '
+            f'width="{max(size[axis[0]] * scale, 2):.1f}" '
+            f'height="{max(size[axis[1]] * scale, 2):.1f}" fill="none" '
+            'stroke="#00E5FF" stroke-width="1.6"/>'
+        )
+        out.append(
+            f'<text x="{x0 + 4:.1f}" y="{y0 + 12:.1f}" '
+            'fill="#00E5FF" font-size="10">'
+            f'{_esc(name.upper())}</text>'
         )
     if projection == "front":
         from .visuals import (
@@ -311,16 +367,53 @@ def _projection_svg(params: GantryParameters, projection: str) -> str:
     return "\n".join(out)
 
 
-def _internals_svg(params: GantryParameters) -> str:
+def _internals_svg(
+    params: GantryParameters, apparatus=None, end_effector=None
+) -> str:
     """The machine taken apart: exploded placements, labelled --
-    the dossier form of the app's INTERNALS view."""
-    parts = part_layout(params)
+    the dossier form of the app's INTERNALS view.
+
+    ``end_effector`` is the fitted hardware's own: a servo
+    gate or a clamp leaves the spool drum and release gate
+    out, exactly as the CAD does. ``apparatus`` is the
+    practical's own apparatus (the resolved list from
+    :mod:`mimforge.blueprint3d`): it is listed with the
+    machine's parts -- the materials list names it, so the
+    internals view draws it -- at its working place, since
+    apparatus is fitted to the bench, not exploded apart."""
+    parts = part_layout(params, end_effector=end_effector)
     width, height = 860.0, 460.0
     label_w = 250.0
-    xs = [pl.exploded_center_mm[0] - pl.size_mm[0] / 2 for pl in parts]
-    xs += [pl.exploded_center_mm[0] + pl.size_mm[0] / 2 for pl in parts]
-    zs = [pl.exploded_center_mm[2] - pl.size_mm[2] / 2 for pl in parts]
-    zs += [pl.exploded_center_mm[2] + pl.size_mm[2] / 2 for pl in parts]
+    # (name, centre, size) for every drawn item: the exploded
+    # machine parts, then the apparatus at its working place.
+    items: list[tuple[str, tuple, tuple]] = [
+        (pl.name, pl.exploded_center_mm, pl.size_mm) for pl in parts
+    ]
+    if isinstance(apparatus, (list, tuple)):
+        for part in apparatus:
+            if not isinstance(part, dict):
+                continue
+            size = part.get("size_mm")
+            position = part.get("position_mm")
+            name = part.get("name")
+            if (
+                not isinstance(name, str) or not name.strip()
+                or not isinstance(size, (list, tuple)) or len(size) != 3
+                or not isinstance(position, (list, tuple))
+                or len(position) != 3
+                or not all(
+                    isinstance(v, (int, float))
+                    for v in list(size) + list(position)
+                )
+            ):
+                continue
+            items.append(
+                (str(name), tuple(position), tuple(size))
+            )
+    xs = [c[0] - s[0] / 2 for _n, c, s in items]
+    xs += [c[0] + s[0] / 2 for _n, c, s in items]
+    zs = [c[2] - s[2] / 2 for _n, c, s in items]
+    zs += [c[2] + s[2] / 2 for _n, c, s in items]
     min_x, max_x = min(xs) - 40, max(xs) + 40
     min_z, max_z = min(zs) - 40, max(zs) + 40
     scale = min(
@@ -340,9 +433,9 @@ def _internals_svg(params: GantryParameters) -> str:
         '<text x="8" y="16" fill="#7A838D" font-size="11">'
         "INTERNALS — PARTS SEPARATED, AS DESIGNED</text>",
     ]
-    for i, pl in enumerate(parts):
-        cx, _cy, cz = pl.exploded_center_mm
-        sw, _sd, sh = pl.size_mm
+    for i, (name, centre, size) in enumerate(items):
+        cx, _cy, cz = centre
+        sw, _sd, sh = size
         x0, y0 = px(cx - sw / 2), py(cz + sh / 2)
         colour = _PART_COLOURS[i % len(_PART_COLOURS)]
         out.append(
@@ -354,7 +447,7 @@ def _internals_svg(params: GantryParameters) -> str:
         out.append(
             f'<text x="{px(max_x) + 10:.1f}" y="{py(cz) + 4:.1f}" '
             f'fill="#D7DDE3" font-size="11">'
-            f'{i + 1:02d} {_esc(pl.name.upper())}</text>'
+            f'{i + 1:02d} {_esc(name.upper())}</text>'
         )
     out.append("</svg>")
     return "\n".join(out)
@@ -434,7 +527,11 @@ def _drawing_uri(svg: str) -> str:
 
 
 def machine_image_data_uris(
-    params: GantryParameters, *, use_renderer: bool = True
+    params: GantryParameters,
+    *,
+    use_renderer: bool = True,
+    apparatus_parts=None,
+    end_effector: str | None = None,
 ) -> dict[str, str]:
     """The machine from every side, as embeddable data URIs:
     front / side / top rendered by the Stage 1 machine renderer
@@ -445,7 +542,16 @@ def machine_image_data_uris(
     in-app viewers refuse SVG data URIs in ``<img>`` tags; the
     SVG form remains only where Qt cannot rasterize in this
     process. Never raises -- a dossier without a working
-    renderer still shows the whole machine."""
+    renderer still shows the whole machine.
+
+    ``apparatus_parts`` is the practical's own apparatus (the
+    resolved list from :mod:`mimforge.blueprint3d`): the
+    renders and the drawings show it in place, so the drawing
+    sheet carries the spring, the rule, the burette and the
+    cell. ``end_effector`` is the fitted hardware's own: a
+    servo gate or a clamp leaves the spool drum and release
+    gate out of the internals drawing, exactly as the CAD
+    does."""
     images: dict[str, str] = {}
     rendered = False
     if use_renderer:
@@ -454,7 +560,8 @@ def machine_image_data_uris(
 
             if visuals.renderer_available():
                 renderer = visuals.MachineRenderer(
-                    params, width=640, height=480
+                    params, width=640, height=480,
+                    apparatus=apparatus_parts,
                 )
                 try:
                     timeline = visuals.MachineTimeline.rest(params)
@@ -485,8 +592,16 @@ def machine_image_data_uris(
             images = {}
     if not rendered:
         for view in ("front", "side", "top"):
-            images[view] = _drawing_uri(_projection_svg(params, view))
-    images["internals"] = _drawing_uri(_internals_svg(params))
+            images[view] = _drawing_uri(
+                _projection_svg(params, view, apparatus=apparatus_parts)
+            )
+    images["internals"] = _drawing_uri(
+        _internals_svg(
+            params,
+            apparatus=apparatus_parts,
+            end_effector=end_effector,
+        )
+    )
     return images
 
 
@@ -668,17 +783,25 @@ def _manifest_dict(manifest: Any) -> dict[str, Any] | None:
 
 
 def _derive_manifest(
-    params: GantryParameters | None, template_data: dict
+    params: GantryParameters | None,
+    template_data: dict,
+    end_effector: str | None = None,
 ) -> dict[str, Any] | None:
     """The manifest for this design, derived from its own
     dimensions and the project's SafetyLimits defaults -- local
     computation, never a guess. None when the design gives
-    nothing to derive from."""
+    nothing to derive from. ``end_effector`` is the fitted
+    hardware's own: without it the derived manifest carries
+    the gantry's spool default, even for a servo-gate or clamp
+    machine."""
     if params is None:
         return None
     try:
         return _manifest_dict(
-            manifest_from_design(params, SafetyLimits(), template_data)
+            manifest_from_design(
+                params, SafetyLimits(), template_data,
+                end_effector=end_effector,
+            )
         )
     except Exception:
         return None
@@ -827,7 +950,7 @@ def build_specification(
                     break
         if bom is None:
             return None
-        diagram = build_wiring_diagram(params, bom)
+        diagram = build_wiring_diagram(params, bom, template_data=template_data)
         return {
             "tier": diagram.tier,
             "title": diagram.title,
@@ -1179,6 +1302,8 @@ def build_dossier_html(
     assembly_tier: str = "prototype",
     images: Optional[dict[str, str]] = None,
     specification: dict | None = None,
+    end_effector: str | None = None,
+    apparatus_parts=None,
 ) -> str:
     """Assemble the production document. Pure builder -- the
     sign-off gate lives in :func:`export_production_document`
@@ -1187,7 +1312,17 @@ def build_dossier_html(
     section is always included: when ``specification`` is None it
     is built here from the same arguments, and when it cannot be
     built the section states plainly what is missing instead of
-    failing."""
+    failing.
+
+    ``end_effector`` is the fitted hardware's own: it drives
+    the manifest the specification is built from, the build
+    steps and the wiring alike, so a servo-gate or clamp
+    machine's production dossier never shows a spool drum or
+    a release gate in any of them. ``apparatus_parts`` is the
+    practical's own apparatus (the resolved list from
+    :mod:`mimforge.blueprint3d`): the machine pictures show
+    it in place. With neither, the dossier is exactly what it
+    was before."""
     db = db if db is not None else PartsDB()
     practical = template_data.get("practical", {}) or {}
     hint = template_data.get("machine_design_hint", {}) or {}
@@ -1197,11 +1332,19 @@ def build_dossier_html(
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     if images is None:
-        images = machine_image_data_uris(params)
+        images = machine_image_data_uris(
+            params,
+            apparatus_parts=apparatus_parts,
+            end_effector=end_effector,
+        )
     plan: AssemblyPlan = build_assembly_plan(
-        params, assembly_tier, db=db
+        params, assembly_tier, db=db,
+        template_data=template_data, end_effector=end_effector,
     )
-    wiring = build_wiring_diagram(params, tier_boms[assembly_tier], db=db)
+    wiring = build_wiring_diagram(
+        params, tier_boms[assembly_tier], db=db,
+        template_data=template_data, end_effector=end_effector,
+    )
     panel = build_panel_layout(template_data)
 
     # -- what it does: the lesson's steps when a lesson exists,
@@ -1298,9 +1441,18 @@ def build_dossier_html(
 
     # -- the mandatory specification: built here when the caller
     #    did not supply one, and stated plainly (never failing the
-    #    document) when it cannot be built.
+    #    document) when it cannot be built. The fitted end
+    #    effector drives the manifest it is built from, so the
+    #    specification cannot declare a spool drum for a
+    #    servo-gate or clamp machine.
     if specification is None:
         try:
+            manifest = None
+            if end_effector is not None:
+                manifest = manifest_from_design(
+                    params, template_data=template_data,
+                    end_effector=end_effector,
+                )
             specification = build_specification(
                 project_title=project_title,
                 template_data=template_data,
@@ -1308,6 +1460,7 @@ def build_dossier_html(
                 tier_boms=tier_boms,
                 assessment=assessment,
                 code=code,
+                manifest=manifest,
                 lesson=lesson,
             )
         except Exception:

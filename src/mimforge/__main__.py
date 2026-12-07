@@ -85,8 +85,10 @@ SELF_TEST_MODULES = [
     "mimforge.ui.panels",
     "mimforge.ui.playback",
     "mimforge.ui.sam_picker",
+    "mimforge.variations",
     "mimforge.visuals",
     "mimforge.wiring",
+    "mimforge.worked_example",
 ]
 
 # Third-party runtime packages the app depends on directly or one

@@ -42,7 +42,15 @@ from typing import Any
 
 from . import dossier, risk
 from .assembly import build_assembly_plan
-from .blueprint3d import scene_spec_from_params, three_js_assets
+from .blueprint3d import (
+    INSPECTOR_SCRIPT,
+    _apparatus_parts,
+    bench_footprint_mm,
+    inspector_spec_for_template,
+    robot_base_footprint_mm,
+    scene_spec_from_params,
+    three_js_assets,
+)
 from .bom import TIERS, PartsDB
 from .delivery import (
     CodeBundle,
@@ -52,6 +60,10 @@ from .delivery import (
 from .design import PLATFORM_ID, GantryParameters
 from .manifest import CapabilityManifest, manifest_digest
 from .risk import RiskAssessment
+from .robot_model import robot_stability_budget
+from .variations import build_variations, payload_for_template
+from .visuals import robot_layout
+from .worked_example import build_worked_example
 from .wiring import (
     build_panel_layout,
     build_wiring_diagram,
@@ -104,6 +116,31 @@ section.frame { border:1px solid #343A42; background:#1B1E24;
 .stage-tools button:hover, .stage-tools button.on {
   border-color:#00E5FF; color:#00E5FF; }
 .stage-tools button.on { background:#00E5FF; color:#062A33; }
+.inspector { border:1px solid #343A42; background:#101216;
+  padding:10px 12px; margin:10px 0 0; }
+.inspector h3 { margin:0 0 8px; font-size:12px; letter-spacing:1px;
+  color:#00E5FF; }
+.inspector-controls { display:flex; flex-wrap:wrap; gap:12px;
+  margin:0 0 8px; }
+.inspector-controls label { font-size:12px; letter-spacing:1px;
+  color:#D7DDE3; }
+.inspector-controls select { font-family:inherit; font-size:12px;
+  background:#1B1E24; color:#D7DDE3; border:1px solid #343A42;
+  padding:4px 6px; margin-left:6px; }
+.inspector dl { display:grid; grid-template-columns:auto 1fr;
+  gap:2px 12px; margin:0; font-size:12px; }
+.inspector dt { color:#8A929A; letter-spacing:1px; }
+.inspector dd { margin:0; color:#D7DDE3; }
+.inspector table { border-collapse:collapse; margin:8px 0 0;
+  font-size:12px; }
+.inspector th, .inspector td { border:1px solid #343A42;
+  padding:3px 8px; text-align:left; }
+.inspector td.num, .inspector th.num { text-align:right; }
+#demo-readouts { display:flex; flex-wrap:wrap; gap:6px 18px;
+  margin:10px 0 0; font-size:12px; letter-spacing:1px; color:#D7DDE3; }
+#demo-readouts b { color:#8A929A; font-weight:normal; margin-right:6px; }
+#demo-state { font-size:12px; letter-spacing:1px; color:#00E5FF;
+  margin:6px 0 0; }
 """
 
 
@@ -127,6 +164,7 @@ def blueprint_prose_sections(
     code: CodeBundle | None,
     lesson=None,
     specification: dict | None = None,
+    end_effector: str | None = None,
 ) -> list[dict]:
     """The blueprint's polishable prose, as {"id", "title", "text"}.
 
@@ -196,7 +234,11 @@ def blueprint_prose_sections(
                 )
     if params is not None:
         try:
-            plan = build_assembly_plan(params, "prototype", db=PartsDB())
+            plan = build_assembly_plan(
+                params, "prototype", db=PartsDB(),
+                template_data=template_data,
+                end_effector=end_effector,
+            )
         except Exception:
             plan = None
         if plan is not None:
@@ -325,6 +367,245 @@ _SCENE_SCRIPT = """
   }
   var renderer = null, scene = null, camera = null, controls = null;
   var centre = null, home = null;
+  // ---- demo engine (gap 4): meshes by part name, the solved
+  // arm's base geometry, and the demo run state. Declared
+  // here so the PLAY DEMO button (wired after the try block)
+  // can reach them even when the scene itself failed to start.
+  var meshByName = {};
+  var lineMesh = null;
+  var armMeshes = {};
+  var shoulderMm = null, armL1 = 0, armL2 = 0, baseHandMm = null;
+  var gripOffsets = {};
+  var demoBase = null, demoRun = null;
+  // ---- the demo's arm solve: the same two-link solve the
+  // app runs in Python (visuals.solve_robot_pose), in
+  // millimetres in the design frame, starting from the solved
+  // base pose. The elbow always trails behind the reach, and
+  // a target beyond the arm is clamped along its own
+  // direction to full reach -- the hand goes as far toward
+  // the target as the arm honestly can.
+  function solveArmMm(targetMm) {
+    var S = shoulderMm;
+    var dx = targetMm[0] - S[0], dy = targetMm[1] - S[1],
+        dz = targetMm[2] - S[2];
+    var rho = Math.hypot(dx, dy), dist = Math.hypot(rho, dz);
+    if (dist < 1e-9) { dx = -1000; dy = 0; dz = 0; rho = 1000; dist = 1000; }
+    var reach = Math.min(Math.max(dist, Math.abs(armL1 - armL2) + 0.1),
+                         (armL1 + armL2) * 0.999);
+    var scale = reach / dist;
+    var hand = [S[0] + dx * scale, S[1] + dy * scale, S[2] + dz * scale];
+    var fwd = reach * rho / dist, up = reach * dz / dist;
+    var thetaT = Math.atan2(fwd, -up);
+    var cosBeta = (armL1 * armL1 + reach * reach - armL2 * armL2)
+      / (2 * armL1 * reach);
+    var beta = Math.acos(Math.min(1, Math.max(-1, cosBeta)));
+    var candA = [armL1 * Math.sin(thetaT - beta),
+                 -armL1 * Math.cos(thetaT - beta)];
+    var candB = [armL1 * Math.sin(thetaT + beta),
+                 -armL1 * Math.cos(thetaT + beta)];
+    var elbowPlane = candA[0] <= candB[0] ? candA : candB;
+    var ux = rho > 1e-9 ? dx / rho : -1, uy = rho > 1e-9 ? dy / rho : 0;
+    return { hand: hand,
+             elbow: [S[0] + ux * elbowPlane[0],
+                     S[1] + uy * elbowPlane[0],
+                     S[2] + elbowPlane[1]] };
+  }
+  function setSegmentMm(mesh, fromMm, toMm) {
+    var from = new THREE.Vector3(fromMm[0], fromMm[1], fromMm[2]);
+    var to = new THREE.Vector3(toMm[0], toMm[1], toMm[2]);
+    var dir = to.clone().sub(from), len = dir.length();
+    mesh.position.copy(from.clone().add(to).multiplyScalar(0.5));
+    mesh.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0), dir.normalize());
+    mesh.scale.set(1, len, 1);
+  }
+  function applyArmMm(handMm) {
+    if (!shoulderMm || !armMeshes['Robot — Upper arm']) { return; }
+    var solved = solveArmMm(handMm);
+    setSegmentMm(armMeshes['Robot — Upper arm'], shoulderMm, solved.elbow);
+    setSegmentMm(armMeshes['Robot — Forearm'], solved.elbow, solved.hand);
+    var wrist = meshByName['Robot — Wrist'];
+    if (wrist) { wrist.position.set(solved.hand[0], solved.hand[1], solved.hand[2]); }
+    ['Robot — Gripper palm', 'Robot — Gripper prong, left',
+     'Robot — Gripper prong, right'].forEach(function (name) {
+      var mesh = meshByName[name], off = gripOffsets[name];
+      if (mesh && off) {
+        mesh.position.set(solved.hand[0] + off[0], solved.hand[1] + off[1],
+                          solved.hand[2] + off[2]);
+      }
+    });
+  }
+  function cloneDemoState(state) {
+    var out = { parts: {}, hand: state.hand ? state.hand.slice() : null };
+    Object.keys(state.parts).forEach(function (name) {
+      var p = state.parts[name];
+      out.parts[name] = {
+        position: p.position ? p.position.slice() : null,
+        scale: p.scale ? p.scale.slice() : null,
+        rotation: p.rotation ? p.rotation.slice() : null,
+        colour: p.colour || null,
+        lineTo: p.lineTo ? p.lineTo.slice() : null,
+        size: p.size ? p.size.slice() : null
+      };
+    });
+    return out;
+  }
+  function snapshotDemoBase() {
+    var parts = {};
+    Object.keys(meshByName).forEach(function (name) {
+      var mesh = meshByName[name];
+      var specPart = null;
+      (spec.parts || []).concat(spec.robot_parts || [],
+        spec.apparatus_parts || []).forEach(function (p) {
+        if (p.name === name) { specPart = p; }
+      });
+      parts[name] = {
+        position: [mesh.position.x, mesh.position.y, mesh.position.z],
+        scale: [mesh.scale.x, mesh.scale.y, mesh.scale.z],
+        rotation: [mesh.rotation.x, mesh.rotation.y, mesh.rotation.z],
+        colour: '#' + mesh.material.color.getHexString(),
+        lineTo: null,
+        size: specPart ? specPart.size_mm.slice() : null
+      };
+    });
+    demoBase = { parts: parts, hand: baseHandMm ? baseHandMm.slice() : null };
+  }
+  function applyDemoState(state) {
+    Object.keys(state.parts).forEach(function (name) {
+      var mesh = meshByName[name], st = state.parts[name];
+      if (!mesh) { return; }
+      if (name === 'Suspension line' && lineMesh && spec.pivot_mm) {
+        var pivot = spec.pivot_mm;
+        var to = st.lineTo;
+        if (!to && st.position && st.size) {
+          to = [st.position[0], st.position[1],
+                st.position[2] - st.size[2] / 2];
+        }
+        if (to) {
+          lineMesh.geometry.dispose();
+          lineMesh.geometry = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(pivot[0], pivot[1], pivot[2]),
+            new THREE.Vector3(to[0], to[1], to[2])
+          ]);
+        }
+        return;
+      }
+      if (st.position) { mesh.position.set(st.position[0], st.position[1], st.position[2]); }
+      if (st.scale) { mesh.scale.set(st.scale[0], st.scale[1], st.scale[2]); }
+      if (st.rotation) { mesh.rotation.set(st.rotation[0], st.rotation[1], st.rotation[2]); }
+      if (st.colour) { mesh.material.color.set(st.colour); }
+    });
+    applyArmMm(state.hand || demoBase.hand);
+  }
+  function demoStateEl() { return document.getElementById('demo-state'); }
+  function demoReadoutsEl() { return document.getElementById('demo-readouts'); }
+  function showDemoReadouts(readouts) {
+    var box = demoReadoutsEl();
+    if (!box) { return; }
+    box.innerHTML = '';
+    Object.keys(readouts).forEach(function (key) {
+      var span = document.createElement('span');
+      var b = document.createElement('b');
+      b.textContent = key;
+      span.appendChild(b);
+      span.appendChild(document.createTextNode(readouts[key]));
+      box.appendChild(span);
+    });
+  }
+  function startDemoStep(run, index) {
+    var step = spec.demo.steps[index];
+    run.index = index;
+    run.tMs = 0;
+    run.from = cloneDemoState(run.current);
+    run.to = cloneDemoState(run.current);
+    Object.keys(step.moves || {}).forEach(function (name) {
+      var move = step.moves[name];
+      if (!run.to.parts[name]) { run.to.parts[name] = {}; }
+      if (move.position_mm) { run.to.parts[name].position = move.position_mm.slice(); }
+      if (move.scale) { run.to.parts[name].scale = move.scale.slice(); }
+      if (move.rotation) { run.to.parts[name].rotation = move.rotation.slice(); }
+      if (move.colour) { run.to.parts[name].colour = move.colour; }
+      if (move.line_to_mm) { run.to.parts[name].lineTo = move.line_to_mm.slice(); }
+    });
+    run.to.hand = step.hand_mm ? step.hand_mm.slice() : demoBase.hand;
+    var stateEl = demoStateEl();
+    if (stateEl) { stateEl.textContent = step.label; }
+    showDemoReadouts(step.readouts || {});
+  }
+  function hexLerp(aHex, bHex, s) {
+    function rgb(hex) {
+      var n = parseInt(hex.slice(1), 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    var a = rgb(aHex), b = rgb(bHex);
+    var out = a.map(function (v, i) {
+      return Math.round(v + (b[i] - v) * s);
+    });
+    return '#' + out.map(function (v) {
+      return ('0' + v.toString(16)).slice(-2);
+    }).join('');
+  }
+  function stepDemo(dtMs) {
+    var run = demoRun;
+    if (!run) { return; }
+    if (run.holdMs > 0) {
+      run.holdMs -= dtMs;
+      if (run.holdMs <= 0) { stopDemo(true); }
+      return;
+    }
+    var step = spec.demo.steps[run.index];
+    run.tMs += dtMs;
+    var frac = Math.min(1, run.tMs / step.duration_ms);
+    var s = frac * frac * (3 - 2 * frac);
+    var blended = { parts: {}, hand: null };
+    Object.keys(run.from.parts).forEach(function (name) {
+      var a = run.from.parts[name], b = run.to.parts[name];
+      var entry = {};
+      ['position', 'scale', 'rotation'].forEach(function (field) {
+        if (a[field] && b[field]) {
+          entry[field] = a[field].map(function (v, i) {
+            return v + (b[field][i] - v) * s;
+          });
+        } else { entry[field] = (b[field] || a[field] || null); }
+      });
+      entry.colour = (a.colour && b.colour && a.colour !== b.colour)
+        ? hexLerp(a.colour, b.colour, s) : (b.colour || a.colour);
+      entry.size = b.size || a.size;
+      if (a.lineTo && b.lineTo) {
+        entry.lineTo = a.lineTo.map(function (v, i) {
+          return v + (b.lineTo[i] - v) * s;
+        });
+      } else { entry.lineTo = b.lineTo || a.lineTo; }
+      blended.parts[name] = entry;
+    });
+    var fromHand = run.from.hand || demoBase.hand,
+        toHand = run.to.hand || demoBase.hand;
+    blended.hand = fromHand.map(function (v, i) {
+      return v + (toHand[i] - v) * s;
+    });
+    applyDemoState(blended);
+    if (frac >= 1) {
+      run.current = cloneDemoState(run.to);
+      if (run.index + 1 < spec.demo.steps.length) {
+        startDemoStep(run, run.index + 1);
+      } else {
+        run.holdMs = 2200;
+        var stateEl = demoStateEl();
+        if (stateEl) { stateEl.textContent = 'DEMO COMPLETE — BACK AT THE START'; }
+      }
+    }
+  }
+  function stopDemo(reset) {
+    demoRun = null;
+    var btn = document.getElementById('btn-demo');
+    if (btn && spec.demo) { btn.textContent = spec.demo.title; }
+    if (reset && demoBase) {
+      applyDemoState(cloneDemoState(demoBase));
+      var stateEl = demoStateEl();
+      if (stateEl) { stateEl.textContent = ''; }
+      showDemoReadouts({});
+    }
+  }
   try {
     var spec = JSON.parse(document.getElementById('scene-spec').textContent);
     // Feature-test a WebGL context first: on a device or
@@ -368,8 +649,10 @@ _SCENE_SCRIPT = """
           new THREE.Vector3(pos[0], pos[1], pos[2] + size[2] / 2),
           new THREE.Vector3(pos[0], pos[1], pos[2] - size[2] / 2)
         ]);
-        machine.add(new THREE.Line(geo, new THREE.LineBasicMaterial({
-          color: new THREE.Color(part.colour) })));
+        lineMesh = new THREE.Line(geo, new THREE.LineBasicMaterial({
+          color: new THREE.Color(part.colour) }));
+        machine.add(lineMesh);
+        meshByName[part.name] = lineMesh;
         return;
       }
       var mesh = new THREE.Mesh(
@@ -379,6 +662,7 @@ _SCENE_SCRIPT = """
           metalness: 0.25, roughness: 0.6 }));
       mesh.position.set(pos[0], pos[1], pos[2]);
       machine.add(mesh);
+      meshByName[part.name] = mesh;
     });
     // Shaped parts -- the robot (from the ONE robot definition)
     // and the practical's own apparatus props -- are richer
@@ -409,11 +693,19 @@ _SCENE_SCRIPT = """
           part.to_mm[0], part.to_mm[1], part.to_mm[2]);
         var dir = to.clone().sub(from);
         var len = dir.length();
+        // Unit-height cylinder, scaled to the segment length:
+        // the demo re-solves the arm, so the segment must be
+        // re-shapeable without rebuilding its geometry.
         mesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(size[0] / 2, size[0] / 2, len, 16),
+          new THREE.CylinderGeometry(size[0] / 2, size[0] / 2, 1, 16),
           material);
         mesh.position.copy(from.clone().add(to).multiplyScalar(0.5));
         mesh.quaternion.setFromUnitVectors(up, dir.normalize());
+        mesh.scale.set(1, len, 1);
+        if (part.name === 'Robot — Upper arm' ||
+            part.name === 'Robot — Forearm') {
+          armMeshes[part.name] = mesh;
+        }
       } else if (part.shape === 'cylinder') {
         mesh = new THREE.Mesh(
           new THREE.CylinderGeometry(size[0] / 2, size[0] / 2, size[2], 20),
@@ -431,6 +723,7 @@ _SCENE_SCRIPT = """
         mesh.position.set(pos[0], pos[1], pos[2]);
       }
       machine.add(mesh);
+      meshByName[part.name] = mesh;
     }
     (spec.robot_parts || []).forEach(renderShapedPart);
     (spec.apparatus_parts || []).forEach(renderShapedPart);
@@ -448,6 +741,39 @@ _SCENE_SCRIPT = """
     controls.dampingFactor = 0.08;
     controls.autoRotateSpeed = 1.2;
     controls.update();
+    // ---- demo base state: the solved arm's geometry from the
+    // spec's own robot parts, and a snapshot of every mesh the
+    // demo may move, so the demo starts from -- and returns
+    // to -- exactly the scene as built.
+    (function initDemoBase() {
+      function partPos(name) {
+        var found = null;
+        (spec.robot_parts || []).forEach(function (p) {
+          if (p.name === name) { found = p.position_mm; }
+        });
+        return found;
+      }
+      var shoulder = partPos('Robot — Shoulder'),
+          elbow = partPos('Robot — Elbow'),
+          hand = partPos('Robot — Wrist');
+      if (shoulder && elbow && hand) {
+        shoulderMm = shoulder.slice();
+        baseHandMm = hand.slice();
+        armL1 = Math.hypot(elbow[0] - shoulder[0], elbow[1] - shoulder[1],
+                           elbow[2] - shoulder[2]);
+        armL2 = Math.hypot(hand[0] - elbow[0], hand[1] - elbow[1],
+                           hand[2] - elbow[2]);
+        ['Robot — Gripper palm', 'Robot — Gripper prong, left',
+         'Robot — Gripper prong, right'].forEach(function (name) {
+          var pos = partPos(name);
+          if (pos) {
+            gripOffsets[name] = [pos[0] - hand[0], pos[1] - hand[1],
+                                 pos[2] - hand[2]];
+          }
+        });
+      }
+      snapshotDemoBase();
+    })();
     // Prove a frame renders BEFORE the fallback picture is
     // touched: only a scene that has actually drawn a frame
     // replaces the front view in the stage.
@@ -463,6 +789,22 @@ _SCENE_SCRIPT = """
     controls.autoRotate = !controls.autoRotate;
     rotateBtn.className = controls.autoRotate ? 'on' : '';
   });
+  var demoBtn = document.getElementById('btn-demo');
+  if (demoBtn) {
+    if (spec && spec.demo) {
+      demoBtn.style.display = '';
+      demoBtn.textContent = spec.demo.title;
+      demoBtn.addEventListener('click', function () {
+        if (demoRun) { stopDemo(true); return; }
+        demoRun = { index: 0, tMs: 0, holdMs: 0,
+                    current: cloneDemoState(demoBase) };
+        demoBtn.textContent = 'DEMO RUNNING — TAP TO STOP';
+        startDemoStep(demoRun, 0);
+      });
+    } else {
+      demoBtn.style.display = 'none';
+    }
+  }
   document.getElementById('btn-reset').addEventListener('click', function () {
     camera.position.copy(home);
     controls.target.copy(centre);
@@ -473,8 +815,12 @@ _SCENE_SCRIPT = """
     camera.updateProjectionMatrix();
     renderer.setSize(container.clientWidth, container.clientHeight);
   });
-  (function animate() {
+  var lastFrameMs = 0;
+  (function animate(nowMs) {
     requestAnimationFrame(animate);
+    var dtMs = lastFrameMs ? (nowMs - lastFrameMs) : 16;
+    lastFrameMs = nowMs || 0;
+    if (demoRun) { stepDemo(dtMs); }
     controls.update();
     renderer.render(scene, camera);
   })();
@@ -486,8 +832,13 @@ def _scene_section_html(
     params: GantryParameters,
     front_uri: str | None = None,
     scene_props=None,
+    template_data: dict | None = None,
+    end_effector: str | None = None,
 ) -> str:
-    spec = scene_spec_from_params(params, scene_props=scene_props)
+    spec = scene_spec_from_params(
+        params, scene_props=scene_props,
+        template_data=template_data, end_effector=end_effector,
+    )
     # When the practical declares apparatus props and they are
     # in the scene, the intro names them -- the names come from
     # the spec itself, so no per-practical wording lives here.
@@ -505,7 +856,14 @@ def _scene_section_html(
     spec_json = json.dumps(spec).replace("<", "\\u003c")
     three_js, orbit_js = three_js_assets()
     if front_uri is None:
-        front_uri = dossier.machine_image_data_uris(params).get("front", "")
+        # The 3D stage's fallback front view carries the same
+        # apparatus the scene does, so the picture it opens on
+        # is the machine doing its practical.
+        front_uri = dossier.machine_image_data_uris(
+            params,
+            apparatus_parts=spec.get("apparatus_parts"),
+            end_effector=end_effector,
+        ).get("front", "")
     # The stage opens on the static front view -- the same
     # picture the drawing sheet carries -- so it is never an
     # empty box: not on a device whose WebGL cannot start, and
@@ -521,6 +879,58 @@ def _scene_section_html(
             "REPLACES THIS PICTURE WHEN IT CAN RUN ON THIS DEVICE"
             "</div>"
         )
+    # The inspector panel for this practical, when the
+    # template is one of the known five: controls whose values
+    # the inspector script recomputes live, from the worked
+    # formulas. The panel is plain HTML, so it works even on
+    # a device whose WebGL cannot start.
+    inspector_html = ""
+    inspector_wire = ""
+    inspector = (
+        inspector_spec_for_template(template_data)
+        if isinstance(template_data, dict)
+        else None
+    )
+    if inspector is not None:
+        controls_html = "".join(
+            "<label>"
+            + _esc(str(control["label"]))
+            + ' <select id="'
+            + _esc(str(control["id"]))
+            + '">'
+            + "".join(
+                '<option value="'
+                + _esc(str(option["value"]))
+                + '"'
+                + (
+                    " selected"
+                    if str(option["value"]) == str(control["default"])
+                    else ""
+                )
+                + ">"
+                + _esc(str(option["label"]))
+                + "</option>"
+                for option in control["options"]
+            )
+            + "</select></label>"
+            for control in inspector["controls"]
+        )
+        inspector_html = (
+            '<div class="inspector"><h3>'
+            + _esc(str(inspector["title"]))
+            + "</h3>"
+            '<div class="inspector-controls">'
+            + controls_html
+            + "</div>"
+            '<dl id="plan-out"></dl><div id="plan-table"></div></div>'
+        )
+        inspector_wire = (
+            "<script>"
+            + INSPECTOR_SCRIPT
+            + "\nMimforgeInspector.wire(document, "
+            + json.dumps(str(inspector["key"]))
+            + ");</script>"
+        )
     return f"""
 <section class="frame">
 <h2><span class="secno">01</span>INTERACTIVE 3D — THE MACHINE FROM ITS REAL DIMENSIONS</h2>
@@ -534,10 +944,15 @@ the {spec['suspension_range_mm'][0]:.0f}–{spec['suspension_range_mm'][1]:.0f} 
 <div class="stage-tools">
 <button id="btn-rotate" type="button">AUTO-ROTATE</button>
 <button id="btn-reset" type="button">RESET VIEW</button>
+<button id="btn-demo" type="button" style="display:none">PLAY DEMO</button>
 </div>
+<div id="demo-readouts"></div>
+<div id="demo-state"></div>
+{inspector_html}
 <script type="application/json" id="scene-spec">{spec_json}</script>
 <script>{three_js.decode('utf-8')}</script>
 <script>{orbit_js.decode('utf-8')}</script>
+{inspector_wire}
 <script>{_SCENE_SCRIPT}</script>
 </section>"""
 
@@ -750,6 +1165,348 @@ def _verification_html(verification) -> str:
     return "\n".join(out)
 
 
+def _worked_example_html(template_data: dict) -> str:
+    """The worked example for the verification section: the
+    template's readings table and the working that follows from
+    it, computed by :mod:`mimforge.worked_example` from the
+    template's own data -- never hard-coded numbers. Empty when
+    the template carries no readings table to work from.
+
+    The section also carries the whole practical the way the
+    titration and electrolysis templates set the standard: the
+    method summary (the template's own step titles), the
+    precautions, and the discrepancy checks -- so a reader can
+    follow the run and knows what the machine does when the
+    numbers disagree."""
+    try:
+        example = build_worked_example(template_data)
+    except Exception:
+        example = None
+    if not example:
+        return ""
+    table = example["table"]
+    head = "".join(f"<th>{_esc(cell)}</th>" for cell in table["headers"])
+    body = "".join(
+        "<tr>"
+        + "".join(
+            f'<td class="num">{_esc(cell)}</td>' for cell in row
+        )
+        + "</tr>"
+        for row in table["rows"]
+    )
+    steps = "".join(
+        f"<li>{_esc(step)}</li>" for step in example["steps"]
+    )
+    notes = "".join(
+        f'<p class="meta">{_esc(note)}</p>' for note in example["notes"]
+    )
+    method = example.get("method") or []
+    method_html = ""
+    if method:
+        items = "".join(
+            f"<li>{_esc(title)}</li>" for title in method
+        )
+        method_html = (
+            "<h3>METHOD — THE STEPS THE MACHINE PERFORMS</h3>"
+            f"<ol>{items}</ol>"
+        )
+    precautions = example.get("precautions") or []
+    precautions_html = ""
+    if precautions:
+        items = "".join(
+            f"<li>{_esc(text)}</li>" for text in precautions
+        )
+        precautions_html = (
+            "<h3>PRECAUTIONS</h3>"
+            f"<ul>{items}</ul>"
+        )
+    checks = example.get("discrepancy_checks") or []
+    checks_html = ""
+    if checks:
+        items = "".join(
+            "<li><b>"
+            + _esc(check["detects"])
+            + "</b> — "
+            + _esc(check["diagnosis"])
+            + "</li>"
+            for check in checks
+        )
+        checks_html = (
+            "<h3>DISCREPANCY CHECKS — WHAT THE MACHINE DOES WHEN "
+            "NUMBERS DISAGREE</h3>"
+            f"<ul>{items}</ul>"
+        )
+    return (
+        "<h3>WORKED EXAMPLE — THE READINGS AND THE WORKING</h3>"
+        "<p>The template's worked readings, and the arithmetic "
+        "that follows from them, so the fitted values above can "
+        "be checked instead of taken on trust.</p>"
+        "<table><thead><tr>"
+        f"{head}</tr></thead><tbody>{body}</tbody></table>"
+        f"<ol>{steps}</ol>"
+        f"{notes}"
+        f"{method_html}"
+        f"{precautions_html}"
+        f"{checks_html}"
+    )
+
+
+def _variations_html(template_data: dict) -> str:
+    """The variations section: what changes when the
+    practical's conditions change, with the expected results
+    computed from the template's worked values (see
+    :mod:`mimforge.variations`). Empty when the template is
+    not one of the five known practicals."""
+    try:
+        variations = build_variations(template_data)
+    except Exception:
+        variations = None
+    if not variations:
+        return ""
+    head = "".join(
+        f"<th>{_esc(cell)}</th>" for cell in variations["columns"]
+    )
+    body = "".join(
+        "<tr>"
+        + "".join(
+            f'<td class="num">{_esc(cell)}</td>'
+            if index > 0
+            else f"<td>{_esc(cell)}"
+            + (
+                " (WORKED RUN)"
+                if row.get("worked")
+                else ""
+            )
+            + "</td>"
+            for index, cell in enumerate(row["cells"])
+        )
+        + "</tr>"
+        for row in variations["rows"]
+    )
+    notes = "".join(
+        f"<p>{_esc(note)}</p>" for note in variations["notes"]
+    )
+    return (
+        f"<h3>{_esc(variations['title'])}</h3>"
+        f"<p>{_esc(variations['intro'])}</p>"
+        "<table><thead><tr>"
+        f"{head}</tr></thead><tbody>{body}</tbody></table>"
+        f"{notes}"
+    )
+
+
+def _architecture_html(
+    params: GantryParameters,
+    template_data: dict,
+    manifest_data: dict | None,
+) -> str:
+    """The robot architecture section: the robot teacher's
+    parts breakdown and its no-fall budget, computed from the
+    stated mass model in :mod:`mimforge.robot_model` -- never
+    an asserted safety factor. The budget's worst case is the
+    arm at full reach holding the heaviest mass this
+    practical's worked data has it carry (see
+    :func:`mimforge.variations.payload_for_template`)."""
+    try:
+        layout = robot_layout(params)
+        budget = robot_stability_budget(
+            layout,
+            payload_kg=payload_for_template(template_data),
+        )
+    except Exception:
+        return ""
+    height_mm = layout.height_m * 1000.0
+    reach_mm = budget["reach_m"] * 1000.0
+    speed_cap = None
+    if isinstance(manifest_data, dict):
+        speed_cap = manifest_data.get("max_tool_speed_mm_s")
+    facts = [
+        ("ROBOT HEIGHT", f"{height_mm:.0f} mm"),
+        ("ARM REACH", f"{reach_mm:.0f} mm from the shoulder"),
+        (
+            "STATION",
+            f"{layout.station_x_m * 1000.0:.0f} mm from the bench "
+            "centre, at the machine's right-front corner",
+        ),
+        ("END EFFECTOR", "two-prong gripper"),
+    ]
+    if speed_cap is not None:
+        facts.append(
+            ("SPEED CAP", f"{float(speed_cap):.0f} mm/s at the gripper")
+        )
+    facts_html = "".join(
+        f"<tr><td>{_esc(name)}</td><td>{_esc(value)}</td></tr>"
+        for name, value in facts
+    )
+    mass_rows = "".join(
+        "<tr>"
+        f"<td>{_esc(row['group'])}</td>"
+        f"<td>{len(row['parts'])}</td>"
+        f'<td class="num">{row["mass_kg"]:.1f}</td>'
+        f'<td class="num">{row["centre_z_m"] * 1000.0:.0f}</td>'
+        f'<td class="num">{row["mh"] * 1000.0:.0f}</td>'
+        "</tr>"
+        for row in budget["mass_model"]
+    )
+    total = budget["total_mass_kg"]
+    cog_mm = budget["cog_height_m"] * 1000.0
+    sum_mh = budget["sum_mh"] * 1000.0
+    overturning_rows = "".join(
+        "<tr>"
+        f"<td>{_esc(term['term'])}</td>"
+        f"<td>{_esc(term['working'])}</td>"
+        f'<td class="num">{term["moment_n_m"]:.2f}</td>'
+        "</tr>"
+        for term in budget["overturning"]
+    )
+    direction_rows = "".join(
+        "<tr>"
+        f"<td>{_esc(d['direction'])}</td>"
+        f'<td class="num">{d["half_width_m"] * 1000.0:.0f}</td>'
+        f'<td class="num">{d["restoring_n_m"]:.1f}</td>'
+        f'<td class="num">{d["safety_factor"]:.2f}</td>'
+        f'<td class="num">{d["tip_angle_deg"]:.1f}°</td>'
+        "</tr>"
+        for d in budget["directions"]
+    )
+    binding = min(
+        budget["directions"], key=lambda d: d["safety_factor"]
+    )
+    payload = budget["payload_kg"]
+    return (
+        "<h3>THE ROBOT TEACHER — PARTS AND STABILITY</h3>"
+        "<p>One robot teacher stands at every machine the app "
+        "builds: a wheeled disc base, a pedestal column, a "
+        "torso with a chest panel, a head with a visor and "
+        "glowing eyes, a working arm ending in the two-prong "
+        "gripper, and a rest arm parked at its side. The same "
+        "figure stands in the 3D scene and on the drawing "
+        "sheet, drawn from the one robot definition.</p>"
+        "<table><tbody>"
+        f"{facts_html}</tbody></table>"
+        "<h3>MASS MODEL — STATED, SO THE ARITHMETIC CAN BE CHECKED</h3>"
+        "<p>The robot has no weighed prototype: the masses "
+        "below are the design's stated assumptions, grouped "
+        "from the robot's 27 named parts, with each group's "
+        "centre height taken from the design's own proportions. "
+        "If the built robot weighs differently, this budget "
+        "must be recomputed from the real masses.</p>"
+        "<table><thead><tr><th>GROUP</th><th>PARTS</th>"
+        "<th class='num'>MASS (kg)</th>"
+        "<th class='num'>CENTRE (mm)</th>"
+        "<th class='num'>m × h (kg·mm)</th>"
+        "</tr></thead><tbody>"
+        f"{mass_rows}"
+        "<tr>"
+        f"<td>TOTAL · centre of gravity = {sum_mh:.0f} / {total:.1f}</td>"
+        "<td></td>"
+        f'<td class="num">{total:.1f}</td>'
+        f'<td class="num">{cog_mm:.0f} mm</td>'
+        f'<td class="num">{sum_mh:.0f}</td>'
+        "</tr></tbody></table>"
+        "<h3>STABILITY — THE NO-FALL BUDGET, COMPUTED</h3>"
+        "<p>Worst case, computed term by term — the working "
+        "arm at full reach"
+        + (
+            f" holding the {payload * 1000.0:.0f} g top load "
+            "this practical's worked data has it carry"
+            if payload > 0
+            else " carrying no load: this practical's worked "
+            "data gives the arm nothing to hold, so the "
+            "payload term is zero and the arm alone is the "
+            "overturning load"
+        )
+        + ", tipping about the edge of the support polygon. "
+        "Each overturning term is a mass times gravity times "
+        "its horizontal offset from the base centre; each "
+        "restoring moment is the whole robot's weight times "
+        "the support half-width. The app's robot has no "
+        "stabiliser pads: its support polygon is its wheeled "
+        "base, deck edge forward and wheel line sideways, and "
+        "the budget is computed on that base, not on pads it "
+        "does not have.</p>"
+        "<table><thead><tr><th>OVERTURNING TERM</th><th>WORKING</th>"
+        "<th class='num'>MOMENT (N·m)</th>"
+        "</tr></thead><tbody>"
+        f"{overturning_rows}"
+        "<tr>"
+        "<td>Total overturning</td><td></td>"
+        f"<td class='num'>{budget['overturning_total_n_m']:.1f}</td>"
+        "</tr></tbody></table>"
+        "<table><thead><tr><th>DIRECTION</th>"
+        "<th class='num'>HALF-WIDTH (mm)</th>"
+        "<th class='num'>RESTORING (N·m)</th>"
+        "<th class='num'>SAFETY FACTOR</th>"
+        "<th class='num'>TIP ANGLE</th>"
+        "</tr></thead><tbody>"
+        f"{direction_rows}</tbody></table>"
+        f"<p><b>Safety factor {binding['safety_factor']:.2f} "
+        f"({binding['direction']}) is the binding one</b> — the "
+        "smallest of the two directions. The static tip angle "
+        "is the tilt the machine must be pushed past before "
+        "it can tip at all. No tilt cut is claimed here: the "
+        "app's safety is the monitor's 250 mm/s speed cap, "
+        "the wired E-stop chain and the heartbeat in the QNX "
+        "section, not a tilt sensor the design does not "
+        "state.</p>"
+    )
+
+
+def _time_and_space_html(params: GantryParameters, plan) -> str:
+    """The time-and-space section: the bench the machine
+    needs, the floor its robot parks on, the reach of its
+    arm, the time to build it and the power it takes -- every
+    figure from the design, or labelled an estimate with its
+    basis stated. Nothing here is measured, and no figure is
+    invented: where the design states no value, the section
+    says so instead of claiming one."""
+    try:
+        bench = bench_footprint_mm(params)
+        robot = robot_base_footprint_mm(params)
+        layout = robot_layout(params)
+    except Exception:
+        return ""
+    bench_w = bench["half_extents_mm"][0] * 2.0
+    bench_d = bench["half_extents_mm"][1] * 2.0
+    bay_w = robot["half_extents_mm"][0] * 2.0
+    bay_d = robot["half_extents_mm"][1] * 2.0
+    reach_mm = (
+        layout.upper_arm_m + layout.forearm_m + layout.gripper_m
+    ) * 1000.0
+    steps = len(getattr(plan, "steps", []) or [])
+    build_minutes = steps * 30
+    build_hours = build_minutes / 60.0
+    return (
+        "<h3>TIME AND SPACE</h3>"
+        "<table><tbody>"
+        "<tr><td>BENCH FOOTPRINT</td>"
+        f"<td>{bench_w:.0f} × {bench_d:.0f} mm — the gantry's span "
+        "by its base depth, from the design's own "
+        "dimensions</td></tr>"
+        "<tr><td>ROBOT PARKING BAY</td>"
+        f"<td>{bay_w:.0f} × {bay_d:.0f} mm — the robot's deck disc, "
+        "standing clear of the bench at its station</td></tr>"
+        "<tr><td>WORKING ENVELOPE</td>"
+        f"<td>Arm reach {reach_mm:.0f} mm from the shoulder, over "
+        "the bench to the working point; keep 1 m clear in "
+        "front of the bench while the robot demonstrates — a "
+        "working rule, not a measurement, so nothing stands "
+        "in the arm's sweep</td></tr>"
+        "<tr><td>BUILD TIME</td>"
+        f"<td>About {build_hours:.1f} hours — estimate only, from "
+        f"the {steps} coupling steps in section 07 at 30 "
+        "minutes per step (fitting, fastening and checking "
+        "each step). Not a measured time</td></tr>"
+        "<tr><td>POWER</td>"
+        "<td>Not stated: the design gives no supply rating. "
+        "The wiring is extra-low voltage only, from a "
+        "current-limited bench supply through the bench "
+        "power inlet; no battery capacity or run time is "
+        "claimed</td></tr>"
+        "</tbody></table>"
+    )
+
+
 # ------------------------------------------------------------ builder
 
 
@@ -789,6 +1546,18 @@ def build_blueprint_html(
     platform = str(template_data.get("platform_id") or PLATFORM_ID)
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+    # -- the manifest first: the fitted end effector drives
+    #    the prose build steps, the wiring and the coupling
+    #    sequence alike, so a servo-gate or clamp machine never
+    #    shows a spool drum in any of them.
+    manifest_data = _manifest_data(manifest, params, template_data)
+    manifest_effector = (
+        str(manifest_data.get("end_effector", ""))
+        if isinstance(manifest_data, dict)
+        and manifest_data.get("end_effector")
+        else None
+    )
+
     # -- polishable prose: the document's own texts, replaced by
     #    the polished versions where a polish pass supplied them.
     prose = {
@@ -801,6 +1570,7 @@ def build_blueprint_html(
             code=code,
             lesson=lesson,
             specification=specification,
+            end_effector=manifest_effector,
         )
     }
     if polished_prose:
@@ -810,6 +1580,9 @@ def build_blueprint_html(
 
     # -- the mandatory specification: built here when the caller
     #    did not supply one, stated plainly when it cannot be.
+    #    It is built from the same manifest the manifest
+    #    section shows, so the specification cannot declare a
+    #    spool drum for a servo-gate or clamp machine.
     if specification is None:
         try:
             specification = dossier.build_specification(
@@ -819,7 +1592,7 @@ def build_blueprint_html(
                 tier_boms=tier_boms,
                 assessment=assessment,
                 code=code,
-                manifest=manifest,
+                manifest=manifest_data,
                 lesson=lesson,
             )
         except Exception:
@@ -828,8 +1601,26 @@ def build_blueprint_html(
         _apply_spec_prose(specification, prose)
     )
 
-    # -- drawing sheet: the machine from every side + the robot.
-    images = dossier.machine_image_data_uris(params)
+    # -- drawing sheet: the machine from every side + the robot,
+    #    with the practical's own apparatus in place.
+    _low, _high = params.suspension_range_mm
+    _mid = (float(_low) + float(_high)) / 2.0
+    apparatus_parts = _apparatus_parts(
+        template_data.get("scene_props"),
+        {
+            "working_point": [
+                float(params.carriage_x_mm),
+                0.0,
+                float(params.height_mm) - _mid,
+            ],
+            "bench": [float(params.carriage_x_mm), 0.0, 0.0],
+        },
+    )
+    images = dossier.machine_image_data_uris(
+        params,
+        apparatus_parts=apparatus_parts or None,
+        end_effector=manifest_effector,
+    )
     views_html = "".join(
         f'<figure><img src="{images[key]}" alt="{key} view">'
         f"<figcaption>{key.upper()} VIEW</figcaption></figure>"
@@ -840,8 +1631,17 @@ def build_blueprint_html(
 
     # -- panels, wiring, materials, build steps.
     panel = build_panel_layout(template_data)
-    wiring = build_wiring_diagram(params, tier_boms[assembly_tier], db=db)
-    plan = build_assembly_plan(params, assembly_tier, db=db)
+    wiring = build_wiring_diagram(
+        params,
+        tier_boms[assembly_tier],
+        db=db,
+        template_data=template_data,
+        end_effector=manifest_effector,
+    )
+    plan = build_assembly_plan(
+        params, assembly_tier, db=db, template_data=template_data,
+        end_effector=manifest_effector,
+    )
     materials_html = ""
     for tier in list(TIERS) + [
         t for t in tier_boms if t not in TIERS
@@ -866,9 +1666,7 @@ def build_blueprint_html(
         )
 
     # -- manifest + task plans.
-    manifest_html = _manifest_section_html(
-        _manifest_data(manifest, params, template_data)
-    )
+    manifest_html = _manifest_section_html(manifest_data)
     plans_html = _task_plans_html(task_plans)
 
     # -- controller code: summary + the checked source itself.
@@ -919,14 +1717,14 @@ def build_blueprint_html(
 <div class="dim">SIGN-OFF: {_esc(signoff)}</div>
 </header>
 <main>
-{_scene_section_html(params, images.get("front"), template_data.get("scene_props"))}
+{_scene_section_html(params, images.get("front"), template_data.get("scene_props"), template_data=template_data, end_effector=manifest_effector)}
 <section class="frame">
 <h2><span class="secno">02</span>DRAWING SHEET — ELEVATIONS AND INTERNALS</h2>
 <div class="views">{views_html}</div>
 <p class="meta">{_esc(dims)}</p>
 <p>The machine complete: outside from the front, the side and above, and
 taken apart inside — every part the materials list names, drawn from the
-same design the app builds.</p>
+same design the app builds.{' The practical\u2019s own apparatus is drawn in place in the front elevation and listed in the internals view: ' + ', '.join(_esc(part['name']) for part in apparatus_parts) + '.' if apparatus_parts else ''}</p>
 <div class="views"><figure>{robot_svg}<figcaption>ROBOT — FRONT ELEVATION</figcaption></figure></div>
 <p>The robot teacher stands at the machine's right-front corner, drawn
 here to scale from the same design.</p>
@@ -962,12 +1760,25 @@ at this tier: {_money(plan.total_ngn)}.</p>
 <section class="frame">
 <h2><span class="secno">09</span>VERIFICATION RESULTS</h2>
 {_verification_html(verification)}
+{_worked_example_html(template_data)}
+</section>
+<section class="frame">
+<h2><span class="secno">10</span>VARIATIONS — WHAT CHANGES, AND WHAT TO EXPECT</h2>
+{_variations_html(template_data)}
+</section>
+<section class="frame">
+<h2><span class="secno">11</span>ROBOT ARCHITECTURE</h2>
+{_architecture_html(params, template_data, manifest_data)}
+</section>
+<section class="frame">
+<h2><span class="secno">12</span>TIME AND SPACE</h2>
+{_time_and_space_html(params, plan)}
 </section>
 <section class="frame">
 {dossier.qnx_section_html()}
 </section>
 <section class="frame">
-<h2><span class="secno">11</span>CONTROLLER CODE</h2>
+<h2><span class="secno">13</span>CONTROLLER CODE</h2>
 {code_summary}
 <h3>DESIGN PARAMETERS</h3>
 <table><tbody>{params_rows}</tbody></table>

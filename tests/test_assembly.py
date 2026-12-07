@@ -203,3 +203,77 @@ def test_narration_attaches_labelled_audio(monkeypatch, tmp_path):
         assert step.audio is not None
         assert step.audio.label == speech.AI_VOICE_LABEL
         assert step.audio.source == "ai"
+
+
+# ------------------------------------------------- gap 2: apparatus steps
+
+import sys
+from pathlib import Path
+
+sys.path.insert(
+    0,
+    str(
+        Path(__file__).resolve().parents[2]
+        / "goals"
+        / "hackathon-and-competition-planning"
+        / "hidden_files"
+    ),
+)
+
+import gen_proof_blueprints as proofgen  # noqa: E402
+from mimforge.templates import load_template_data  # noqa: E402
+
+
+def test_apparatus_steps_follow_the_gantry_nine():
+    # The old fault: a titration build fitted a spool drum and
+    # a release gate and never mentioned the burette.
+    plan = build_assembly_plan(
+        PARAMS, "prototype",
+        template_data=proofgen.TITRATION_TEMPLATE,
+    )
+    assert len(plan.steps) == 9 + 6  # six fitted apparatus items
+    assert [s.index for s in plan.steps] == list(range(1, 16))
+    gantry = [s.part_id for s in plan.steps[:9]]
+    assert gantry == [e.part_id for e in ASSEMBLY_TABLE]
+    apparatus = [s.part_name for s in plan.steps[9:]]
+    assert "burette" in apparatus
+    assert "conical flask" in apparatus
+    assert "white tile" in apparatus
+    # Reagents are bought, not fitted: no step for them.
+    assert "standard hydrochloric acid" not in apparatus
+    assert "phenolphthalein indicator" not in apparatus
+    for step in plan.steps[9:]:
+        assert step.bom_lines, f"{step.part_id} has no materials"
+        assert step.text.startswith(f"Step {step.index} of 15: ")
+
+
+def test_electrolysis_steps_fit_the_cell_and_electrodes():
+    plan = build_assembly_plan(
+        PARAMS, "prototype",
+        template_data=proofgen.ELECTROLYSIS_TEMPLATE,
+    )
+    apparatus = [s.part_name for s in plan.steps[9:]]
+    assert "electrolytic cell (beaker)" in apparatus
+    assert "copper anode" in apparatus
+    assert "copper cathode" in apparatus
+    assert "DC power supply" in apparatus
+    assert "copper(II) sulfate solution" not in apparatus
+    assert len(plan.steps) == 9 + 7
+
+
+def test_hooke_steps_fit_the_spring_and_rule():
+    plan = build_assembly_plan(
+        PARAMS, "prototype",
+        template_data=load_template_data("hooke"),
+    )
+    apparatus = [s.part_name for s in plan.steps[9:]]
+    assert "spiral spring" in apparatus
+    assert "metre rule" in apparatus
+    assert "slotted masses with hanger" in apparatus
+    assert len(plan.steps) == 9 + 5
+
+
+def test_plan_without_template_data_is_the_gantry_alone():
+    plan = build_assembly_plan(PARAMS, "prototype")
+    assert len(plan.steps) == 9
+    assert plan.total_ngn == 69500

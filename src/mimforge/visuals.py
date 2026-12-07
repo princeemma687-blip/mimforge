@@ -63,6 +63,9 @@ VIEWS: dict[str, tuple[float, float]] = {
     "top": (90.0, -88.0),
 }
 
+_STATION_CLEARANCE_M = 0.02  # clear gap between the robot deck edge
+# and the bench edge, metres -- part of the station rule in
+# :func:`robot_layout`, never a magic number on its own.
 _GATE_RAMP_S = 0.3  # seconds for the release gate to travel open
 _REST_SWING_RAD = 0.30  # held displacement shown for a resting machine
 _GESTURE_WINDOW_S = 1.2  # nominal phase window for open-ended actions
@@ -698,12 +701,29 @@ class RobotLayout:
 
 
 def robot_layout(params: GantryParameters) -> RobotLayout:
-    """The robot teacher stationed at ``params``' machine."""
+    """The robot teacher stationed at ``params``' machine.
+
+    The station offset is NOT a fixed number: the robot's deck
+    disc grows with the machine (its radius is 0.135 of the
+    robot's height, which is 0.92 of the design height -- see
+    :func:`mimforge.robot_model.robot_proportions`), so a fixed
+    170 mm offset puts the deck over the bench on any machine
+    taller than ~1369 mm. The station therefore stands half
+    the span plus the deck radius plus a 20 mm clear gap from
+    the bench edge: the base stands clear of the bench at
+    every height, and the placement check in
+    :mod:`mimforge.blueprint3d` never has to refuse a valid
+    design for it. The 20 mm gap is a real clearance, not a
+    touch: the deck edge stops 20 mm short of the bench edge.
+    """
     params.validate()
     height = 0.92 * params.height_mm / 1000.0
     leg = 0.40 * height
     torso_h = 0.42 * height
-    station_x = params.span_mm / 2000.0 + 0.17
+    deck_radius_m = 0.135 * height
+    station_x = (
+        params.span_mm / 2000.0 + deck_radius_m + _STATION_CLEARANCE_M
+    )
     station_y = 0.24
     return RobotLayout(
         station_x_m=station_x,
@@ -934,11 +954,22 @@ class PartPlacement:
     exploded_center_mm: tuple[float, float, float]
 
 
-def part_layout(params: GantryParameters) -> list[PartPlacement]:
+def part_layout(
+    params: GantryParameters, end_effector: str | None = None
+) -> list[PartPlacement]:
     """Placements for the platform's parts, mirroring the solids
     ``design.build_gantry`` fuses (same ids, same names, same
     centres) -- the internals view draws from this, so what it
-    labels is what the CAD and the materials list contain."""
+    labels is what the CAD and the materials list contain.
+
+    ``end_effector`` is the fitted hardware's own: a servo
+    gate or a clamp replaces the spool drum and release gate,
+    so those two placements are left out exactly as
+    ``build_gantry`` leaves the solids out. With no end
+    effector stated the layout is exactly what it was before,
+    so existing callers are unaffected."""
+    from .design import uses_spool_drum
+
     params.validate()
     s = params.section_mm
     half_span = params.span_mm / 2.0
@@ -953,7 +984,7 @@ def part_layout(params: GantryParameters) -> list[PartPlacement]:
         ex = tuple(c + e for c, e in zip(center, explode))
         return PartPlacement(pid, name, center, size, ex)
 
-    return [
+    parts = [
         placed("upright_left", "Upright, left",
                (-upright_x, 0, h / 2), (s, s, h), (-spread, 0, 0)),
         placed("upright_right", "Upright, right",
@@ -972,17 +1003,24 @@ def part_layout(params: GantryParameters) -> list[PartPlacement]:
                (cx, 0, h - params.carriage_height_mm / 2),
                (params.carriage_width_mm, s, params.carriage_height_mm),
                (0, spread, spread / 2)),
-        placed("spool_drum", "Spool drum",
-               (cx, 0, spool_z),
-               (params.spool_length_mm, params.spool_radius_mm * 2,
-                params.spool_radius_mm * 2),
-               (0, 2 * spread, spread / 2)),
-        placed("release_gate", "Release gate",
-               (cx, 0, gate_z), (30, 20, 20), (0, 3 * spread, spread / 2)),
+    ]
+    if uses_spool_drum(end_effector):
+        parts += [
+            placed("spool_drum", "Spool drum",
+                   (cx, 0, spool_z),
+                   (params.spool_length_mm, params.spool_radius_mm * 2,
+                    params.spool_radius_mm * 2),
+                   (0, 2 * spread, spread / 2)),
+            placed("release_gate", "Release gate",
+                   (cx, 0, gate_z), (30, 20, 20),
+                   (0, 3 * spread, spread / 2)),
+        ]
+    parts.append(
         placed("sensor_bracket", "Sensor bracket",
                (half_span - s - 5, 0, h / 2), (10, s, 80),
                (2 * spread, 0, 0)),
-    ]
+    )
+    return parts
 
 
 # ------------------------------------------------------------------ render
@@ -1057,7 +1095,7 @@ _RENDER_XML = """<mujoco model="mimforge_machine_view">
               specular="0.6" shininess="0.55"/>
     <material name="robot_gripper" rgba="0.851 0.302 0.200 1"
               specular="0.45" shininess="0.4"/>
-  </asset>
+{apparatus_materials}  </asset>
   <worldbody>
     <light name="key_light" pos="0.8 -0.9 1.6" dir="-0.3 0.35 -1"
            diffuse="0.75 0.73 0.70" specular="0.3 0.3 0.3"
@@ -1213,7 +1251,7 @@ _RENDER_XML = """<mujoco model="mimforge_machine_view">
         </body>
       </body>
     </body>
-  </worldbody>
+{apparatus_geoms}  </worldbody>
 </mujoco>"""
 
 # qpos layout of the render model, in XML body order: the machine's
@@ -1222,13 +1260,25 @@ _Q_CARRIAGE, _Q_SPOOL, _Q_GATE, _Q_SWING = 0, 1, 2, 3
 _Q_ROBOT_YAW, _Q_ROBOT_SHOULDER, _Q_ROBOT_ELBOW, _Q_ROBOT_GRIP = 4, 5, 6, 7
 
 
-def build_render_xml(params: GantryParameters, *, length_m: float) -> str:
+def build_render_xml(
+    params: GantryParameters,
+    *,
+    length_m: float,
+    apparatus=None,
+) -> str:
     """The render model for one design at one suspension length.
 
     The line and load are baked at ``length_m``; the renderer
     re-sizes them per frame through the model's own arrays, so a
     performance whose length changes never rebuilds the model.
-    Kinematic only -- the model is posed, never stepped."""
+    Kinematic only -- the model is posed, never stepped.
+
+    ``apparatus`` optionally adds the practical's own
+    apparatus parts (the resolved list from
+    :mod:`mimforge.blueprint3d`) as static geoms, so the
+    drawing sheet's renders show the spring, the rule, the
+    burette and the cell -- not just the gantry. With none,
+    the model is exactly what it was before."""
     params.validate()
     if length_m <= 0:
         raise ValueError("suspension length must be positive")
@@ -1360,7 +1410,91 @@ def build_render_xml(params: GantryParameters, *, length_m: float) -> str:
         pivot_z=height_m,
         line_half=length_m / 2.0,
         length=length_m,
+        apparatus_materials=_apparatus_materials_xml(apparatus),
+        apparatus_geoms=_apparatus_geoms_xml(apparatus),
     )
+
+
+def _apparatus_xml(apparatus) -> tuple[str, str]:
+    """The render-model XML for the practical's apparatus
+    parts, as (materials, geoms): one material per part, from
+    the part's own ``colour`` hex, and one geom per part -- a
+    box at half extents, or a cylinder (radius, half length)
+    standing upright in the design frame. ``apparatus`` is
+    the resolved list from :mod:`mimforge.blueprint3d`
+    (``name``, ``shape``, ``size_mm``, ``position_mm``,
+    ``colour``, optional ``axis``); a part that is malformed
+    in any way, or a cylinder whose axis is neither Z nor X
+    nor Y, is left out rather than drawn wrong. Empty when
+    there is no apparatus."""
+    materials: list[str] = []
+    geoms: list[str] = []
+    if not isinstance(apparatus, (list, tuple)):
+        return "", ""
+    for index, part in enumerate(apparatus):
+        if not isinstance(part, dict):
+            continue
+        shape = part.get("shape")
+        size = part.get("size_mm")
+        position = part.get("position_mm")
+        colour = part.get("colour")
+        if shape not in ("box", "cylinder"):
+            continue
+        if (
+            not isinstance(size, (list, tuple)) or len(size) != 3
+            or not all(isinstance(v, (int, float)) and v > 0 for v in size)
+            or not isinstance(position, (list, tuple)) or len(position) != 3
+            or not all(isinstance(v, (int, float)) for v in position)
+            or not isinstance(colour, str) or len(colour) != 7
+            or not colour.startswith("#")
+        ):
+            continue
+        try:
+            red = int(colour[1:3], 16) / 255.0
+            green = int(colour[3:5], 16) / 255.0
+            blue = int(colour[5:7], 16) / 255.0
+        except ValueError:
+            continue
+        name = f"apparatus_{index}"
+        materials.append(
+            f'    <material name="{name}" '
+            f'rgba="{red:.3f} {green:.3f} {blue:.3f} 1" '
+            f'specular="0.4" shininess="0.4"/>'
+        )
+        x, y, z = (float(v) / 1000.0 for v in position)
+        if shape == "box":
+            hx, hy, hz = (float(v) / 2000.0 for v in size)
+            geoms.append(
+                f'    <geom name="{name}" type="box" '
+                f'size="{hx:.4f} {hy:.4f} {hz:.4f}" '
+                f'pos="{x:.4f} {y:.4f} {z:.4f}" material="{name}"/>'
+            )
+            continue
+        radius = float(size[0]) / 2000.0
+        half = float(size[2]) / 2000.0
+        axis = part.get("axis") or [0, 0, 1]
+        if list(axis) == [0, 0, 1]:
+            euler = ""
+        elif list(axis) == [1, 0, 0]:
+            euler = ' euler="0 1.5707963 0"'
+        elif list(axis) == [0, 1, 0]:
+            euler = ' euler="1.5707963 0 0"'
+        else:
+            continue
+        geoms.append(
+            f'    <geom name="{name}" type="cylinder" '
+            f'size="{radius:.4f} {half:.4f}" '
+            f'pos="{x:.4f} {y:.4f} {z:.4f}"{euler} material="{name}"/>'
+        )
+    return "\n".join(materials), "\n".join(geoms)
+
+
+def _apparatus_materials_xml(apparatus) -> str:
+    return _apparatus_xml(apparatus)[0]
+
+
+def _apparatus_geoms_xml(apparatus) -> str:
+    return _apparatus_xml(apparatus)[1]
 
 
 def frame_is_alive(frame: np.ndarray) -> bool:
@@ -1386,6 +1520,7 @@ class MachineRenderer:
         height: int = 480,
         length_m: float | None = None,
         show_robot: bool = True,
+        apparatus=None,
     ) -> None:
         _ensure_gl_backend()
         import mujoco
@@ -1396,7 +1531,9 @@ class MachineRenderer:
         if length_m is None:
             low, high = params.suspension_range_mm
             length_m = (low + high) / 2000.0
-        xml = build_render_xml(params, length_m=length_m)
+        xml = build_render_xml(
+            params, length_m=length_m, apparatus=apparatus
+        )
         self._model = mujoco.MjModel.from_xml_string(xml)
         self._data = mujoco.MjData(self._model)
         self._line_id = mujoco.mj_name2id(

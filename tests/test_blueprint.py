@@ -120,7 +120,9 @@ def test_embedded_scene_matches_the_design_exactly():
     )
     assert match, "the blueprint carries no embedded scene spec"
     embedded = json.loads(match.group(1))
-    assert embedded == scene_spec_from_params(PARAMS)
+    assert embedded == scene_spec_from_params(
+        PARAMS, template_data=TEMPLATE
+    )
     # A distinctive dimension of this non-default design is in
     # the file in plain sight (the header strip).
     assert "1300" in doc and "800" in doc
@@ -189,7 +191,7 @@ def test_blueprint_with_scene_props_names_the_apparatus():
     )
     embedded = json.loads(match.group(1))
     assert embedded == scene_spec_from_params(
-        PARAMS, scene_props=props
+        PARAMS, scene_props=props, template_data=template
     )
     assert [p["name"] for p in embedded["apparatus_parts"]] == [
         "Electrolytic cell",
@@ -240,6 +242,9 @@ SECTION_MARKERS = (
     "CAPABILITY MANIFEST",
     "TASK PLANS",
     "VERIFICATION RESULTS",
+    "VARIATIONS",
+    "ROBOT ARCHITECTURE",
+    "TIME AND SPACE",
     "HOST-VERIFIED, ON-TARGET PENDING",
     "CONTROLLER CODE",
 )
@@ -519,3 +524,128 @@ def test_changes_summary_removed_figure_is_flagged():
     assert entry["figures_changed"] is True
     assert set(entry["figures_before"]) == {"3", "250 mm"}
     assert entry["figures_after"] == []
+
+
+# ------------------------------------------- gaps 1-3: the practical export
+
+import sys
+from pathlib import Path
+
+sys.path.insert(
+    0,
+    str(
+        Path(__file__).resolve().parents[2]
+        / "goals"
+        / "hackathon-and-competition-planning"
+        / "hidden_files"
+    ),
+)
+
+import gen_proof_blueprints as proofgen  # noqa: E402
+from mimforge.manifest import manifest_from_design  # noqa: E402
+
+
+def _full_build(template_data, end_effector=None):
+    """One blueprint document through the real builder, with the
+    practical's own apparatus + robot BOMs and its own end
+    effector on the manifest -- the proof generator's path."""
+    manifest = manifest_from_design(
+        PARAMS, template_data=template_data, end_effector=end_effector
+    )
+    return blueprint.build_blueprint_html(
+        project_title="Practical Bench",
+        template_data=template_data,
+        params=PARAMS,
+        tier_boms=proofgen._tier_boms(PARAMS, template_data, end_effector),
+        assessment=_signed_assessment(),
+        code=generate_checked_code(template_data, PARAMS),
+        manifest=manifest,
+        task_plans=[],
+        verification={
+            "title": "Worked-example fit",
+            "summary": ["The template's worked table was fitted."],
+            "fitted": [],
+            "verdict": "PASS",
+        },
+    )
+
+
+def test_worked_example_tokens_appear_in_each_blueprint():
+    # The comparison's tokens: none of these appeared anywhere
+    # in the old app blueprints.
+    moments = _full_build(load_template_data("moments"))
+    for token in ("15.1", "1.2475", "80.16"):
+        assert token in moments, token
+    pendulum = _full_build(load_template_data("pendulum"))
+    assert "4.03" in pendulum
+    hooke = _full_build(load_template_data("hooke"))
+    assert "0.981" in hooke and "4.905" in hooke
+    titration = _full_build(
+        proofgen.TITRATION_TEMPLATE, end_effector="servo_gate"
+    )
+    for token in ("24.90", "24.60", "0.00246", "0.0984"):
+        assert token in titration, token
+    electrolysis = _full_build(
+        proofgen.ELECTROLYSIS_TEMPLATE, end_effector="clamp"
+    )
+    for token in ("12.44", "12.73", "900 C", "0.296"):
+        assert token in electrolysis, token
+
+
+def _wiring_section(doc):
+    """Section 05 (WIRING) of a blueprint document, on its own:
+    the gantry coupling steps still fit the spool drum, so a
+    whole-document search for it proves nothing -- the wiring
+    must not show it."""
+    import re
+
+    match = re.search(
+        r'<span class="secno">05</span>WIRING</h2>(.*?)</section>',
+        doc, flags=re.DOTALL,
+    )
+    assert match is not None
+    return match.group(1)
+
+
+def test_titration_blueprint_declares_its_servo_gate():
+    doc = _full_build(
+        proofgen.TITRATION_TEMPLATE, end_effector="servo_gate"
+    )
+    assert "servo_gate" in doc
+    assert "spool drum and release gate" not in doc
+    assert "pour" in doc
+    assert "BURETTE SERVO GATE" in doc
+    assert "ENDPOINT CAMERA" in doc
+    assert "SWIRL STATION" in doc
+    assert "SPOOL DRUM" not in _wiring_section(doc)
+    # 7 gantry steps (the spool drum and release gate are not
+    # fitted on a servo-gate machine) + 6 apparatus steps.
+    assert "STEP 10 OF 13" in doc
+    assert "BURETTE" in doc
+
+
+def test_electrolysis_blueprint_declares_its_clamp():
+    doc = _full_build(
+        proofgen.ELECTROLYSIS_TEMPLATE, end_effector="clamp"
+    )
+    assert "clamp" in doc
+    assert "spool drum and release gate" not in doc
+    assert "DC POWER SUPPLY" in doc
+    assert "CURRENT CONTROL" in doc
+    assert "SPOOL DRUM" not in _wiring_section(doc)
+    assert "ELECTROLYTIC CELL" in doc or "electrolytic cell" in doc
+
+
+def test_blueprint_bom_totals_differ_per_practical():
+    hooke = _full_build(load_template_data("hooke"))
+    moments = _full_build(load_template_data("moments"))
+    titration = _full_build(
+        proofgen.TITRATION_TEMPLATE, end_effector="servo_gate"
+    )
+    assert "₦244,500" in hooke
+    assert "₦225,500" in moments
+    # ₦250,500, not ₦257,500: the servo-gate titration BOM no
+    # longer prices the spool drum (₦2,500) or the release
+    # servo (₦4,500) it does not carry.
+    assert "₦250,500" in titration
+    assert "₦69,500" not in titration

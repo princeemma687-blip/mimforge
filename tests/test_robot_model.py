@@ -18,6 +18,7 @@ import pytest
 from mimforge.design import GantryParameters
 from mimforge.robot_model import (
     ROBOT_COLOURS,
+    ROBOT_PART_NAMES,
     robot_parts_3d,
     robot_proportions,
 )
@@ -298,3 +299,16 @@ def test_robot_scales_with_the_design():
     wheel_a = _part(parts_a, "Robot — Wheel, left")
     wheel_b = _part(parts_b, "Robot — Wheel, left")
     assert wheel_b["size_mm"][0] > wheel_a["size_mm"][0]
+
+
+def test_part_names_match_the_priced_list_exactly():
+    # ROBOT_PART_NAMES is the list the parts database prices
+    # the robot by: it must name exactly the figure's parts,
+    # in build order, or a part is unpriced or a price is orphaned.
+    layout, pose = _layout_pose()
+    parts = robot_parts_3d(layout, pose)
+    assert len(parts) == 27
+    assert [p["name"][len("Robot — "):] for p in parts] == list(
+        ROBOT_PART_NAMES
+    )
+    assert len(set(ROBOT_PART_NAMES)) == len(ROBOT_PART_NAMES)

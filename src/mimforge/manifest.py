@@ -84,15 +84,18 @@ BASE_PRIMITIVES: tuple[MotionPrimitiveType, ...] = (
 #: Extra primitives an end effector earns the body, keyed by words in
 #: its name. The base set above always applies for the gantry
 #: platform; these only ever add to it, and only when the fitted
-#: hardware says so.
+#: hardware says so. A servo gate pours (it works a tap); a clamp
+#: grasps (it holds a rod or a mass).
 _END_EFFECTOR_PRIMITIVES: tuple[tuple[str, MotionPrimitiveType], ...] = (
     ("grip", MotionPrimitiveType.GRASP),
+    ("clamp", MotionPrimitiveType.GRASP),
     ("cut", MotionPrimitiveType.CUT),
     ("blade", MotionPrimitiveType.CUT),
     ("heat", MotionPrimitiveType.HEAT),
     ("mix", MotionPrimitiveType.MIX),
     ("stir", MotionPrimitiveType.MIX),
     ("pour", MotionPrimitiveType.POUR),
+    ("servo_gate", MotionPrimitiveType.POUR),
     ("rotat", MotionPrimitiveType.ROTATE),
     ("read", MotionPrimitiveType.READ),
     ("sensor", MotionPrimitiveType.READ),
@@ -365,10 +368,39 @@ def _derive_parameter_ranges(
     return ranges
 
 
+def _template_primitives(template_data: Optional[dict]) -> list[MotionPrimitiveType]:
+    """The motion primitives a template's own steps declare, in
+    first-use order. These are the practical's own vocabulary --
+    the motions its steps ask for (pour, oscillate, read, grasp)
+    -- so a template-driven build's manifest allows them
+    alongside what the fitted end effector earns. An entry that
+    is not a known primitive is ignored, never invented into
+    one; with no template data the list is empty."""
+    found: list[MotionPrimitiveType] = []
+    steps = ((template_data or {}).get("steps") or [])
+    if not isinstance(steps, list):
+        return found
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        for entry in step.get("motion_primitives", []) or []:
+            kind = entry.get("type") if isinstance(entry, dict) else entry
+            if not isinstance(kind, str):
+                continue
+            try:
+                primitive = MotionPrimitiveType(kind.strip().lower())
+            except ValueError:
+                continue
+            if primitive not in found:
+                found.append(primitive)
+    return found
+
+
 def manifest_from_design(
     design: GantryDesign | GantryParameters | MachineDesign,
     limits: Optional[SafetyLimits] = None,
     template_data: Optional[dict] = None,
+    end_effector: Optional[str] = None,
 ) -> CapabilityManifest:
     """Build the manifest for one designed machine body.
 
@@ -378,6 +410,15 @@ def manifest_from_design(
     nonsensical cap fails loudly here, exactly as the safety kernel
     refuses one at startup -- a manifest must never quietly carry
     an inverted limit.
+
+    The end effector is the fitted hardware's, never the generic
+    default when the caller knows better: an explicit
+    ``end_effector`` wins, then a ``machine_design_hint`` that
+    declares one, then the design's own effectors (a
+    :class:`MachineDesign`'s list, or a built gantry's spool
+    drum + release gate), and only then the default. An explicit
+    end effector must be a non-empty string -- anything else is
+    refused, not silently replaced by the default.
     """
     limits = limits or SafetyLimits()
     cap = limits.max_tool_speed_mm_s
@@ -386,21 +427,37 @@ def manifest_from_design(
             "safety limit max_tool_speed_mm_s must be a positive "
             f"finite number, got {cap!r}"
         )
+    if end_effector is not None:
+        if not isinstance(end_effector, str) or not end_effector.strip():
+            raise ValueError(
+                "end_effector must be a non-empty string, "
+                f"got {end_effector!r}"
+            )
+        end_effector = end_effector.strip()
     params, platform_id, effector_names = _design_parameters(design)
     reach_mm, reach_note = _derive_reach(params)
-    if isinstance(design, GantryDesign) and design.parts:
-        part_ids = {p.part_id for p in design.parts}
-        if {"spool_drum", "release_gate"} <= part_ids:
-            end_effector = DEFAULT_END_EFFECTOR
+    if end_effector is None:
+        hint = (template_data or {}).get("machine_design_hint") or {}
+        hinted = hint.get("end_effector") if isinstance(hint, dict) else None
+        if isinstance(hinted, str) and hinted.strip():
+            end_effector = hinted.strip()
+    if end_effector is None:
+        if isinstance(design, GantryDesign) and design.parts:
+            part_ids = {p.part_id for p in design.parts}
+            if {"spool_drum", "release_gate"} <= part_ids:
+                end_effector = DEFAULT_END_EFFECTOR
+            else:
+                end_effector = ", ".join(
+                    p.name for p in design.parts
+                )
+        elif effector_names:
+            end_effector = ", ".join(effector_names)
         else:
-            end_effector = ", ".join(
-                p.name for p in design.parts
-            )
-    elif effector_names:
-        end_effector = ", ".join(effector_names)
-    else:
-        end_effector = DEFAULT_END_EFFECTOR
+            end_effector = DEFAULT_END_EFFECTOR
     primitives = _primitives_for_end_effector(end_effector)
+    for primitive in _template_primitives(template_data):
+        if primitive not in primitives:
+            primitives.append(primitive)
     return CapabilityManifest(
         platform_id=platform_id,
         reach_mm=reach_mm,

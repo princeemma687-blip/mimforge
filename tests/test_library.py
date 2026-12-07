@@ -12,14 +12,15 @@ rule, 2026-11-26): the library is a set of equals.
   their own tolerance bands, a demonstration-measured table is
   judged identically, and a badly-off table FAILS -- the verdict
   is earned, not automatic.
-- No new practical's specifics leak into core code (the
-  anti-pendulum discipline, generalised).
+- No new practical's specifics leak into core code: core routes
+  on exactly the five known practicals (see the anti-leak test
+  below) and no practical's worked values live in core -- their
+  readings and results are template data.
 """
 
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 import pytest
@@ -131,21 +132,33 @@ def test_static_verification_fails_a_badly_off_table(name):
 
 # ------------------------------------------------------- anti-leak scan
 
+# 2026-12-07 (Stage B2b): the word-leak scan that used to live here
+# forbade "hooke" / "spring" anywhere in core. The owner-ordered
+# per-practical features (B1 apparatus pricing, B2a demo + inspector,
+# B2b variations) route on practical keys by design, so a scan that
+# forbids the keys themselves could not stand. What still holds, and
+# what this test pins: core routes on exactly the five known
+# practicals -- no sixth practical's specifics may be hardcoded --
+# and no practical's worked values live in core. Picker neutrality
+# is enforced by test_picker_opens_neutral_and_creates_only_on_choice.
 
-def _word_leaks(term: str) -> list[str]:
-    hits = []
-    for path in SRC.rglob("*.py"):
-        if "templates" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8").lower()
-        if re.search(r"(?<![a-z])" + re.escape(term) + r"(?![a-z])", text):
-            hits.append(path.name)
-    return hits
+KNOWN_PRACTICAL_KEYS = {"hooke", "moments", "pendulum", "titration", "electrolysis"}
 
 
-@pytest.mark.parametrize("term", ["hooke", "spring"])
-def test_new_practical_terms_do_not_leak_into_core(term):
-    assert _word_leaks(term) == []
+def test_per_practical_core_features_route_only_on_known_keys():
+    from mimforge.blueprint3d import _PRACTICAL_KEYS, _TEMPLATE_KEYS
+    from mimforge.variations import _BUILDERS
+
+    assert set(_PRACTICAL_KEYS.values()) == KNOWN_PRACTICAL_KEYS
+    assert set(_TEMPLATE_KEYS.values()) == KNOWN_PRACTICAL_KEYS
+    assert set(_BUILDERS) == KNOWN_PRACTICAL_KEYS
+
+
+def test_unknown_practical_gets_no_variations():
+    from mimforge.variations import build_variations
+
+    assert build_variations({"practical": {"id": "not-a-practical"}}) is None
+    assert build_variations({}) is None
 
 
 # ------------------------------------------------------ picker neutrality

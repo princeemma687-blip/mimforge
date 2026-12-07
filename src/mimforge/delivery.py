@@ -46,7 +46,7 @@ from .manifest import (
     task_plan_payload,
     validate_task_plan,
 )
-from .models import SafetyLimits
+from .models import MotionPrimitiveType, SafetyLimits
 from .risk import HazardEntry, RiskAssessment
 
 __all__ = [
@@ -57,6 +57,7 @@ __all__ = [
     "assert_specification_ready",
     "bom_payload",
     "build_assessment",
+    "build_task_plan",
     "design_parameters",
     "export_signed_package",
     "fingerprint_design",
@@ -266,7 +267,9 @@ def generate_checked_code(
 
 
 def bom_payload(
-    params: GantryParameters, db: PartsDB | None = None
+    params: GantryParameters,
+    db: PartsDB | None = None,
+    end_effector: str | None = None,
 ) -> dict[str, Any]:
     """The itemised bill of materials for every tier, priced from
     the parts database: each tier's lines (part, quantity, unit
@@ -275,8 +278,11 @@ def bom_payload(
     Design panel renders the same lines, and the exported package
     carries them, so what the teacher sees is what the receiver
     gets. ``db`` lets the caller price from the same (possibly
-    edited) parts database the panel used."""
-    part_ids = build_gantry(params).part_ids
+    edited) parts database the panel used. ``end_effector`` is
+    the fitted hardware's own: a servo gate or a clamp drops the
+    spool drum and release gate lines, exactly as
+    :func:`mimforge.design.build_gantry` drops the parts."""
+    part_ids = build_gantry(params, end_effector=end_effector).part_ids
     db = db if db is not None else PartsDB()
     return {
         tier: bom_to_dict(generate_bom(db, tier, part_ids))
@@ -303,6 +309,117 @@ def package_manifest(
     if manifest is not None:
         return manifest
     return manifest_from_design(params, limits, template_data)
+
+
+def build_task_plan(
+    template_data: dict,
+    manifest: CapabilityManifest,
+    *,
+    title: str | None = None,
+    task_id: str | None = None,
+) -> dict[str, Any]:
+    """The task plan for one template, in the manifest's own
+    vocabulary.
+
+    The steps are the template's own motion primitives, in
+    first-use order across its steps -- so a titration plan
+    says pour / oscillate / read, an electrolysis plan says
+    grasp / hold / read, and a Hooke or moments plan says
+    translate / hold / read -- never the generic
+    translate / hold / release for every practical. Only
+    primitives the manifest actually allows are used: a
+    template primitive the body cannot perform is left out
+    rather than written into a plan the validator would refuse
+    (a manifest built from the same template always allows
+    them all, so nothing is lost in the normal path). A
+    template that declares no primitives at all falls back to
+    the gantry's own translate / hold / release, limited to
+    what the manifest allows.
+
+    A ``translate`` / ``reach`` step carries a target of
+    0.0 mm (the centre of the beam, inside every reach) at
+    100 mm/s (inside every speed cap); every other step
+    carries its action alone. The plan is validated against
+    the manifest before it is returned: an invalid plan
+    raises :class:`DeliveryError` naming every reason, and
+    nothing unvalidated is handed to a caller.
+
+    One honest limit, stated here because the plan schema has
+    no duration field: the electrolysis hold step IS the
+    timed run (the cathode held at the working point for the
+    run's 30 minutes), but the 30 minutes itself is a run
+    parameter, recorded in the plan's title -- the step says
+    "hold", not "hold for 1800 s", because no field in the
+    validated schema can carry a duration."""
+    template_data = template_data if isinstance(template_data, dict) else {}
+    allowed = list(manifest.allowed_primitives)
+    allowed_set = set(allowed)
+    found: list[str] = []
+    steps_data = template_data.get("steps") or []
+    if isinstance(steps_data, list):
+        for step in steps_data:
+            if not isinstance(step, dict):
+                continue
+            for entry in step.get("motion_primitives", []) or []:
+                kind = (
+                    entry.get("type")
+                    if isinstance(entry, dict)
+                    else entry
+                )
+                if not isinstance(kind, str):
+                    continue
+                try:
+                    primitive = MotionPrimitiveType(kind.strip().lower())
+                except ValueError:
+                    continue
+                if (
+                    primitive.value in allowed_set
+                    and primitive.value not in found
+                ):
+                    found.append(primitive.value)
+    if not found:
+        for name in ("translate", "hold", "release"):
+            if name in allowed_set:
+                found.append(name)
+    if not found:
+        raise DeliveryError(
+            "no task plan can be built: the manifest allows no "
+            "motion primitive this template can use "
+            f"(it allows: {', '.join(sorted(allowed_set)) or 'none'})"
+        )
+    speed = min(100.0, float(manifest.max_tool_speed_mm_s))
+    plan_steps: list[dict[str, Any]] = []
+    for action in found:
+        if action == "translate":
+            plan_steps.append(
+                {
+                    "action": "translate",
+                    "target_mm": 0.0,
+                    "speed_mm_s": speed,
+                }
+            )
+        elif action == "reach":
+            plan_steps.append({"action": "reach", "target_mm": 0.0})
+        else:
+            plan_steps.append({"action": action})
+    practical = template_data.get("practical", {}) or {}
+    if title is None:
+        title = str(
+            practical.get("title", "")
+            or template_data.get("template_id", "")
+            or "Task plan"
+        )
+    if task_id is None:
+        template_id = str(template_data.get("template_id", "") or "")
+        task_id = f"{template_id}-run-1" if template_id else "task-plan-1"
+    plan = {"task_id": task_id, "title": title, "steps": plan_steps}
+    valid, reasons = validate_task_plan(plan, manifest)
+    if not valid:
+        raise DeliveryError(
+            "the task plan was refused and was not built: "
+            + "; ".join(reasons)
+        )
+    return plan
 
 
 def package_files(
@@ -350,7 +467,9 @@ def package_files(
     anything is signed, with the specification gate right after it.
     """
     manifest = package_manifest(params, template_data, limits, manifest)
-    bom_data = bom_payload(params, parts_db)
+    bom_data = bom_payload(
+        params, parts_db, end_effector=manifest.end_effector
+    )
 
     def as_json(payload: Any) -> bytes:
         return json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")

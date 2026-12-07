@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 
 from .bom import Bom, BomLine, PartsDB
 from .design import GantryParameters
+from .manifest import DEFAULT_END_EFFECTOR
 
 __all__ = [
     "PanelControl",
@@ -125,16 +126,121 @@ def _line_for(bom: Bom, db: PartsDB, *, cad: str = "", consumable: str = "") -> 
     return None
 
 
+def _apparatus_line_for(bom: Bom, db: PartsDB, key: str) -> BomLine | None:
+    """The tier's BOM line pricing one apparatus item, by key."""
+    for line in bom.lines:
+        part = db.parts.get(line.part_id)
+        if part is not None and part.apparatus_key == key:
+            return line
+    return None
+
+
+# Practical wiring nodes, read off the template's own words:
+# (keyword in the control panel / design-hint text, role, label,
+# plain-words detail, apparatus key whose BOM line names it when
+# the tier carries one). A keyword match here is a claim about
+# the practical's hardware, so each entry names hardware the
+# template itself describes -- nothing is invented for a
+# practical whose hint never mentions it.
+_PRACTICAL_NODE_RULES: tuple[tuple[str, str, str, str, str], ...] = (
+    ("burette", "burette_gate", "BURETTE SERVO GATE",
+     "servo gate works the tap — run, trickle, single drop",
+     "burette"),
+    ("endpoint camera", "endpoint_camera", "ENDPOINT CAMERA",
+     "colour endpoint sensor over the flask", ""),
+    ("swirl", "swirl_station", "SWIRL STATION",
+     "swirls the flask during the titration", ""),
+    ("current control", "dc_supply", "DC POWER SUPPLY",
+     "regulated DC supply, 0–12 V, with ammeter",
+     "dc power supply"),
+    ("current control", "current_control", "CURRENT CONTROL",
+     "rheostat + run timer, holds the current steady", ""),
+)
+
+# Where each practical node is wired: (from_role, to_role, label, kind).
+# A role missing from this table is driven by the controller
+# with a plain "control signal" run.
+_PRACTICAL_RUNS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
+    "burette_gate": (
+        ("carriage", "burette_gate",
+         "mechanical — the gate rides the carriage", "mechanical"),
+        ("controller", "burette_gate",
+         "gate command — run, trickle, single drop", "signal"),
+    ),
+    "endpoint_camera": (
+        ("endpoint_camera", "controller", "colour signal", "signal"),
+    ),
+    "swirl_station": (
+        ("controller", "swirl_station", "swirl drive", "signal"),
+    ),
+    "dc_supply": (
+        ("psu", "dc_supply", "bench feed", "power"),
+        ("controller", "dc_supply", "current setpoint + run timing",
+         "signal"),
+    ),
+    "current_control": (
+        ("dc_supply", "current_control", "current-limited output",
+         "power"),
+        ("current_control", "controller", "current feedback", "signal"),
+    ),
+}
+
+# The spool set's slots on the 100 x 70 canvas: practical nodes
+# take the same three places, so a practical schematic keeps the
+# core layout and never overlaps the core nodes.
+_PRACTICAL_SLOTS: tuple[tuple[float, float, float, float], ...] = (
+    (74.0, 26.0, 22.0, 12.0),
+    (74.0, 48.0, 22.0, 12.0),
+    (47.0, 52.0, 17.0, 12.0),
+)
+
+
+def _practical_nodes(template_data: dict | None) -> list[tuple[str, str, str, str]]:
+    """The practical's own wiring nodes, from its control panel
+    and design hint -- (role, label, detail, apparatus key).
+    Empty for a template that describes no practical hardware
+    of its own: such a machine keeps the spool set."""
+    template_data = template_data if isinstance(template_data, dict) else {}
+    hint = template_data.get("machine_design_hint", {}) or {}
+    if not isinstance(hint, dict):
+        hint = {}
+    words: list[str] = []
+    for source in (
+        hint.get("control_panel") or [],
+        template_data.get("control_panel") or [],
+    ):
+        if isinstance(source, list):
+            words.extend(str(c).lower() for c in source)
+    description = hint.get("description", "")
+    if isinstance(description, str):
+        words.append(description.lower())
+    text = " | ".join(words)
+    found: list[tuple[str, str, str, str]] = []
+    for keyword, role, label, detail, key in _PRACTICAL_NODE_RULES:
+        if keyword in text and all(r != role for r, _, _, _ in found):
+            found.append((role, label, detail, key))
+    return found
+
+
 def build_wiring_diagram(
     params: GantryParameters,
     bom: Bom,
     db: PartsDB | None = None,
+    template_data: dict | None = None,
+    end_effector: str | None = None,
 ) -> WiringDiagram:
     """The machine's wiring, generated for one tier's BOM.
 
     Node names for purchasable things come from the tier's own
     lines; the travel note is computed from the design's
-    parameters, so the schematic follows the design."""
+    parameters, so the schematic follows the design. The
+    practical's own nodes come from its template -- the control
+    panel and design hint name the hardware (a burette servo
+    gate, an endpoint camera, a DC supply), and the spool drum,
+    release gate and timing sensor appear only on a machine
+    that actually carries them: a template with practical nodes
+    of its own, or an end effector other than the spool default,
+    never shows the spool set."""
     db = db if db is not None else PartsDB()
     controller = _line_for(bom, db, consumable="controller-board")
     estop = _line_for(bom, db, consumable="estop-panel")
@@ -162,12 +268,6 @@ def build_wiring_diagram(
                  detail(controller, "controller board"), 47, 30, 17, 12),
         WireNode("carriage", "CARRIAGE",
                  detail(carriage, "travelling carriage"), 74, 4, 22, 12),
-        WireNode("spool", "SPOOL DRUM",
-                 detail(spool, "spool drum"), 74, 26, 22, 12),
-        WireNode("release", "RELEASE ACTUATOR",
-                 detail(release, "release gate actuator"), 74, 48, 22, 12),
-        WireNode("sensor", "TIMING SENSOR",
-                 detail(sensor, "timing sensor"), 47, 52, 17, 12),
     ]
     runs = [
         WireRun("power_inlet", "psu", "bench feed", "power"),
@@ -177,11 +277,42 @@ def build_wiring_diagram(
                 "monitored stop — breaks the drive enable", "safety"),
         WireRun("limits", "controller", "travel-end signals", "signal"),
         WireRun("controller", "carriage", "drive + position", "signal"),
-        WireRun("carriage", "spool",
-                "mechanical — the drum rides the carriage", "mechanical"),
-        WireRun("controller", "release", "release command", "signal"),
-        WireRun("sensor", "controller", "timing pulses", "signal"),
     ]
+    practical = _practical_nodes(template_data)
+    spool_set = not practical and (
+        end_effector is None or end_effector == DEFAULT_END_EFFECTOR
+    )
+    if spool_set:
+        nodes += [
+            WireNode("spool", "SPOOL DRUM",
+                     detail(spool, "spool drum"), 74, 26, 22, 12),
+            WireNode("release", "RELEASE ACTUATOR",
+                     detail(release, "release gate actuator"), 74, 48, 22, 12),
+            WireNode("sensor", "TIMING SENSOR",
+                     detail(sensor, "timing sensor"), 47, 52, 17, 12),
+        ]
+        runs += [
+            WireRun("carriage", "spool",
+                    "mechanical — the drum rides the carriage", "mechanical"),
+            WireRun("controller", "release", "release command", "signal"),
+            WireRun("sensor", "controller", "timing pulses", "signal"),
+        ]
+    else:
+        for (role, label, plain_detail, key), (x, y, w, h) in zip(
+            practical, _PRACTICAL_SLOTS
+        ):
+            line = (
+                _apparatus_line_for(bom, db, key) if key else None
+            )
+            nodes.append(
+                WireNode(role, label, detail(line, plain_detail), x, y, w, h)
+            )
+        for role, _, _, _ in practical:
+            for run in _PRACTICAL_RUNS.get(
+                role,
+                (("controller", role, "control signal", "signal"),),
+            ):
+                runs.append(WireRun(*run))
     notes = [
         "Extra-low voltage only; current-limited supply; "
         "short-circuit cut-off; no mains parts in any tier.",
