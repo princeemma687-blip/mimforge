@@ -116,7 +116,8 @@ def uses_spool_drum(end_effector: str | None) -> bool:
 
 
 def build_gantry(
-    params: GantryParameters, end_effector: str | None = None
+    params: GantryParameters, end_effector: str | None = None,
+    *, include_suspended_load: bool = True,
 ) -> GantryDesign:
     """Build the gantry solid from parameters. Units: mm.
 
@@ -127,7 +128,16 @@ def build_gantry(
     are left out and nothing downstream that derives from the
     parts (BOM, wiring, build steps) can fit them. With no
     end effector stated the gantry is exactly what it was
-    before, so existing callers are unaffected."""
+    before, so existing callers are unaffected.
+
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: the spool drum and
+    release gate are the pendulum release mechanism, and a
+    Hooke / moments / titration / electrolysis machine has no
+    business carrying them -- the practical's own apparatus
+    is the load at the working point. True (the default) keeps
+    the pendulum machine exactly as before, so existing
+    callers are unaffected."""
     from build123d import Box, Cylinder, Pos, Rot
 
     params.validate()
@@ -163,7 +173,7 @@ def build_gantry(
         GantryPart("carriage", "Travelling carriage"),
         GantryPart("sensor_bracket", "Sensor bracket"),
     ]
-    if uses_spool_drum(end_effector):
+    if uses_spool_drum(end_effector) and include_suspended_load:
         spool = Pos(params.carriage_x_mm, 0, spool_z) * Rot(90, 0, 0) * Cylinder(
             params.spool_radius_mm, params.spool_length_mm
         )

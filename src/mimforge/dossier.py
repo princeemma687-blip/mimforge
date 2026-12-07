@@ -238,6 +238,8 @@ def _projection_svg(
     params: GantryParameters,
     projection: str,
     apparatus=None,
+    *,
+    include_suspended_load: bool = True,
 ) -> str:
     """One orthographic drawing of the assembled machine from
     the design's own part placements -- the fallback when no GL
@@ -248,8 +250,14 @@ def _projection_svg(
     front elevation it is drawn in place, labelled by name,
     so the drawing shows the spring, the rule, the burette
     and the cell -- not just the gantry. Other elevations
-    draw the machine alone."""
-    parts = part_layout(params)
+    draw the machine alone.
+
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: the spool drum and
+    release gate leave the drawing with the CAD parts. True
+    (the default) keeps the pendulum drawing exactly as
+    before."""
+    parts = part_layout(params, include_suspended_load=include_suspended_load)
     axis = {"front": (0, 2), "side": (1, 2), "top": (0, 1)}[projection]
     width, height = 560.0, 400.0
     xs, ys = [], []
@@ -368,7 +376,8 @@ def _projection_svg(
 
 
 def _internals_svg(
-    params: GantryParameters, apparatus=None, end_effector=None
+    params: GantryParameters, apparatus=None, end_effector=None,
+    *, include_suspended_load: bool = True,
 ) -> str:
     """The machine taken apart: exploded placements, labelled --
     the dossier form of the app's INTERNALS view.
@@ -380,8 +389,17 @@ def _internals_svg(
     :mod:`mimforge.blueprint3d`): it is listed with the
     machine's parts -- the materials list names it, so the
     internals view draws it -- at its working place, since
-    apparatus is fitted to the bench, not exploded apart."""
-    parts = part_layout(params, end_effector=end_effector)
+    apparatus is fitted to the bench, not exploded apart.
+
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: the spool drum and
+    release gate leave the drawing with the CAD parts. True
+    (the default) keeps the pendulum drawing exactly as
+    before."""
+    parts = part_layout(
+        params, end_effector=end_effector,
+        include_suspended_load=include_suspended_load,
+    )
     width, height = 860.0, 460.0
     label_w = 250.0
     # (name, centre, size) for every drawn item: the exploded
@@ -532,6 +550,7 @@ def machine_image_data_uris(
     use_renderer: bool = True,
     apparatus_parts=None,
     end_effector: str | None = None,
+    include_suspended_load: bool = True,
 ) -> dict[str, str]:
     """The machine from every side, as embeddable data URIs:
     front / side / top rendered by the Stage 1 machine renderer
@@ -551,7 +570,15 @@ def machine_image_data_uris(
     cell. ``end_effector`` is the fitted hardware's own: a
     servo gate or a clamp leaves the spool drum and release
     gate out of the internals drawing, exactly as the CAD
-    does."""
+    does.
+
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: the renders and the
+    drawings lose the suspension line and its load and the
+    spool drum and release gate that work them, so a Hooke
+    front view shows the spring and the masses, not a
+    pendulum bob on a string beside them. True (the default)
+    keeps the pendulum pictures exactly as before."""
     images: dict[str, str] = {}
     rendered = False
     if use_renderer:
@@ -562,6 +589,7 @@ def machine_image_data_uris(
                 renderer = visuals.MachineRenderer(
                     params, width=640, height=480,
                     apparatus=apparatus_parts,
+                    include_suspended_load=include_suspended_load,
                 )
                 try:
                     timeline = visuals.MachineTimeline.rest(params)
@@ -593,13 +621,17 @@ def machine_image_data_uris(
     if not rendered:
         for view in ("front", "side", "top"):
             images[view] = _drawing_uri(
-                _projection_svg(params, view, apparatus=apparatus_parts)
+                _projection_svg(
+                    params, view, apparatus=apparatus_parts,
+                    include_suspended_load=include_suspended_load,
+                )
             )
     images["internals"] = _drawing_uri(
         _internals_svg(
             params,
             apparatus=apparatus_parts,
             end_effector=end_effector,
+            include_suspended_load=include_suspended_load,
         )
     )
     return images
@@ -786,6 +818,8 @@ def _derive_manifest(
     params: GantryParameters | None,
     template_data: dict,
     end_effector: str | None = None,
+    *,
+    include_suspended_load: bool = True,
 ) -> dict[str, Any] | None:
     """The manifest for this design, derived from its own
     dimensions and the project's SafetyLimits defaults -- local
@@ -793,7 +827,11 @@ def _derive_manifest(
     nothing to derive from. ``end_effector`` is the fitted
     hardware's own: without it the derived manifest carries
     the gantry's spool default, even for a servo-gate or clamp
-    machine."""
+    machine. ``include_suspended_load`` is False for a machine
+    whose practical hangs no suspended load: with no end
+    effector declared, the derived manifest then states "none
+    fitted" instead of the spool default -- the machine it
+    describes carries no spool drum and release gate."""
     if params is None:
         return None
     try:
@@ -801,6 +839,7 @@ def _derive_manifest(
             manifest_from_design(
                 params, SafetyLimits(), template_data,
                 end_effector=end_effector,
+                include_suspended_load=include_suspended_load,
             )
         )
     except Exception:
@@ -841,11 +880,21 @@ def build_specification(
     template_data = template_data if isinstance(template_data, dict) else {}
     tier_boms = tier_boms if isinstance(tier_boms, dict) else {}
     supplied_manifest = _manifest_dict(manifest)
-    derived_manifest = (
-        None
-        if supplied_manifest is not None
-        else _derive_manifest(params, template_data)
-    )
+    if supplied_manifest is not None:
+        derived_manifest = None
+    else:
+        # Whether this practical hangs a suspended load: the
+        # derived manifest is the same one the blueprint shows,
+        # so a Hooke / moments machine states "none fitted"
+        # instead of the spool default here too.
+        from .blueprint3d import includes_suspended_load
+
+        derived_manifest = _derive_manifest(
+            params, template_data,
+            include_suspended_load=includes_suspended_load(
+                template_data
+            ),
+        )
     manifest_data = supplied_manifest or derived_manifest
 
     spec: dict[str, Any] = {}
@@ -1331,15 +1380,24 @@ def build_dossier_html(
     platform = str(template_data.get("platform_id") or PLATFORM_ID)
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+    # Whether this practical hangs a suspended load: a
+    # pendulum machine renders one; a Hooke / moments /
+    # titration / electrolysis machine must not.
+    from .blueprint3d import includes_suspended_load
+
+    suspended = includes_suspended_load(template_data)
+
     if images is None:
         images = machine_image_data_uris(
             params,
             apparatus_parts=apparatus_parts,
             end_effector=end_effector,
+            include_suspended_load=suspended,
         )
     plan: AssemblyPlan = build_assembly_plan(
         params, assembly_tier, db=db,
         template_data=template_data, end_effector=end_effector,
+        include_suspended_load=suspended,
     )
     wiring = build_wiring_diagram(
         params, tier_boms[assembly_tier], db=db,
@@ -1421,7 +1479,12 @@ def build_dossier_html(
         signoff = "NOT SIGNED — EXPORT STAYS CLOSED"
 
     # -- controller code: summary + the checked source itself.
-    params_data = design_parameters(params)
+    #    The design-parameters table lists the fitted machine's
+    #    dimensions only: a machine with no suspended load lists
+    #    no spool dimensions, exactly as the blueprint's table.
+    params_data = design_parameters(
+        params, include_suspended_load=suspended
+    )
     params_rows = "".join(
         f"<tr><td>{_esc(key)}</td><td>{_esc(value)}</td></tr>"
         for key, value in sorted(params_data.items())

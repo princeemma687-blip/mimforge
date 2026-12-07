@@ -15,6 +15,7 @@ import pytest
 from mimforge.perception import (
     ColourPrompt,
     IngestError,
+    TrackResult,
     analyse_periodic,
     period_from_crossings,
     probe_video,
@@ -91,6 +92,38 @@ def test_periodic_analysis_rejects_flat_track():
     y = np.zeros_like(t)
     with pytest.raises(ValueError):
         period_from_crossings(upward_crossing_times(t, y))
+
+
+def _square_wave_track(n_upward: int) -> TrackResult:
+    """A track whose x values step between -1 and +1, crossing
+    its equilibrium (0) upward exactly ``n_upward`` times: each
+    [-1, -1, +1, +1] block contributes one upward crossing, 4 s
+    after the previous one."""
+    block = np.array([-1.0, -1.0, 1.0, 1.0])
+    values = np.concatenate([block] * n_upward)
+    times = np.arange(values.size, dtype=float)
+    return TrackResult(
+        times=times, xs=values, ys=np.zeros_like(values),
+        fps=1.0, frames_total=values.size, frames_tracked=values.size,
+    )
+
+
+def test_periodic_analysis_refuses_two_crossings():
+    """Stage D: the grey colour track's x axis reported a 28.903 s
+    'period' from 2 crossings -- a single interval presented as a
+    period, with both half-run estimates the same number. Two
+    crossings refuse, so the import records no period at all
+    instead of carrying a junk period forward as if measured."""
+    with pytest.raises(ValueError):
+        analyse_periodic(_square_wave_track(2), axis="x")
+
+
+def test_periodic_analysis_accepts_three_crossings():
+    """Three crossings (two intervals) still yield a period: the
+    guard refuses only the case that cannot establish one."""
+    analysis = analyse_periodic(_square_wave_track(3), axis="x")
+    assert analysis.mean_period_s == pytest.approx(4.0)
+    assert analysis.n_crossings == 3
 
 
 # ------------------------------------------- full spec audit (2026-11-26)

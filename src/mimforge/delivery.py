@@ -193,12 +193,28 @@ def assert_specification_ready(spec: Any) -> None:
 # ------------------------------------------------------------------ code
 
 
-def design_parameters(params: GantryParameters) -> dict[str, Any]:
-    """The design's numeric parameters as plain data for codegen."""
+def design_parameters(
+    params: GantryParameters, *, include_suspended_load: bool = True
+) -> dict[str, Any]:
+    """The design's numeric parameters as plain data for codegen.
+
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: the spool's dimensions
+    describe a part that machine does not carry, so they leave
+    the dump with the part -- a Hooke dump must not list a spool
+    radius and length for a drum that was never fitted. True
+    (the default) keeps the pendulum dump and every existing
+    caller exactly as before. The shared
+    :class:`GantryParameters` defaults are untouched: the
+    pendulum path still carries its own spool dimensions.
+    """
     data = asdict(params)
     low, high = data.pop("suspension_range_mm")
     data["suspension_low_mm"] = low
     data["suspension_high_mm"] = high
+    if not include_suspended_load:
+        data.pop("spool_radius_mm", None)
+        data.pop("spool_length_mm", None)
     return data
 
 
@@ -234,16 +250,26 @@ class CodeBundle:
 
 
 def generate_checked_code(
-    template_data: dict, params: GantryParameters
+    template_data: dict, params: GantryParameters,
+    *, include_suspended_load: bool = True,
 ) -> CodeBundle:
     """Generate both artefacts and run the allow-list check on each.
 
     Raises :class:`DeliveryError` naming every violation when either
     artefact fails -- failing code is never handed to the caller as
     usable output.
+
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: the generated controller's
+    embedded parameter dump then carries no spool dimensions,
+    exactly as the document's design-parameters table carries
+    none -- the dump describes the fitted machine, not the
+    generic gantry. True (the default) keeps every existing
+    caller exactly as before.
     """
     controller = generate_controller(
-        template_data, design_parameters(params)
+        template_data,
+        design_parameters(params, include_suspended_load=include_suspended_load),
     )
     panel = generate_control_panel(template_data)
     bundle = CodeBundle(
@@ -252,7 +278,10 @@ def generate_checked_code(
         controller_report=check_source(controller, "controller"),
         panel_report=check_source(panel, "panel"),
         qnx_files=generate_qnx_control_package(
-            template_data, design_parameters(params)
+            template_data,
+            design_parameters(
+                params, include_suspended_load=include_suspended_load
+            ),
         ),
     )
     if not bundle.passed:

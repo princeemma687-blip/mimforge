@@ -107,6 +107,13 @@ _END_EFFECTOR_PRIMITIVES: tuple[tuple[str, MotionPrimitiveType], ...] = (
 #: the spool drum and release gate are among the designed parts).
 DEFAULT_END_EFFECTOR = "spool drum and release gate"
 
+#: What the manifest declares when the design fits no end
+#: effector at all: no part name is invented -- the blueprint's
+#: "anything not stated here is not known, not guessed"
+#: discipline forbids guessing one, so the absence is stated
+#: plainly instead.
+NO_END_EFFECTOR = "none fitted"
+
 
 def _primitives_for_end_effector(end_effector: str) -> list[MotionPrimitiveType]:
     """The primitives this body can perform, from its end effector."""
@@ -401,6 +408,8 @@ def manifest_from_design(
     limits: Optional[SafetyLimits] = None,
     template_data: Optional[dict] = None,
     end_effector: Optional[str] = None,
+    *,
+    include_suspended_load: bool = True,
 ) -> CapabilityManifest:
     """Build the manifest for one designed machine body.
 
@@ -419,6 +428,15 @@ def manifest_from_design(
     drum + release gate), and only then the default. An explicit
     end effector must be a non-empty string -- anything else is
     refused, not silently replaced by the default.
+
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: when nothing declares an
+    end effector and the machine carries none, the manifest
+    states "none fitted" instead of the spool default -- a Hooke
+    or moments bench has no spool drum and release gate, so
+    naming them would claim hardware the machine does not
+    carry. True (the default) keeps the pendulum machine and
+    every existing caller exactly as before.
     """
     limits = limits or SafetyLimits()
     cap = limits.max_tool_speed_mm_s
@@ -446,12 +464,16 @@ def manifest_from_design(
             part_ids = {p.part_id for p in design.parts}
             if {"spool_drum", "release_gate"} <= part_ids:
                 end_effector = DEFAULT_END_EFFECTOR
+            elif not include_suspended_load:
+                end_effector = NO_END_EFFECTOR
             else:
                 end_effector = ", ".join(
                     p.name for p in design.parts
                 )
         elif effector_names:
             end_effector = ", ".join(effector_names)
+        elif not include_suspended_load:
+            end_effector = NO_END_EFFECTOR
         else:
             end_effector = DEFAULT_END_EFFECTOR
     primitives = _primitives_for_end_effector(end_effector)

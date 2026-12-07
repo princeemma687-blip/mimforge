@@ -1545,12 +1545,25 @@ class PeriodicAnalysis:
 
 def analyse_periodic(track: TrackResult, axis: str = "x") -> PeriodicAnalysis:
     """Period of a roughly periodic 1-D track about its equilibrium
-    (midpoint of the track's extremes)."""
+    (midpoint of the track's extremes).
+
+    A single interval cannot establish a period: with two upward
+    crossings there is only one interval, and the two half-run
+    estimates would both be that same interval -- a fake
+    agreement, not a measurement. At least three crossings (two
+    intervals) are required; fewer raise ValueError, and the
+    import path records no period at all rather than carrying a
+    junk period forward as if measured."""
     values = track.xs if axis == "x" else track.ys
     if values.size < 4:
         raise ValueError("track too short for periodic analysis")
     equilibrium = 0.5 * (float(values.max()) + float(values.min()))
     crossings = upward_crossing_times(track.times, values - equilibrium)
+    if crossings.size < 3:
+        raise ValueError(
+            "fewer than three upward crossings: one interval cannot "
+            "establish a period"
+        )
     period, intervals = period_from_crossings(crossings)
     first_half, second_half = split_period_estimates(intervals)
     return PeriodicAnalysis(

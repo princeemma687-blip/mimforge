@@ -207,6 +207,7 @@ def build_assembly_plan(
     design: GantryDesign | None = None,
     template_data: dict | None = None,
     end_effector: str | None = None,
+    include_suspended_load: bool = True,
 ) -> AssemblyPlan:
     """Generate the coupling sequence for one design at one tier.
 
@@ -230,11 +231,22 @@ def build_assembly_plan(
     build_gantry`), the coupling sequence drops those two steps
     and renumbers the rest 1..N -- a titration build never fits
     a spool drum. With no end effector stated the sequence is
-    exactly the nine gantry steps, as before."""
+    exactly the nine gantry steps, as before.
+
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: the spool drum and
+    release gate steps leave the sequence with the parts, so a
+    Hooke build never fits a pendulum release mechanism. True
+    (the default) keeps the pendulum sequence exactly as
+    before. A caller-supplied ``design`` already carries its
+    own parts, so the flag only shapes the gantry built here."""
     design = (
         design
         if design is not None
-        else build_gantry(params, end_effector=end_effector)
+        else build_gantry(
+            params, end_effector=end_effector,
+            include_suspended_load=include_suspended_load,
+        )
     )
     ordered = tuple(
         dataclasses.replace(entry, order=index + 1)

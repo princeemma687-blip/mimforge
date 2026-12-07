@@ -43,6 +43,7 @@ knows what the machine carries or what practical it serves.
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -54,11 +55,14 @@ __all__ = [
     "THREE_REVISION",
     "bench_footprint_mm",
     "check_robot_placement",
+    "default_camera_home_mm",
     "demo_spec_for_template",
+    "includes_suspended_load",
     "inspector_compute",
     "inspector_spec_for_template",
     "INSPECTOR_SCRIPT",
     "robot_base_footprint_mm",
+    "robot_face_azimuth_rad",
     "scene_spec_from_params",
     "three_js_assets",
 ]
@@ -401,6 +405,91 @@ def practical_key_for_template(template_data) -> str | None:
     )
 
 
+def includes_suspended_load(template_data) -> bool:
+    """Whether this template's machine hangs a suspended
+    load: True for the pendulum and for any template that is
+    not one of the five known practicals -- the generic
+    gantry IS a pendulum-style machine, and an unknown caller
+    keeps exactly what it had. False for Hooke, moments,
+    titration and electrolysis, whose own apparatus is the
+    load at the working point: a Hooke bench must not carry a
+    pendulum bob on a string beside its spring, and a
+    titration bench must not carry a spool drum and release
+    gate. The pendulum keeps all four parts; the other four
+    lose the suspension line, the suspended mass, the spool
+    drum and the release gate -- in the scene, the CAD, the
+    BOM, the build steps, the wiring and the pictures alike,
+    because every one of those derives from this one answer."""
+    key = practical_key_for_template(template_data)
+    return key is None or key == "pendulum"
+
+
+#: The default ISO camera's obliquity off the robot's face
+#: azimuth, in radians. The camera sits this far around the
+#: machine from the direction the face points, so the bench
+#: -- which spans the same axis the face points along -- stays
+#: readable instead of edge-on: an exact match would put the
+#: camera on the face axis itself, where the two uprights
+#: collapse onto each other and the span stops reading. At
+#: 0.65 rad (about 37 deg) off the face normal the visor and
+#: eyes are plainly visible while the span still reads -- the
+#: direct builds could match exactly only because their head
+#: yaw turns their faces diagonal; this robot's face is
+#: exactly -X, so the obliquity is the honest form of the
+#: same fix, and the screenshots are the proof either way.
+_CAMERA_FACE_OBLIQUITY_RAD = 0.65
+
+
+def robot_face_azimuth_rad(spec: dict) -> float | None:
+    """The azimuth the robot teacher's face points, in
+    radians, in the scene script's world frame -- atan2(x, z)
+    of the visor's offset from the head's centre, with the
+    design frame's Y depth mapped to world -Z (the scene
+    group's -90 deg X rotation). The face is the visor: the
+    head's -X face, so a scene whose visor sits -X of its
+    head reads -pi/2. None when the spec carries no head and
+    visor to read it from."""
+    robot = spec.get("robot_parts") or []
+    head = next(
+        (p for p in robot if p.get("name") == "Robot — Head"), None
+    )
+    visor = next(
+        (p for p in robot if p.get("name") == "Robot — Visor"), None
+    )
+    if head is None or visor is None:
+        return None
+    dx = float(visor["position_mm"][0]) - float(head["position_mm"][0])
+    dy = float(visor["position_mm"][1]) - float(head["position_mm"][1])
+    if dx == 0.0 and dy == 0.0:
+        return None
+    return math.atan2(dx, -dy)
+
+
+def default_camera_home_mm(spec: dict) -> list[float]:
+    """The default ISO camera position for the scene script,
+    in millimetres in the script's world frame (X span, Y up,
+    Z depth): on the side the robot teacher's face points,
+    at the face azimuth plus the ISO obliquity, at the same
+    horizontal distance and height the old fixed home used --
+    so the framing of the whole machine does not move, only
+    the side it is seen from. Without a face to read, it is
+    exactly the old home (span * 0.95, height * 1.05,
+    depth * 2.4 + span * 0.55)."""
+    overall = spec["overall_mm"]
+    span, depth, height = (float(v) for v in overall)
+    dist_h = math.hypot(span * 0.95, depth * 2.4 + span * 0.55)
+    face = robot_face_azimuth_rad(spec)
+    if face is None:
+        azimuth = math.atan2(span * 0.95, depth * 2.4 + span * 0.55)
+    else:
+        azimuth = face + _CAMERA_FACE_OBLIQUITY_RAD
+    return [
+        dist_h * math.sin(azimuth),
+        height * 1.05,
+        dist_h * math.cos(azimuth),
+    ]
+
+
 def _spec_part(spec: dict, name: str) -> dict | None:
     """One scene part by name, machine or apparatus."""
     for part in spec.get("parts", []) + spec.get("apparatus_parts", []):
@@ -436,13 +525,11 @@ def _demo_hooke(template_data: dict, spec: dict) -> dict | None:
     spring = _spec_part(spec, "Spring")
     pointer = _spec_part(spec, "Pointer")
     masses = _spec_part(spec, "Slotted masses")
-    mass = _spec_part(spec, "Suspended mass")
     if (
         not rows
         or spring is None
         or pointer is None
         or masses is None
-        or mass is None
     ):
         return None
     readings = []
@@ -462,13 +549,16 @@ def _demo_hooke(template_data: dict, spec: dict) -> dict | None:
     spring_pos = [float(v) for v in spring["position_mm"]]
     pointer_pos = [float(v) for v in pointer["position_mm"]]
     masses_pos = [float(v) for v in masses["position_mm"]]
-    mass_pos = [float(v) for v in mass["position_mm"]]
     working = [float(v) for v in spec["robot_pose"]["target_mm"]]
     masses_top = masses_pos[2] + float(masses["size_mm"][2]) / 2.0
 
     def state(extension_mm: float, loads: int):
         scale_z = max(0.02, loads / 5.0)
-        mass_z = mass_pos[2] - extension_mm
+        # The load at the working point is the practical's own
+        # slotted masses, not a suspended mass: the stack grows
+        # down from the spring's lower end as loads are added,
+        # and the whole stack descends with the extension, so
+        # it stays hung from the spring at every load.
         return {
             "Spring": {
                 "scale": [1.0, 1.0, 1.0 + extension_mm / spring_len],
@@ -490,17 +580,9 @@ def _demo_hooke(template_data: dict, spec: dict) -> dict | None:
                 "position_mm": [
                     masses_pos[0],
                     masses_pos[1],
-                    masses_top - 45.0 * scale_z,
+                    masses_top - extension_mm - 45.0 * scale_z,
                 ],
             },
-            "Suspended mass": {
-                "position_mm": [
-                    mass_pos[0],
-                    mass_pos[1],
-                    mass_z,
-                ]
-            },
-            "Suspension line": {"line_to_mm": [mass_pos[0], mass_pos[1], mass_z]},
         }, [working[0], working[1], working[2] - extension_mm]
 
     steps = []
@@ -1408,10 +1490,10 @@ def scene_spec_from_params(
     It also carries ``robot_parts``: the robot teacher, from
     the ONE robot definition in :mod:`mimforge.robot_model`,
     posed doing the design's task. The pose source is the
-    design's suspended-load working point at the mid
-    suspension length (the rest state): the target is the
-    suspended load's centre in metres, ``(carriage_x, 0,
-    height - mid_suspension_length)``, solved with
+    design's working point at the mid suspension length (the
+    rest state): the target is the working point in metres,
+    ``(carriage_x, 0, height - mid_suspension_length)``,
+    solved with
     :func:`mimforge.visuals.solve_robot_pose` at action
     ``"hold"`` with the gripper nearly closed
     (``grip_open`` 0.15) -- the robot is holding the load at
@@ -1436,6 +1518,22 @@ def scene_spec_from_params(
     ``demo`` key (see :func:`demo_spec_for_template`) -- the
     demo animation for the scene script, built from the
     template's worked data and this spec's own geometry.
+    It also decides whether the machine hangs a suspended
+    load (see :func:`includes_suspended_load`): the pendulum
+    keeps the suspension line, the suspended mass, the spool
+    drum and the release gate; the other four practicals lose
+    all four -- their own apparatus is the load at the
+    working point. The robot's wrist target never moves with
+    that decision: it is the design's working point, not the
+    mass part, so ``robot_pose`` still records the same
+    coordinates and the wrist still lands on them.
+
+    The spec also carries ``camera_home_mm``: the default ISO
+    camera position for the scene script, on the side the
+    robot teacher's face points (see
+    :func:`default_camera_home_mm`) -- the old fixed home
+    looked at the back of the robot's head, so the visor and
+    eyes were never visible in the default view.
     """
     params.validate()
     # The robot's base must stand clear of the bench: a design
@@ -1443,6 +1541,7 @@ def scene_spec_from_params(
     # with a plain-words reason, rather than drawn -- and built
     # -- standing through the bench top.
     check_robot_placement(params)
+    suspended = includes_suspended_load(template_data)
     s = float(params.section_mm)
     half_span = float(params.span_mm) / 2.0
     upright_x = half_span - s / 2.0
@@ -1487,31 +1586,18 @@ def scene_spec_from_params(
              float(params.carriage_height_mm)),
             (cx, 0.0, h - float(params.carriage_height_mm) / 2.0),
         ),
-        # The spool drum's axis runs along Y (depth), as in
-        # ``design.build_gantry``'s rotated cylinder and the
-        # render model's cylinder: its size is therefore
-        # (diameter, length, diameter). A servo gate or a clamp
-        # replaces the spool drum and release gate (see
-        # ``design.uses_spool_drum``), so those two parts are
-        # left out of the scene for such a machine.
-        _part(
-            "sensor_bracket", "Sensor bracket",
-            (_SENSOR_SIZE_X_MM, s, _SENSOR_SIZE_Z_MM),
-            (half_span - s - _SENSOR_INSET_MM, 0.0, h / 2.0),
-        ),
-        _part(
-            "suspension_line", "Suspension line",
-            (_LINE_DIAMETER_MM, _LINE_DIAMETER_MM, length),
-            (cx, 0.0, pivot_z - length / 2.0),
-        ),
-        _part(
-            "suspended_mass", "Suspended mass",
-            (_MASS_DIAMETER_MM, _MASS_DIAMETER_MM, _MASS_DIAMETER_MM),
-            (cx, 0.0, pivot_z - length),
-        ),
     ]
-    if uses_spool_drum(end_effector):
-        parts[6:6] = [
+    # The spool drum's axis runs along Y (depth), as in
+    # ``design.build_gantry``'s rotated cylinder and the
+    # render model's cylinder: its size is therefore
+    # (diameter, length, diameter). A servo gate or a clamp
+    # replaces the spool drum and release gate (see
+    # ``design.uses_spool_drum``) -- and so does a practical
+    # with no suspended load: the drum and gate are the
+    # pendulum release mechanism, and a Hooke / moments /
+    # titration / electrolysis machine carries neither.
+    if uses_spool_drum(end_effector) and suspended:
+        parts += [
             _part(
                 "spool_drum", "Spool drum",
                 (2.0 * float(params.spool_radius_mm),
@@ -1524,9 +1610,37 @@ def scene_spec_from_params(
                 _GATE_SIZE_MM, (cx, 0.0, gate_z),
             ),
         ]
-    # The robot, posed holding the suspended load at its
-    # working point (see the docstring): the load centre at the
-    # mid suspension length, straight below the carriage.
+    parts.append(
+        _part(
+            "sensor_bracket", "Sensor bracket",
+            (_SENSOR_SIZE_X_MM, s, _SENSOR_SIZE_Z_MM),
+            (half_span - s - _SENSOR_INSET_MM, 0.0, h / 2.0),
+        ),
+    )
+    # The suspension line and the suspended mass belong to the
+    # pendulum alone. Every other practical's load at the
+    # working point is its own apparatus -- the spring's
+    # slotted masses, the rule's masses, the flask, the
+    # cathode -- so a line and a cyan cube hanging beside them
+    # would read as a pendulum the machine was never built to
+    # demonstrate. The wrist target below stays at the same
+    # working-point coordinates either way.
+    if suspended:
+        parts += [
+            _part(
+                "suspension_line", "Suspension line",
+                (_LINE_DIAMETER_MM, _LINE_DIAMETER_MM, length),
+                (cx, 0.0, pivot_z - length / 2.0),
+            ),
+            _part(
+                "suspended_mass", "Suspended mass",
+                (_MASS_DIAMETER_MM, _MASS_DIAMETER_MM, _MASS_DIAMETER_MM),
+                (cx, 0.0, pivot_z - length),
+            ),
+        ]
+    # The robot, posed holding the working point (see the
+    # docstring): the load centre at the mid suspension
+    # length, straight below the carriage.
     layout = robot_layout(params)
     target_m = (cx / 1000.0, 0.0, (h - length) / 1000.0)
     pose = solve_robot_pose(layout, target_m, 0.15, "hold")
@@ -1548,6 +1662,11 @@ def scene_spec_from_params(
         ],
         "units": "mm",
     }
+    # The default ISO camera, on the side the robot teacher's
+    # face points -- the scene script reads this instead of
+    # the old fixed home, which looked at the back of the
+    # robot's head.
+    spec["camera_home_mm"] = default_camera_home_mm(spec)
     apparatus = _apparatus_parts(
         scene_props,
         {

@@ -239,8 +239,12 @@ def build_wiring_diagram(
     gate, an endpoint camera, a DC supply), and the spool drum,
     release gate and timing sensor appear only on a machine
     that actually carries them: a template with practical nodes
-    of its own, or an end effector other than the spool default,
-    never shows the spool set."""
+    of its own, an end effector other than the spool default,
+    or a practical with no suspended load never shows the
+    spool set -- a Hooke bench's wiring must not name a
+    pendulum release mechanism its machine does not carry."""
+    from .blueprint3d import includes_suspended_load
+
     db = db if db is not None else PartsDB()
     controller = _line_for(bom, db, consumable="controller-board")
     estop = _line_for(bom, db, consumable="estop-panel")
@@ -279,8 +283,13 @@ def build_wiring_diagram(
         WireRun("controller", "carriage", "drive + position", "signal"),
     ]
     practical = _practical_nodes(template_data)
-    spool_set = not practical and (
-        end_effector is None or end_effector == DEFAULT_END_EFFECTOR
+    spool_set = (
+        not practical
+        and includes_suspended_load(template_data)
+        and (
+            end_effector is None
+            or end_effector == DEFAULT_END_EFFECTOR
+        )
     )
     if spool_set:
         nodes += [

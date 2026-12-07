@@ -2571,8 +2571,13 @@ class MainWindow(QMainWindow):
             panel.set_status("OPEN A PROJECT FIRST")
             return None
         try:
+            from ..blueprint3d import includes_suspended_load
+
             bundle = delivery.generate_checked_code(
-                self.current_template_data, self.current_params()
+                self.current_template_data, self.current_params(),
+                include_suspended_load=includes_suspended_load(
+                    self.current_template_data
+                ),
             )
         except delivery.DeliveryError as exc:
             panel.show_code_failure(str(exc))
@@ -2622,6 +2627,7 @@ class MainWindow(QMainWindow):
         when a polish pass supplied it."""
         manifest = None
         try:
+            from ..blueprint3d import includes_suspended_load
             from ..manifest import manifest_from_design
             from ..models import SafetyLimits
 
@@ -2629,6 +2635,9 @@ class MainWindow(QMainWindow):
                 self.current_params(),
                 SafetyLimits(),
                 self.current_template_data,
+                include_suspended_load=includes_suspended_load(
+                    self.current_template_data
+                ),
             )
         except Exception:
             # The blueprint derives the manifest itself when the
@@ -2727,8 +2736,13 @@ class MainWindow(QMainWindow):
             )
             return None
         try:
+            from ..blueprint3d import includes_suspended_load
+
             bundle = delivery.generate_checked_code(
-                self.current_template_data, self.current_params()
+                self.current_template_data, self.current_params(),
+                include_suspended_load=includes_suspended_load(
+                    self.current_template_data
+                ),
             )
         except delivery.DeliveryError:
             panel.set_status(
@@ -2775,8 +2789,13 @@ class MainWindow(QMainWindow):
             panel.set_status("OPEN A PROJECT FIRST")
             return None
         try:
+            from ..blueprint3d import includes_suspended_load
+
             bundle = delivery.generate_checked_code(
-                self.current_template_data, self.current_params()
+                self.current_template_data, self.current_params(),
+                include_suspended_load=includes_suspended_load(
+                    self.current_template_data
+                ),
             )
         except delivery.DeliveryError:
             panel.set_status(

@@ -955,7 +955,8 @@ class PartPlacement:
 
 
 def part_layout(
-    params: GantryParameters, end_effector: str | None = None
+    params: GantryParameters, end_effector: str | None = None,
+    *, include_suspended_load: bool = True,
 ) -> list[PartPlacement]:
     """Placements for the platform's parts, mirroring the solids
     ``design.build_gantry`` fuses (same ids, same names, same
@@ -967,7 +968,13 @@ def part_layout(
     so those two placements are left out exactly as
     ``build_gantry`` leaves the solids out. With no end
     effector stated the layout is exactly what it was before,
-    so existing callers are unaffected."""
+    so existing callers are unaffected.
+
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: the spool drum and
+    release gate are the pendulum release mechanism, so they
+    leave the layout with the CAD parts. True (the default)
+    keeps the pendulum layout exactly as before."""
     from .design import uses_spool_drum
 
     params.validate()
@@ -1004,7 +1011,7 @@ def part_layout(
                (params.carriage_width_mm, s, params.carriage_height_mm),
                (0, spread, spread / 2)),
     ]
-    if uses_spool_drum(end_effector):
+    if uses_spool_drum(end_effector) and include_suspended_load:
         parts += [
             placed("spool_drum", "Spool drum",
                    (cx, 0, spool_z),
@@ -1126,20 +1133,13 @@ _RENDER_XML = """<mujoco model="mimforge_machine_view">
             pos="0 0 {carriage_z}" material="teal"/>
       <body pos="0 0 {spool_z}">
         <joint name="spool_rot" type="hinge" axis="0 1 0"/>
-        <geom type="cylinder" size="{spool_radius} {spool_half_length}"
-              euler="1.5707963 0 0" material="brass"/>
-      </body>
+{spool_geom}      </body>
       <body pos="0 0 {gate_z}">
         <joint name="gate_x" type="slide" axis="1 0 0" range="0 0.06"/>
-        <geom type="box" size="0.015 0.01 0.01" material="red"/>
-      </body>
+{gate_geom}      </body>
       <body pos="0 0 {pivot_z}">
         <joint name="swing" type="hinge" axis="0 1 0" range="-1.2 1.2"/>
-        <geom name="line" type="cylinder" size="0.0016 {line_half}"
-              pos="0 0 -{line_half}" material="line_mat"/>
-        <geom name="mass" type="sphere" size="0.021"
-              pos="0 0 -{length}" material="cyan_glow"/>
-      </body>
+{suspension_geoms}      </body>
     </body>
     <body name="robot" pos="{robot_x} {robot_y} 0">
       <!-- Wheeled base, from robot_proportions: two Y-axis wheels
@@ -1265,6 +1265,7 @@ def build_render_xml(
     *,
     length_m: float,
     apparatus=None,
+    include_suspended_load: bool = True,
 ) -> str:
     """The render model for one design at one suspension length.
 
@@ -1278,7 +1279,18 @@ def build_render_xml(
     :mod:`mimforge.blueprint3d`) as static geoms, so the
     drawing sheet's renders show the spring, the rule, the
     burette and the cell -- not just the gantry. With none,
-    the model is exactly what it was before."""
+    the model is exactly what it was before.
+
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: the suspension line and
+    its load, and the spool drum and release gate that work
+    them, leave the picture -- a Hooke bench must not render
+    a pendulum bob on a string beside its spring, and a
+    titration bench must not render a spool drum. The swing
+    body's joint stays (the model's joint layout, and the
+    renderer's qpos indices, never move), only the four geoms
+    go. True (the default) keeps the pendulum render exactly
+    as before, so existing callers are unaffected."""
     params.validate()
     if length_m <= 0:
         raise ValueError("suspension length must be positive")
@@ -1410,6 +1422,41 @@ def build_render_xml(
         pivot_z=height_m,
         line_half=length_m / 2.0,
         length=length_m,
+        spool_geom=(
+            f'        <geom type="cylinder" size="'
+            f"{params.spool_radius_mm / 1000.0} "
+            f"{params.spool_length_mm / 2000.0}"
+            '"\n'
+            '              euler="1.5707963 0 0" material="brass"/>\n'
+            if include_suspended_load
+            # A body with no geom has no mass: without this the
+            # model fails to load ("mass and inertia of moving
+            # bodies must be larger than mjMINVAL"). The spool
+            # body keeps its joint and its place in the qpos
+            # layout, with a negligible stated inertia and
+            # nothing to draw.
+            else '        <inertial pos="0 0 0" mass="0.001" '
+                 'diaginertia="1e-6 1e-6 1e-6"/>\n'
+        ),
+        gate_geom=(
+            '        <geom type="box" size="0.015 0.01 0.01" '
+            'material="red"/>\n'
+            if include_suspended_load
+            else '        <inertial pos="0 0 0" mass="0.001" '
+                 'diaginertia="1e-6 1e-6 1e-6"/>\n'
+        ),
+        suspension_geoms=(
+            f'        <geom name="line" type="cylinder" size="0.0016 '
+            f"{length_m / 2.0}"
+            '"\n'
+            f'              pos="0 0 -{length_m / 2.0}" '
+            'material="line_mat"/>\n'
+            '        <geom name="mass" type="sphere" size="0.021"\n'
+            f'              pos="0 0 -{length_m}" material="cyan_glow"/>\n'
+            if include_suspended_load
+            else '        <inertial pos="0 0 0" mass="0.001" '
+                 'diaginertia="1e-6 1e-6 1e-6"/>\n'
+        ),
         apparatus_materials=_apparatus_materials_xml(apparatus),
         apparatus_geoms=_apparatus_geoms_xml(apparatus),
     )
@@ -1521,6 +1568,7 @@ class MachineRenderer:
         length_m: float | None = None,
         show_robot: bool = True,
         apparatus=None,
+        include_suspended_load: bool = True,
     ) -> None:
         _ensure_gl_backend()
         import mujoco
@@ -1528,11 +1576,13 @@ class MachineRenderer:
         self._mujoco = mujoco
         self.params = params
         self._show_robot = bool(show_robot)
+        self._include_suspended_load = bool(include_suspended_load)
         if length_m is None:
             low, high = params.suspension_range_mm
             length_m = (low + high) / 2000.0
         xml = build_render_xml(
-            params, length_m=length_m, apparatus=apparatus
+            params, length_m=length_m, apparatus=apparatus,
+            include_suspended_load=include_suspended_load,
         )
         self._model = mujoco.MjModel.from_xml_string(xml)
         self._data = mujoco.MjData(self._model)
@@ -1642,14 +1692,23 @@ class MachineRenderer:
             bx, by, bz if self._show_robot else bz - 50.0
         )
         # The line and the load follow the state's length through
-        # the model's own arrays -- no rebuild, ever.
-        self._model.geom_size[self._line_id] = (
-            0.0016,
-            state.length_m / 2.0,
-            0.0,
-        )
-        self._model.geom_pos[self._line_id] = (0.0, 0.0, -state.length_m / 2.0)
-        self._model.geom_pos[self._mass_id] = (0.0, 0.0, -state.length_m)
+        # the model's own arrays -- no rebuild, ever. A machine
+        # with no suspended load has no such geoms (their ids are
+        # -1), so the writes are skipped rather than landing on
+        # the wrong geom.
+        if self._line_id >= 0:
+            self._model.geom_size[self._line_id] = (
+                0.0016,
+                state.length_m / 2.0,
+                0.0,
+            )
+            self._model.geom_pos[self._line_id] = (
+                0.0, 0.0, -state.length_m / 2.0
+            )
+        if self._mass_id >= 0:
+            self._model.geom_pos[self._mass_id] = (
+                0.0, 0.0, -state.length_m
+            )
         mujoco.mj_forward(self._model, data)
 
     # ----------------------------------------------------------- render

@@ -549,8 +549,11 @@ def _full_build(template_data, end_effector=None):
     """One blueprint document through the real builder, with the
     practical's own apparatus + robot BOMs and its own end
     effector on the manifest -- the proof generator's path."""
+    from mimforge.blueprint3d import includes_suspended_load
+
     manifest = manifest_from_design(
-        PARAMS, template_data=template_data, end_effector=end_effector
+        PARAMS, template_data=template_data, end_effector=end_effector,
+        include_suspended_load=includes_suspended_load(template_data),
     )
     return blueprint.build_blueprint_html(
         project_title="Practical Bench",
@@ -558,7 +561,12 @@ def _full_build(template_data, end_effector=None):
         params=PARAMS,
         tier_boms=proofgen._tier_boms(PARAMS, template_data, end_effector),
         assessment=_signed_assessment(),
-        code=generate_checked_code(template_data, PARAMS),
+        code=generate_checked_code(
+            template_data, PARAMS,
+            include_suspended_load=includes_suspended_load(
+                template_data
+            ),
+        ),
         manifest=manifest,
         task_plans=[],
         verification={
@@ -642,8 +650,12 @@ def test_blueprint_bom_totals_differ_per_practical():
     titration = _full_build(
         proofgen.TITRATION_TEMPLATE, end_effector="servo_gate"
     )
-    assert "₦244,500" in hooke
-    assert "₦225,500" in moments
+    assert "₦237,500" in hooke
+    assert "₦218,500" in moments
+    # ₦237,500, not ₦244,500, and ₦218,500, not ₦225,500:
+    # the Hooke / moments BOMs no longer price the spool
+    # drum (₦2,500) or the release servo (₦4,500) of a
+    # pendulum release mechanism neither machine carries.
     # ₦250,500, not ₦257,500: the servo-gate titration BOM no
     # longer prices the spool drum (₦2,500) or the release
     # servo (₦4,500) it does not carry.

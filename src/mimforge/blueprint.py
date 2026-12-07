@@ -46,6 +46,7 @@ from .blueprint3d import (
     INSPECTOR_SCRIPT,
     _apparatus_parts,
     bench_footprint_mm,
+    includes_suspended_load,
     inspector_spec_for_template,
     robot_base_footprint_mm,
     scene_spec_from_params,
@@ -238,6 +239,9 @@ def blueprint_prose_sections(
                 params, "prototype", db=PartsDB(),
                 template_data=template_data,
                 end_effector=end_effector,
+                include_suspended_load=includes_suspended_load(
+                    template_data
+                ),
             )
         except Exception:
             plan = None
@@ -732,8 +736,18 @@ _SCENE_SCRIPT = """
     var grid = new THREE.GridHelper(span * 1.6, 16, 0x00e5ff, 0x343a42);
     scene.add(grid);
     centre = new THREE.Vector3(0, overall[2] / 2, 0);
-    home = new THREE.Vector3(
-      overall[0] * 0.95, overall[2] * 1.05, overall[1] * 2.4 + overall[0] * 0.55);
+    // The default ISO view stands on the side the robot
+    // teacher's face points: spec.camera_home_mm is computed
+    // from the visor, so the face is visible in the view the
+    // document opens on. The old fixed home stood on the
+    // opposite side and looked at the back of the robot's
+    // head, so the visor and eyes were never visible. A spec
+    // without a camera home keeps the old home, so a
+    // hand-made scene still frames.
+    var homeMm = spec.camera_home_mm || [
+      overall[0] * 0.95, overall[2] * 1.05,
+      overall[1] * 2.4 + overall[0] * 0.55];
+    home = new THREE.Vector3(homeMm[0], homeMm[1], homeMm[2]);
     camera.position.copy(home);
     controls = new THREE.OrbitControls(camera, renderer.domElement);
     controls.target.copy(centre);
@@ -863,6 +877,9 @@ def _scene_section_html(
             params,
             apparatus_parts=spec.get("apparatus_parts"),
             end_effector=end_effector,
+            include_suspended_load=includes_suspended_load(
+                template_data
+            ),
         ).get("front", "")
     # The stage opens on the static front view -- the same
     # picture the drawing sheet carries -- so it is never an
@@ -931,15 +948,39 @@ def _scene_section_html(
             + json.dumps(str(inspector["key"]))
             + ");</script>"
         )
+    # The load sentence follows the scene itself: a pendulum
+    # machine hangs its suspended load at the mid suspension
+    # length; any other practical's load at the working point
+    # is its own apparatus, held there by the robot teacher,
+    # and the intro must not claim a suspended load the scene
+    # does not carry.
+    if any(
+        part.get("name") == "Suspended mass"
+        for part in spec.get("parts", [])
+    ):
+        load_sentence = (
+            "with the suspended load at the mid suspension "
+            f"length ({spec['suspension_length_mm']:.0f} mm of "
+            "the "
+            f"{spec['suspension_range_mm'][0]:.0f}–"
+            f"{spec['suspension_range_mm'][1]:.0f} mm range)"
+        )
+    else:
+        load_sentence = (
+            "with the robot teacher holding the working point "
+            f"at {spec['robot_pose']['target_mm'][2]:.0f} mm "
+            "above the bench (the mid point of the "
+            f"{spec['suspension_range_mm'][0]:.0f}–"
+            f"{spec['suspension_range_mm'][1]:.0f} mm working "
+            "range)"
+        )
     return f"""
 <section class="frame">
 <h2><span class="secno">01</span>INTERACTIVE 3D — THE MACHINE FROM ITS REAL DIMENSIONS</h2>
 <p>Drag to orbit, scroll to zoom. Every box below is drawn at the
 design's own dimensions — span {spec['overall_mm'][0]:.0f} mm,
 depth {spec['overall_mm'][1]:.0f} mm, overall height
-{spec['overall_mm'][2]:.0f} mm — with the suspended load at the
-mid suspension length ({spec['suspension_length_mm']:.0f} mm of
-the {spec['suspension_range_mm'][0]:.0f}–{spec['suspension_range_mm'][1]:.0f} mm range).{apparatus_sentence}</p>
+{spec['overall_mm'][2]:.0f} mm — {load_sentence}.{apparatus_sentence}</p>
 <div class="stage"><div id="blueprint-3d">{fallback_html}</div></div>
 <div class="stage-tools">
 <button id="btn-rotate" type="button">AUTO-ROTATE</button>
@@ -960,13 +1001,22 @@ the {spec['suspension_range_mm'][0]:.0f}–{spec['suspension_range_mm'][1]:.0f} 
 # -------------------------------------------------- manifest / plans
 
 
-def _manifest_data(manifest: Any, params, template_data: dict):
+def _manifest_data(
+    manifest: Any, params, template_data: dict,
+    *, include_suspended_load: bool = True,
+):
     """The manifest as a plain dict: the supplied one when given,
-    else derived from the design the way the dossier derives it."""
+    else derived from the design the way the dossier derives it.
+    ``include_suspended_load`` is False for a machine whose
+    practical hangs no suspended load: the derived manifest
+    then states "none fitted" instead of the spool default."""
     data = dossier._manifest_dict(manifest)
     if data is not None:
         return data
-    return dossier._derive_manifest(params, template_data)
+    return dossier._derive_manifest(
+        params, template_data,
+        include_suspended_load=include_suspended_load,
+    )
 
 
 def _manifest_digest(data: dict) -> str:
@@ -1549,8 +1599,16 @@ def build_blueprint_html(
     # -- the manifest first: the fitted end effector drives
     #    the prose build steps, the wiring and the coupling
     #    sequence alike, so a servo-gate or clamp machine never
-    #    shows a spool drum in any of them.
-    manifest_data = _manifest_data(manifest, params, template_data)
+    #    shows a spool drum in any of them. A machine whose
+    #    practical hangs no suspended load and declares no end
+    #    effector states "none fitted" here, not the spool
+    #    default -- the manifest must not claim hardware the
+    #    machine does not carry.
+    suspended = includes_suspended_load(template_data)
+    manifest_data = _manifest_data(
+        manifest, params, template_data,
+        include_suspended_load=suspended,
+    )
     manifest_effector = (
         str(manifest_data.get("end_effector", ""))
         if isinstance(manifest_data, dict)
@@ -1620,6 +1678,7 @@ def build_blueprint_html(
         params,
         apparatus_parts=apparatus_parts or None,
         end_effector=manifest_effector,
+        include_suspended_load=includes_suspended_load(template_data),
     )
     views_html = "".join(
         f'<figure><img src="{images[key]}" alt="{key} view">'
@@ -1641,6 +1700,7 @@ def build_blueprint_html(
     plan = build_assembly_plan(
         params, assembly_tier, db=db, template_data=template_data,
         end_effector=manifest_effector,
+        include_suspended_load=includes_suspended_load(template_data),
     )
     materials_html = ""
     for tier in list(TIERS) + [
@@ -1670,7 +1730,13 @@ def build_blueprint_html(
     plans_html = _task_plans_html(task_plans)
 
     # -- controller code: summary + the checked source itself.
-    params_data = design_parameters(params)
+    #    The design-parameters table lists the fitted machine's
+    #    dimensions only: a machine with no suspended load lists
+    #    no spool dimensions, exactly as its controller source
+    #    dump lists none.
+    params_data = design_parameters(
+        params, include_suspended_load=suspended
+    )
     params_rows = "".join(
         f"<tr><td>{_esc(key)}</td><td>{_esc(value)}</td></tr>"
         for key, value in sorted(params_data.items())

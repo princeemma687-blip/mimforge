@@ -30,6 +30,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from mimforge import blueprint, dossier, risk
 from mimforge.blueprint3d import (
+    includes_suspended_load,
     inspector_compute,
     scene_spec_from_params,
 )
@@ -386,7 +387,10 @@ def _blueprint_doc(key):
     tier_boms = {
         tier: generate_bom(
             db, tier,
-            build_gantry(params, end_effector=effector).part_ids,
+            build_gantry(
+                params, end_effector=effector,
+                include_suspended_load=includes_suspended_load(template),
+            ).part_ids,
         )
         for tier in TIERS
     }
@@ -433,11 +437,12 @@ def test_blueprint_carries_the_three_new_sections(key):
 def test_blueprint_time_and_space_figures_come_from_the_design():
     doc = _blueprint_doc("hooke")
     # Hooke bench: span 700 x base depth 320; build time from
-    # the coupling steps (9 gantry + 5 apparatus = 14 steps at
-    # 30 minutes = 7.0 hours).
+    # the coupling steps (7 gantry + 5 apparatus = 12 steps at
+    # 30 minutes = 6.0 hours -- the gantry is 7, not 9, since
+    # a Hooke bench carries no spool drum or release gate).
     assert "700 × 320 mm" in doc
-    assert "7.0 hours" in doc
-    assert "14 coupling steps" in doc
+    assert "6.0 hours" in doc
+    assert "12 coupling steps" in doc
 
 
 def test_blueprint_architecture_names_the_binding_direction():
@@ -554,7 +559,10 @@ def _dossier_doc(key, **overrides):
     tier_boms = {
         tier: generate_bom(
             db, tier,
-            build_gantry(params, end_effector=effector).part_ids,
+            build_gantry(
+                params, end_effector=effector,
+                include_suspended_load=includes_suspended_load(template),
+            ).part_ids,
         )
         for tier in TIERS
     }
@@ -567,7 +575,10 @@ def _dossier_doc(key, **overrides):
         params=params,
         tier_boms=tier_boms,
         assessment=assessment,
-        code=generate_checked_code(template, params),
+        code=generate_checked_code(
+            template, params,
+            include_suspended_load=includes_suspended_load(template),
+        ),
         images={},  # images are exercised separately; keep this fast
         end_effector=effector,
     )
@@ -594,10 +605,35 @@ def test_dossier_clamp_shows_no_spool_anywhere():
     assert "clamp" in doc
 
 
-def test_dossier_default_still_shows_the_spool():
-    doc = _dossier_doc("hooke")
+def test_dossier_pendulum_still_shows_the_spool():
+    # The pendulum IS the spool machine: its dossier still
+    # prices and builds the spool drum and release gate.
+    doc = _dossier_doc("pendulum")
     assert "Spool drum" in doc
     assert "RELEASE GATE" in doc
+
+
+def test_dossier_hooke_shows_no_spool_parts():
+    # Stage C fix: a Hooke bench carries no pendulum release
+    # mechanism, so no part, step or price in its dossier may
+    # name the spool drum or the release gate.
+    doc = _dossier_doc("hooke")
+    assert "Spool drum" not in doc
+    assert "SPOOL DRUM" not in doc
+    assert "Release gate" not in doc
+    assert "RELEASE GATE" not in doc
+    # Residue (gap 6) closed: the manifest's declared end
+    # effector no longer names the spool default either -- it
+    # states "none fitted", and the design-parameters dump
+    # lists no spool dimensions. (The generic platform hazard
+    # in risk.py still names "the line or spool" -- that is the
+    # shared gantry hazard wording, true of the pendulum that
+    # carries one, not a claim about this machine's fitted
+    # hardware -- so the dossier is not asserted spool-free
+    # as a whole; the blueprint, which carries no hazard
+    # table, is.)
+    assert "spool drum and release gate" not in doc
+    assert "none fitted" in doc
 
 
 def test_dossier_manifest_follows_the_end_effector():
