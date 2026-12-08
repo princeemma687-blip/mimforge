@@ -30,16 +30,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-sys.path.insert(
-    0,
-    str(
-        Path(__file__).resolve().parents[2]
-        / "goals"
-        / "hackathon-and-competition-planning"
-        / "hidden_files"
-    ),
-)
-import gen_proof_blueprints as proofgen  # noqa: E402
+import proof_blueprints as proofgen  # noqa: E402
 
 from mimforge.blueprint3d import (  # noqa: E402
     _CAMERA_FACE_OBLIQUITY_RAD,

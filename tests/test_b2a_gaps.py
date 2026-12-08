@@ -49,14 +49,7 @@ from mimforge.templates import load_template_data
 from mimforge.visuals import robot_layout
 from mimforge.wiring import build_wiring_diagram
 
-_PROOF_DIR = (
-    Path(__file__).resolve().parents[2]
-    / "goals"
-    / "hackathon-and-competition-planning"
-    / "hidden_files"
-)
-sys.path.insert(0, str(_PROOF_DIR))
-import gen_proof_blueprints as _gen  # noqa: E402
+import proof_blueprints as _gen  # noqa: E402
 
 HOOKE_PARAMS = GantryParameters(
     span_mm=700.0, height_mm=1100.0, section_mm=40.0,

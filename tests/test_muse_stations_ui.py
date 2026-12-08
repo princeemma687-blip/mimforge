@@ -366,7 +366,7 @@ def test_stations_and_fallback_services_exist_unconfigured(
     """Without a Worker address both services exist and report
     unconfigured -- the shell never breaks for want of an
     endpoint."""
-    monkeypatch.delenv("MIMFORGE_WORKER_URL", raising=False)
+    monkeypatch.setenv("MIMFORGE_WORKER_URL", "")  # explicit disable
     window = MainWindow(projects_dir=tmp_path / "projects")
     assert window.stations_service is not None
     assert not window.stations_service.configured

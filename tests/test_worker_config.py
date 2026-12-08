@@ -79,6 +79,18 @@ def test_env_wins_over_bundled(isolated_roots, monkeypatch):
     assert load_worker_url() == ENV_URL
 
 
+def test_empty_env_disables_even_with_staged_config(
+    isolated_roots, monkeypatch
+):
+    """Set-but-empty is the explicit disable (2026-12-08): CI
+    stages a real worker_config.json before the test gate, and
+    the suite's NOT SET UP baseline must hold anyway."""
+    bundled, _home = isolated_roots
+    _stage_worker_file(bundled, {"worker_url": STAGED_URL})
+    monkeypatch.setenv("MIMFORGE_WORKER_URL", "")
+    assert load_worker_url() == ""
+
+
 def test_malformed_staged_json_treated_as_absent(isolated_roots):
     bundled, _home = isolated_roots
     _stage_worker_file(bundled, "{not json at all")

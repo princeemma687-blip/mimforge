@@ -210,17 +210,7 @@ def test_narration_attaches_labelled_audio(monkeypatch, tmp_path):
 import sys
 from pathlib import Path
 
-sys.path.insert(
-    0,
-    str(
-        Path(__file__).resolve().parents[2]
-        / "goals"
-        / "hackathon-and-competition-planning"
-        / "hidden_files"
-    ),
-)
-
-import gen_proof_blueprints as proofgen  # noqa: E402
+import proof_blueprints as proofgen  # noqa: E402
 from mimforge.templates import load_template_data  # noqa: E402
 
 

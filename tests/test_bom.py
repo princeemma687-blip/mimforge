@@ -75,17 +75,7 @@ def test_unknown_tier_and_part_rejected():
 import sys
 from pathlib import Path
 
-sys.path.insert(
-    0,
-    str(
-        Path(__file__).resolve().parents[2]
-        / "goals"
-        / "hackathon-and-competition-planning"
-        / "hidden_files"
-    ),
-)
-
-import gen_proof_blueprints as proofgen  # noqa: E402
+import proof_blueprints as proofgen  # noqa: E402
 from mimforge.bom import apparatus_keys_for_template  # noqa: E402
 from mimforge.robot_model import ROBOT_PART_NAMES  # noqa: E402
 from mimforge.templates import load_template_data  # noqa: E402

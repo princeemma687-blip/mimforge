@@ -366,7 +366,7 @@ def test_assisted_401_is_unavailable_never_raised():
 
 
 def test_unconfigured_endpoint_is_not_set_up_and_sends_nothing(tmp_path, monkeypatch):
-    monkeypatch.delenv("MIMFORGE_WORKER_URL", raising=False)
+    monkeypatch.setenv("MIMFORGE_WORKER_URL", "")  # explicit disable
     result = request_assisted_analysis(
         sampled_frames=_frames(), duration_s=2.0, fps=10.0
     )

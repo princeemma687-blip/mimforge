@@ -531,17 +531,7 @@ def test_changes_summary_removed_figure_is_flagged():
 import sys
 from pathlib import Path
 
-sys.path.insert(
-    0,
-    str(
-        Path(__file__).resolve().parents[2]
-        / "goals"
-        / "hackathon-and-competition-planning"
-        / "hidden_files"
-    ),
-)
-
-import gen_proof_blueprints as proofgen  # noqa: E402
+import proof_blueprints as proofgen  # noqa: E402
 from mimforge.manifest import manifest_from_design  # noqa: E402
 
 

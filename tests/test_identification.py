@@ -687,7 +687,7 @@ def test_unknown_candidate_cannot_tell():
 def test_unconfigured_worker_refuses_honestly(monkeypatch):
     """No Worker configured: nothing is sent, the local proposal
     stands, status "not_set_up"."""
-    monkeypatch.delenv("MIMFORGE_WORKER_URL", raising=False)
+    monkeypatch.setenv("MIMFORGE_WORKER_URL", "")  # explicit disable
     assert build_analyse_client() is None
     local = propose_template(_stage_d_evidence())
     refined = refine_with_worker(_stage_d_evidence())
@@ -776,7 +776,7 @@ def test_identify_video_unreadable_never_raises():
 def test_identify_video_unconfigured_sends_nothing(monkeypatch):
     """No Worker configured and no client passed: identify_video
     answers locally without sampling frames off the computer."""
-    monkeypatch.delenv("MIMFORGE_WORKER_URL", raising=False)
+    monkeypatch.setenv("MIMFORGE_WORKER_URL", "")  # explicit disable
     proposal = identify_video(
         "/no/such/video.mp4",
         transcript=_stage_d_transcript(),

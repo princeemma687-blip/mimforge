@@ -263,16 +263,18 @@ def load_worker_url() -> str:
     every Worker reader delegates to.
 
     Resolution order: (1) the ``MIMFORGE_WORKER_URL``
-    environment variable (a developer override; always wins);
-    (2) the bundled ``worker_config.json`` staged at packaging
-    time (via :func:`worker_config_path`); (3) ``""`` -- NOT
-    SET UP, and every Worker feature honestly reports so.
-    A staged file that is unreadable, malformed JSON, or whose
-    ``worker_url`` is not a non-empty string is treated as
-    absent; this resolver never raises."""
-    env_url = os.environ.get("MIMFORGE_WORKER_URL", "").strip()
-    if env_url:
-        return env_url
+    environment variable (a developer override; always wins --
+    set but EMPTY is an explicit disable, so a test suite or a
+    developer can force NOT SET UP even on a machine whose
+    bundle carries a staged config); (2) the bundled
+    ``worker_config.json`` staged at packaging time (via
+    :func:`worker_config_path`); (3) ``""`` -- NOT SET UP, and
+    every Worker feature honestly reports so. A staged file
+    that is unreadable, malformed JSON, or whose ``worker_url``
+    is not a non-empty string is treated as absent; this
+    resolver never raises."""
+    if "MIMFORGE_WORKER_URL" in os.environ:
+        return os.environ["MIMFORGE_WORKER_URL"].strip()
     path = worker_config_path()
     if path is None:
         return ""

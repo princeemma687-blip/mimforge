@@ -232,7 +232,7 @@ def test_checker_toggle_flips_and_persists(app, tmp_path):
 def test_checker_not_set_up_by_default_and_steps_still_work(
     app, tmp_path, monkeypatch
 ):
-    monkeypatch.delenv("MIMFORGE_WORKER_URL", raising=False)
+    monkeypatch.setenv("MIMFORGE_WORKER_URL", "")  # explicit disable
     window = _window(tmp_path)
     assert not window.checker_service.configured
     assert window.checker_button.text() == "MUSE CHECK: NOT SET UP"
