@@ -55,6 +55,7 @@ from mimforge.robot_model import (
 )
 from mimforge.templates import load_template_data
 from mimforge.variations import build_variations, payload_for_template
+from mimforge import visuals
 from mimforge.visuals import (
     build_render_xml,
     part_layout,
@@ -495,6 +496,10 @@ def test_render_model_carries_the_apparatus():
     assert "apparatus_0" not in xml_plain
 
 
+@pytest.mark.skipif(
+    not visuals.renderer_available(),
+    reason="no GL renderer on this machine",
+)
 def test_render_with_apparatus_draws_a_live_frame():
     from mimforge.visuals import MachineRenderer, MachineTimeline, frame_is_alive
 

@@ -735,10 +735,17 @@ def test_inspector_js_matches_python_for_every_combination(tmp_path):
     # generated axis panel (3x4x5x1) and machine-only panel
     # (5x4x5x1).
     assert len(cases) == 9 + 20 + 48 + 9 + 5 + 20 + 20 + 60 + 100
+    # The cases travel in a FILE, never on the command line: 291
+    # cases are ~32k of JSON, which busts the Windows CreateProcess
+    # command-line limit (32,767 chars) -- CI run #16 died here
+    # with WinError 206 while Linux, with no such limit, passed.
+    cases_path = tmp_path / "cases.json"
+    cases_path.write_text(json.dumps(cases), encoding="utf-8")
     harness = tmp_path / "harness.js"
     harness.write_text(
+        "const fs = require('fs');\n"
         "const insp = require(process.argv[2]);\n"
-        "const cases = JSON.parse(process.argv[3]);\n"
+        "const cases = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));\n"
         "const out = cases.map(function (c) {\n"
         "  return insp.compute(c.key, c.inputs);\n"
         "});\n"
@@ -746,7 +753,7 @@ def test_inspector_js_matches_python_for_every_combination(tmp_path):
         encoding="utf-8",
     )
     proc = subprocess.run(
-        ["node", str(harness), str(script_path), json.dumps(cases)],
+        ["node", str(harness), str(script_path), str(cases_path)],
         capture_output=True, text=True, timeout=120,
     )
     assert proc.returncode == 0, proc.stderr
