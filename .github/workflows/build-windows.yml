@@ -184,7 +184,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mimforge-windows-installer
-          path: dist\Mimforge-Setup-0.0.1.exe
+          path: dist/Mimforge-Setup-0.0.1.exe
           if-no-files-found: error
 
       - name: Upload the PyInstaller dist as fallback (installer step failed)
@@ -192,5 +192,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mimforge-windows-dist-fallback
-          path: dist\Mimforge
+          path: dist/Mimforge
           if-no-files-found: ignore
