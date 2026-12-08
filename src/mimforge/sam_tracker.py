@@ -28,7 +28,14 @@ Runtime, honestly stated:
   is deleted and reported in plain words, never used.
 - This is the image model applied per examined frame with prompt
   chaining, not SAM 2's video-memory predictor; on slow hardware
-  the frame stride is what keeps a long clip practical.
+  the frame stride is what keeps a long clip practical. Since
+  Stage D (2026-12-07) SAM runs only on KEYFRAMES (every 10th
+  examined frame by default) and the mask is carried between
+  keyframes by optical flow: the per-frame loop cost 39.3 minutes
+  for one 70 s clip at stride 5 (~5-10 s/frame), the keyframed
+  loop 8.3 minutes on the same clip (measured -- see the project
+  progress log). A run that would still pass a 20-minute
+  ceiling refuses honestly instead of hanging the import.
 - Measured limit (2026-11-26, proving clip in the test suite):
   the model returns a mask in every examined frame of footage
   the colour tracker cannot run on at all, but the chained
@@ -43,6 +50,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
@@ -487,6 +495,114 @@ def _mask_prompt_points(mask: np.ndarray) -> list[tuple[float, float]]:
     return points or [(cx, cy)]
 
 
+def _propagate_mask(
+    prev_mask: np.ndarray, prev_grey: np.ndarray, grey: np.ndarray
+) -> np.ndarray | None:
+    """Carry a mask one frame forward with optical flow.
+
+    Farneback flow is computed on half-scale greyscale frames
+    (fast, and the mask is only needed for a centroid and the
+    next prompt points, not for a measurement), the previous
+    mask is warped by it, and the result is thresholded back to
+    a binary mask at the frame's own size. None when the flow
+    cannot be computed -- the caller treats that as a gap and
+    re-acquires with SAM, never as a position."""
+    import cv2
+
+    try:
+        small_prev = cv2.resize(
+            prev_grey, None, fx=_FLOW_SCALE, fy=_FLOW_SCALE,
+            interpolation=cv2.INTER_AREA,
+        )
+        small_cur = cv2.resize(
+            grey, None, fx=_FLOW_SCALE, fy=_FLOW_SCALE,
+            interpolation=cv2.INTER_AREA,
+        )
+        flow = cv2.calcOpticalFlowFarneback(
+            small_prev, small_cur, None, 0.5, 3, 15, 3, 5, 1.2, 0
+        )
+        small_mask = cv2.resize(
+            prev_mask.astype(np.float32),
+            (small_prev.shape[1], small_prev.shape[0]),
+            interpolation=cv2.INTER_AREA,
+        )
+        height, width = small_mask.shape
+        xs, ys = np.meshgrid(
+            np.arange(width, dtype=np.float32),
+            np.arange(height, dtype=np.float32),
+        )
+        warped = cv2.remap(
+            small_mask,
+            xs - flow[..., 0],
+            ys - flow[..., 1],
+            interpolation=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=0.0,
+        )
+        full = cv2.resize(
+            warped,
+            (prev_mask.shape[1], prev_mask.shape[0]),
+            interpolation=cv2.INTER_LINEAR,
+        )
+        return (full > 0.5).astype(np.uint8)
+    except Exception:
+        return None
+
+
+def _mask_colour_agrees(
+    prev_mask: np.ndarray,
+    prev_frame: np.ndarray,
+    mask: np.ndarray,
+    frame: np.ndarray,
+    limit: float = 60.0,
+) -> bool:
+    """Does the propagated mask still sit on the same thing?
+
+    Flow alone cannot tell when the object vanishes between
+    keyframes: it would warp the old mask onto an empty frame and
+    accept it. So a propagated mask is accepted only when the
+    mean colour inside it on this frame still agrees with the
+    mean colour inside the previous mask on the previous frame
+    (the mask interior is the object itself, so its colour is
+    stable while the object is there, and jumps when it is not).
+    A false gap here is cheap -- the next frame re-acquires with
+    SAM -- while a false accept would invent a position, so the
+    check is deliberately biased toward the gap."""
+    prev_px = prev_frame[prev_mask.astype(bool)]
+    cur_px = frame[mask.astype(bool)]
+    if prev_px.size == 0 or cur_px.size == 0:
+        return False
+    prev_mean = prev_px.reshape(-1, 3).mean(axis=0)
+    cur_mean = cur_px.reshape(-1, 3).mean(axis=0)
+    return float(np.linalg.norm(prev_mean - cur_mean)) <= limit
+
+
+# Keyframe SAM (Stage D, 2026-12-07): the per-frame SAM loop cost
+# 39.3 minutes for one 70 s clip at stride 5 (~5-10 s/frame) --
+# unusable for an import. SAM now runs only on KEYFRAMES (every
+# 10th examined frame by default -- measured on the same clip:
+# every 5th took 20.1 min, every 10th 8.3 min, both at 100%
+# coverage with the same identity verdict, so 10 is the default);
+# between keyframes the mask is carried forward by optical flow,
+# and each keyframe is prompted with points from the propagated
+# mask, so the chain re-anchors on the model regularly instead
+# of drifting. A propagated frame whose warped mask is too small
+# is a gap, and the next frame re-acquires with SAM. The identity
+# gate still runs on the finished track exactly as before --
+# keyframing changes the cost, never the verdict.
+_KEYFRAME_EVERY = 10
+_FLOW_SCALE = 0.5
+# A flow step is budgeted at 0.2 s until the first real one is
+# timed; the estimate is then the measured time.
+_FLOW_TIME_PLANNING_S = 0.2
+# One import's click tracking refuses rather than runs past this
+# long: 20 minutes. SAM on this machine is slow enough that an
+# unbounded run would hang the import the teacher asked for --
+# refusing honestly (with the estimate) beats a silent colour
+# fallback, which is never substituted.
+_TIME_BUDGET_S = 1200.0
+
+
 def track_with_click(
     path: str | Path,
     point_xy: tuple[float, float],
@@ -495,15 +611,36 @@ def track_with_click(
     segmenter: SamSegmenter | None = None,
     progress: ProgressFn | None = None,
     min_pixels: int = 20,
+    keyframe_every: int = _KEYFRAME_EVERY,
+    time_budget_s: float | None = _TIME_BUDGET_S,
 ) -> TrackResult:
     """Track the clicked object through a video.
 
     Same contract as the colour tracker: frames where the object
     is not found become gaps, not failures. The first examined
-    frame is prompted with the teacher's click; every later frame
-    is prompted with points sampled inside the previous found
-    mask (or the click again, until the object has been found
-    once).
+    frame is prompted with the teacher's click; later frames are
+    keyframed with SAM every ``keyframe_every`` examined frames
+    (10 by default -- see the keyframe note above) and carried
+    between keyframes by optical flow (see
+    :func:`_propagate_mask`), each keyframe prompted with points
+    sampled inside the current mask.
+
+    ``time_budget_s`` is a ceiling on the whole run: after the
+    first keyframe the total is estimated from the measured
+    per-keyframe time, and the run refuses with a plain
+    :class:`SamError` (naming the estimate) when it would run
+    past the budget -- or when the elapsed time passes it
+    mid-run. Pass None to disable the ceiling. The refusal is
+    honest: the import reports that click tracking could not
+    run, and no colour track is silently substituted in its
+    place.
+
+    A propagated frame is accepted only when the warped mask
+    still sits on the same colours as the mask it came from
+    (see :func:`_mask_colour_agrees`): flow alone would carry
+    the old mask across a frame where the object has vanished,
+    so a disagreement is a gap and the next frame re-acquires
+    with SAM.
     """
     try:
         import cv2
@@ -514,31 +651,120 @@ def track_with_click(
     info = probe_video(path)
     worker = segmenter or _shared_segmenter(folder)
     total_hint = info.frame_count or 0
-    times, xs, ys = [], [], []
+    keyframe_every = max(1, int(keyframe_every))
+    times, xs, ys, areas = [], [], [], []
     gaps: list[tuple[int, int]] = []
     gap_start: int | None = None
     frames_total = 0
     prompt_points = [(float(point_xy[0]), float(point_xy[1]))]
     segment_points = getattr(worker, "segment_points", None)
     last_index = 0
+    last_mask: np.ndarray | None = None
+    last_grey: np.ndarray | None = None
+    last_frame: np.ndarray | None = None
+    since_keyframe = keyframe_every  # the first frame is a keyframe
+    sam_seconds: list[float] = []
+    flow_seconds: list[float] = []
+    started = time.monotonic()
+    examined_estimate = (
+        max(1, total_hint // max(1, stride)) if total_hint else 0
+    )
+
+    def _check_budget() -> None:
+        if time_budget_s is None:
+            return
+        if sam_seconds:
+            # Project from the steady-state per-keyframe time:
+            # the first call also pays the one-off session load
+            # (~10 s), which the remaining calls never pay again,
+            # so it is left out of the mean once a second call
+            # has been timed.
+            timed = sam_seconds[1:] if len(sam_seconds) >= 2 else sam_seconds
+            n_keyframes = max(
+                1,
+                -(-examined_estimate // keyframe_every)
+                if examined_estimate
+                else 1,
+            )
+            flow_each = (
+                float(np.mean(flow_seconds))
+                if flow_seconds
+                else _FLOW_TIME_PLANNING_S
+            )
+            estimate = float(np.mean(timed)) * n_keyframes
+            if examined_estimate:
+                estimate += flow_each * max(
+                    0, examined_estimate - n_keyframes
+                )
+            if estimate > time_budget_s:
+                raise SamError(
+                    "Click tracking would take about "
+                    f"{estimate / 60:.0f} minutes on this computer "
+                    f"(over the {time_budget_s / 60:.0f}-minute limit "
+                    "for one import) -- the model was not run."
+                )
+        if time.monotonic() - started > time_budget_s:
+            raise SamError(
+                "Click tracking ran past its "
+                f"{time_budget_s / 60:.0f}-minute limit for one "
+                "import and stopped -- the model was not run to "
+                "the end."
+            )
+
     for index, t, frame in iter_frames(path, stride=stride):
         last_index = index
         frames_total += 1
+        is_keyframe = since_keyframe >= keyframe_every or last_mask is None
+        mask: np.ndarray | None = None
+        grey: np.ndarray | None = None
         try:
-            if segment_points is not None:
-                mask = segment_points(frame, prompt_points)
+            if is_keyframe:
+                _check_budget()
+                sam_start = time.monotonic()
+                if segment_points is not None:
+                    mask = segment_points(frame, prompt_points)
+                else:
+                    mask = worker.segment(frame, prompt_points[0])
+                sam_seconds.append(time.monotonic() - sam_start)
+                # The next keyframe is keyframe_every examined
+                # frames on: this one counts as the first of them.
+                since_keyframe = 1
+                _check_budget()
             else:
-                mask = worker.segment(frame, prompt_points[0])
+                grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                flow_start = time.monotonic()
+                mask = _propagate_mask(last_mask, last_grey, grey)
+                flow_seconds.append(time.monotonic() - flow_start)
+                since_keyframe += 1
         except SamError:
             raise
         except Exception as exc:
             raise SamError(
                 "The click-tracking model stopped on this video."
             ) from exc
-        moments = cv2.moments(mask)
-        if moments["m00"] < min_pixels:
+        moments = cv2.moments(mask) if mask is not None else {"m00": 0}
+        if (
+            mask is not None
+            and not is_keyframe
+            and last_mask is not None
+            and last_frame is not None
+            and moments["m00"] >= min_pixels
+            and not _mask_colour_agrees(last_mask, last_frame, mask, frame)
+        ):
+            # The warped mask no longer sits on the object (it
+            # vanished between keyframes): a gap, not a position.
+            mask = None
+            moments = {"m00": 0}
+        if mask is None or moments["m00"] < min_pixels:
             if gap_start is None:
                 gap_start = index
+            # A lost frame invalidates the propagated state: the
+            # next examined frame re-acquires with SAM instead of
+            # warping a stale mask further from the object.
+            last_mask = None
+            last_grey = None
+            last_frame = None
+            since_keyframe = keyframe_every
         else:
             if gap_start is not None:
                 gaps.append((gap_start, index - stride))
@@ -548,7 +774,13 @@ def track_with_click(
             xs.append(cx)
             ys.append(cy)
             times.append(t)
+            areas.append(float(moments["m00"]))
             prompt_points = _mask_prompt_points(mask) or prompt_points
+            last_mask = mask
+            if grey is None:
+                grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            last_grey = grey
+            last_frame = frame
         if progress is not None:
             examined = index + 1
             fraction = (
@@ -568,6 +800,9 @@ def track_with_click(
         frames_total=frames_total,
         frames_tracked=len(times),
         gaps=gaps,
+        width_px=int(info.width),
+        height_px=int(info.height),
+        areas_px=np.array(areas, dtype=float) if areas else None,
     )
 
 
@@ -667,6 +902,12 @@ def person_score(geometry: dict | None) -> float:
         return 0.0
     if geometry["y0"] <= 0.01 and geometry["y1"] >= 0.99:
         return 0.0  # a full-height strip of scenery
+    if geometry["w"] >= 0.98 and geometry["h"] >= 0.95:
+        return 0.0  # the whole frame is scenery, never a separable
+        # person -- Stage D: whole-frame masks (w 0.99-1.00,
+        # h 0.95-0.98) were accepted as the performer because their
+        # pixel area stayed under the cap while their box spanned
+        # the frame. No demonstrator ever is the entire frame.
     aspect = geometry["h"] / max(geometry["w"], 1e-6)
     if aspect < 0.9:
         return 0.0  # wider than tall: furniture, not a standing figure

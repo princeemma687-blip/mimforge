@@ -638,6 +638,41 @@ def _panel_widget_snippet(
             '        self.graph_label.setAlignment(Qt.AlignCenter)',
             '        self.layout.addWidget(self.graph_label)',
         ]
+    # The density / optics / generated panel kinds, matching the
+    # panel face wiring.py draws from the same control list: a
+    # readout shows (balance reading, camera view), a button acts
+    # (weigh, lower, place pins, run / next step, teacher
+    # confirm). Drawn as plain labels they would misstate the
+    # panel the blueprint shows. Buttons only update the status
+    # line here -- motion still goes through the safety kernel,
+    # never from a panel button straight to hardware.
+    slug = "".join(
+        char if char.isalnum() else "_" for char in key
+    ).strip("_") or "control"
+    if "reading" in key or "camera view" in key or "view" in key:
+        return [
+            f'        self.{slug}_readout = QLabel('
+            f'"{_escape(name)}: —")',
+            f'        self.{slug}_readout.setFont('
+            'QFont("monospace", 14))',
+            f'        self.layout.addWidget(self.{slug}_readout)',
+        ]
+    if any(
+        word in key
+        for word in (
+            "weigh", "lower", "place", "run step", "next step",
+            "confirm", "apply", "slide",
+        )
+    ):
+        return [
+            f'        self.{slug}_button = QPushButton('
+            f'"{_escape(name)}")',
+            f'        self.{slug}_button.clicked.connect('
+            'lambda: self.status.setText('
+            f'"{_escape(name)} — teacher confirms before the '
+            'machine runs."))',
+            f'        self.layout.addWidget(self.{slug}_button)',
+        ]
     return [
         f'        self.layout.addWidget(QLabel("{_escape(name)}"))',
     ]
@@ -690,6 +725,20 @@ def generate_control_panel(template: dict) -> str:
     lines.append('        self.status = QLabel("Ready.")')
     lines.append('        self.status.setFont(QFont("monospace", 12))')
     lines.append("        self.layout.addWidget(self.status)")
+    metadata = template.get("generated_practical")
+    if isinstance(metadata, dict) and metadata.get("built_from_video"):
+        # A generated practical's panel carries its exact label
+        # on its face, not only in the blueprint around it.
+        label = (
+            "BUILT FROM THIS VIDEO — GENERATED PRACTICAL, "
+            "TEACHER TO CONFIRM"
+        )
+        lines.append(
+            f'        self.generated_label = QLabel("{label}")'
+        )
+        lines.append(
+            "        self.layout.addWidget(self.generated_label)"
+        )
     for control in controls:
         lines.extend(_panel_widget_snippet(str(control), selector_options, columns))
     if not any("stop" in str(c).lower() for c in controls):

@@ -1,0 +1,74 @@
+{
+  "clip": "cand_2024_density_trim.mp4",
+  "motion": "static",
+  "proposal": {
+    "band": "MEDIUM",
+    "confidence": 0.545,
+    "evidence": [
+      "The video analysis named the apparatus: retort stand with clamp; spring balance; slotted mass; beaker; notebook; pen; calculator; whiteboard.",
+      "The narration names no apparatus.",
+      "No period was found in the tracked motion -- the motion is consistent with a static readings practical.",
+      "Refined by the video analysis of the sampled frames."
+    ],
+    "reason": "Hooke's law: determination of the spring constant from extension and load leads the next match by 0.21 at confidence 0.55.",
+    "scores": [
+      {
+        "apparatus": 0.4,
+        "combined": 0.545,
+        "matched_apparatus": [
+          "retort stand with clamp",
+          "slotted masses with hanger"
+        ],
+        "motion": 0.6,
+        "template_id": "waec-physics-hooke-law",
+        "template_key": "hooke",
+        "title": "Hooke's law: determination of the spring constant from extension and load",
+        "transcript": 0.749,
+        "transcript_matched_apparatus": []
+      },
+      {
+        "apparatus": 0.0,
+        "combined": 0.339,
+        "matched_apparatus": [],
+        "motion": 0.6,
+        "template_id": "waec-physics-moments-metre-rule",
+        "template_key": "moments",
+        "title": "Principle of moments: mass of an object from a balanced metre rule",
+        "transcript": 0.73,
+        "transcript_matched_apparatus": []
+      },
+      {
+        "apparatus": 0.125,
+        "combined": 0.311,
+        "matched_apparatus": [
+          "retort stand with clamp"
+        ],
+        "motion": 0.2,
+        "template_id": "waec-physics-simple-pendulum",
+        "template_key": "pendulum",
+        "title": "Simple pendulum: determination of g from period and length",
+        "transcript": 0.695,
+        "transcript_matched_apparatus": []
+      }
+    ],
+    "status": "proposed",
+    "template_id": "waec-physics-hooke-law",
+    "template_key": "hooke",
+    "title": "Hooke's law: determination of the spring constant from extension and load",
+    "video_contributed_measurement": false,
+    "worker_apparatus": [
+      "retort stand with clamp",
+      "spring balance",
+      "slotted mass",
+      "beaker",
+      "notebook",
+      "pen",
+      "calculator",
+      "whiteboard"
+    ],
+    "worker_sequence": "Person reads suspended spring balance with mass in air while holding pen over notebook, then stands, explains written Archimedes procedure on whiteboard pointing at text, then holds and operates calculator.",
+    "worker_status": "ok"
+  },
+  "source": "Muse /ai/analyse-video station, live call",
+  "worker_status": "ok"
+}

@@ -190,3 +190,115 @@ def test_internals_view_is_a_png_picture():
     images = dossier.machine_image_data_uris(PARAMS, use_renderer=False)
     assert images["internals"].startswith("data:image/png;base64,")
     assert "data:image/svg+xml" not in images["internals"]
+
+
+# ------------------------------------- density / optics / generated
+
+GENERATED_LABEL = (
+    "BUILT FROM THIS VIDEO — GENERATED PRACTICAL, TEACHER TO CONFIRM"
+)
+
+
+def test_as_bom_preserves_provisional_metadata():
+    """A stored (bom_to_dict) provisional BOM round-trips through
+    _as_bom with its unpriced lines intact: price status, note,
+    apparatus key/quantity, is_provisional and total_note."""
+    from mimforge.bom import bom_to_dict, generate_bom_for_template
+    from mimforge.generated_practical import build_generated_practical
+
+    result = build_generated_practical(
+        {
+            "apparatus": [
+                {"name": "glass block", "quantity": 1},
+                {"name": "optical pins", "quantity": 4},
+                {"name": "mystery widget", "quantity": 2},
+            ],
+            "sequence": (
+                "Place the glass block on the paper and trace round "
+                "it. Push two optical pins into the paper along the "
+                "incident line. Sight through the block and place "
+                "two more pins in line with the images."
+            ),
+            "confidence": {"apparatus": 0.9, "overall": 0.86},
+        },
+        source_name="optics-demo.mp4",
+        withheld_library_keys=("optics",),
+    )
+    assert result.status == "ok", result.reasons
+    data = result.template_data
+    from mimforge.blueprint3d import includes_suspended_load
+
+    part_ids = build_gantry(
+        PARAMS, include_suspended_load=includes_suspended_load(data)
+    ).part_ids
+    assert "spool_drum" not in part_ids
+    bom = generate_bom_for_template(
+        PartsDB(), "prototype", part_ids, data, include_robot=True
+    )
+    assert bom.is_provisional
+    assert "mystery widget" in bom.unpriced_apparatus
+    restored = dossier._as_bom(bom_to_dict(bom))
+    assert restored is not None
+    assert restored.is_provisional
+    assert restored.unpriced_apparatus == bom.unpriced_apparatus
+    assert restored.total_note == bom.total_note
+    assert restored.total_ngn == bom.total_ngn
+    for original, line in zip(bom.lines, restored.lines):
+        assert line.apparatus_key == original.apparatus_key
+        assert line.apparatus_quantity == original.apparatus_quantity
+        assert line.price_status == original.price_status
+        assert line.note == original.note
+    table = dossier._bom_table(restored)
+    assert "PROVISIONAL — PRICED ITEMS ONLY" in table
+    assert bom.total_note in table
+    assert "price to confirm" in table
+
+
+def test_generated_dossier_carries_the_label():
+    from mimforge.bom import generate_bom_for_template
+    from mimforge.blueprint3d import includes_suspended_load
+    from mimforge.generated_practical import build_generated_practical
+
+    result = build_generated_practical(
+        {
+            "apparatus": [
+                {"name": "spring balance", "quantity": 1},
+                {"name": "beaker", "quantity": 2},
+                {"name": "solid", "quantity": 1},
+            ],
+            "sequence": (
+                "Hang the solid from the spring balance and read "
+                "its weight in air. Lower the solid into the beaker "
+                "of water and read the balance again."
+            ),
+            "confidence": {"apparatus": 0.9, "overall": 0.86},
+        },
+        source_name="density-demo.mp4",
+        withheld_library_keys=("density",),
+    )
+    assert result.status == "ok", result.reasons
+    data = result.template_data
+    suspended = includes_suspended_load(data)
+    part_ids = build_gantry(
+        PARAMS, include_suspended_load=suspended
+    ).part_ids
+    tier_boms = {
+        tier: generate_bom_for_template(
+            PartsDB(), tier, part_ids, data, include_robot=True
+        )
+        for tier in TIERS
+    }
+    doc = dossier.build_dossier_html(
+        project_title="Generated Bench",
+        template_data=data,
+        params=PARAMS,
+        tier_boms=tier_boms,
+        assessment=_signed_assessment(),
+        code=generate_checked_code(
+            data, PARAMS, include_suspended_load=suspended
+        ),
+        images={},
+    )
+    assert doc.count(GENERATED_LABEL) >= 2
+    assert "HOST-VERIFIED, ON-TARGET PENDING" in doc
+    assert "Spool drum" not in doc

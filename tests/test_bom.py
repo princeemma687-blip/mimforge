@@ -206,3 +206,181 @@ def test_apparatus_and_robot_parts_survive_a_json_round_trip(tmp_path):
         db, "prototype", _design_part_ids(),
         apparatus_keys=["burette"], include_robot=True,
     ).total_ngn
+
+
+# ------------------------------------- density / optics / generated
+
+from mimforge.bom import (  # noqa: E402
+    apparatus_items_for_template,
+    apparatus_quantities_for_template,
+    bom_to_dict,
+    generate_bom_for_template,
+)
+
+
+def _no_spool_part_ids():
+    return build_gantry(
+        GantryParameters(), include_suspended_load=False
+    ).part_ids
+
+
+def _apparatus_line(bom, key):
+    return next(line for line in bom.lines if line.apparatus_key == key)
+
+
+def test_density_apparatus_is_priced_exactly_with_quantities():
+    # Every density apparatus key prices, at every tier; the
+    # two beakers multiply, and the set of five solids is one
+    # set line covering quantity 5 (S3 is the slotted mass on
+    # its own line, never charged twice).
+    data = load_template_data("density")
+    assert apparatus_quantities_for_template(data)["beaker"] == 2
+    assert apparatus_quantities_for_template(data)["solid s"] == 5
+    for tier in TIERS:
+        bom = generate_bom_for_template(
+            PartsDB(), tier, _no_spool_part_ids(), data,
+            include_robot=True,
+        )
+        keys = {line.apparatus_key for line in bom.lines if line.apparatus_key}
+        assert keys == {
+            "retort stand with clamp", "spring balance",
+            "slotted mass", "solid s", "beaker", "water",
+            "liquid l", "thread", "marker disc",
+        }
+        beaker = _apparatus_line(bom, "beaker")
+        assert (beaker.quantity, beaker.apparatus_quantity) == (2, 2)
+        assert beaker.line_total_ngn == 2 * beaker.unit_price_ngn == 10000
+        solids = _apparatus_line(bom, "solid s")
+        assert (solids.quantity, solids.apparatus_quantity) == (1, 5)
+        assert "set of five" in solids.name
+        assert not bom.is_provisional and bom.total_note == ""
+    totals = {
+        tier: generate_bom_for_template(
+            PartsDB(), tier, _no_spool_part_ids(), data,
+            include_robot=True,
+        ).total_ngn
+        for tier in TIERS
+    }
+    assert totals == {
+        "prototype": 259500,
+        "professional": 424000,
+        "industrial": 772500,
+    }
+
+
+def test_optics_apparatus_is_priced_exactly_with_quantities():
+    # The four optical pins are one pack covering quantity 4;
+    # five pins would buy two packs (whole sets, rounding up).
+    data = load_template_data("optics")
+    bom = generate_bom_for_template(
+        PartsDB(), "prototype", _no_spool_part_ids(), data,
+        include_robot=True,
+    )
+    keys = {line.apparatus_key for line in bom.lines if line.apparatus_key}
+    assert keys == {
+        "glass block", "optical pins", "white paper", "ruler",
+        "protractor", "pencil",
+    }
+    pins = _apparatus_line(bom, "optical pins")
+    assert (pins.quantity, pins.apparatus_quantity) == (1, 4)
+    assert pins.line_total_ngn == 2000
+    five = generate_bom(
+        PartsDB(), "prototype", _no_spool_part_ids(),
+        apparatus_keys=["optical pins"],
+        apparatus_quantities={"optical pins": 5},
+    )
+    assert _apparatus_line(five, "optical pins").quantity == 2
+    totals = {
+        tier: generate_bom_for_template(
+            PartsDB(), tier, _no_spool_part_ids(), data,
+            include_robot=True,
+        ).total_ngn
+        for tier in TIERS
+    }
+    assert totals == {
+        "prototype": 220100,
+        "professional": 384600,
+        "industrial": 733100,
+    }
+
+
+def test_quantity_support_preserves_existing_set_totals():
+    # Rationale: quantity awareness must not reprice the
+    # library practicals that already had quantities. The
+    # moments thread loops are a pair covering quantity 2, so
+    # the line still prices once and the moments total holds.
+    data = load_template_data("moments")
+    items = {i["key"]: i for i in apparatus_items_for_template(data)}
+    assert items["thread loops"]["quantity"] == 2
+    bom = generate_bom_for_template(
+        PartsDB(), "prototype", _no_spool_part_ids(), data,
+        include_robot=True,
+    )
+    loops = _apparatus_line(bom, "thread loops")
+    assert (loops.quantity, loops.apparatus_quantity) == (1, 2)
+    assert loops.line_total_ngn == 1000
+    assert bom.total_ngn == 218500
+    # A repeated key asks for that many singly-priced items.
+    repeated = generate_bom(
+        PartsDB(), "prototype", _no_spool_part_ids(),
+        apparatus_keys=["beaker", "beaker"],
+    )
+    assert _apparatus_line(repeated, "beaker").quantity == 2
+
+
+def test_generated_unpriced_apparatus_is_provisional_not_refused():
+    # Arbitrary generated apparatus must not crash the BOM:
+    # the unpriced item is a labelled price-to-confirm line
+    # excluded from the total, and the exclusion travels in
+    # the metadata a blueprint renders.
+    data = {
+        "template_id": "generated-widget-1",
+        "generated_practical": {"label": "generated"},
+        "practical": {
+            "title": "Widget practical",
+            "apparatus": [
+                {"name": "beaker", "quantity": 2},
+                {"name": "mystery widget", "quantity": 3},
+            ],
+        },
+    }
+    bom = generate_bom_for_template(
+        PartsDB(), "prototype", _no_spool_part_ids(), data,
+        include_robot=True,
+    )
+    widget = _apparatus_line(bom, "mystery widget")
+    assert widget.is_unpriced
+    assert widget.quantity == 3
+    assert widget.unit_price_ngn == 0 and widget.line_total_ngn == 0
+    assert "price to confirm" in widget.name
+    assert bom.is_provisional
+    assert bom.unpriced_apparatus == ["mystery widget"]
+    assert "excludes 1 unpriced apparatus item" in bom.total_note
+    assert "mystery widget" in bom.total_note
+    # The priced total is gantry + robot + two beakers only.
+    assert bom.total_ngn == bom.priced_total_ngn == 210500
+    stored = bom_to_dict(bom)
+    assert stored["is_provisional"] is True
+    assert stored["unpriced_apparatus"] == ["mystery widget"]
+    assert stored["total_note"] == bom.total_note
+    line = next(
+        row for row in stored["lines"]
+        if row["apparatus_key"] == "mystery widget"
+    )
+    assert line["price_status"] == "unpriced"
+    assert line["apparatus_quantity"] == 3
+
+
+def test_known_template_missing_price_stays_a_refusal():
+    # The generated relaxation never leaks into library
+    # templates: an unpriced key without the generated flag
+    # is still refused rather than silently short.
+    data = load_template_data("density")
+    data["practical"]["apparatus"].append(
+        {"name": "mystery widget", "quantity": 1}
+    )
+    with pytest.raises(ValueError, match="apparatus items with no BOM line"):
+        generate_bom_for_template(
+            PartsDB(), "prototype", _no_spool_part_ids(), data,
+            include_robot=True,
+        )

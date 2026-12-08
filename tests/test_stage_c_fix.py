@@ -134,8 +134,33 @@ def test_includes_suspended_load_is_pendulum_only():
     assert includes_suspended_load(CASES["pendulum"][0]) is True
     for key in ("hooke", "moments", "titration", "electrolysis"):
         assert includes_suspended_load(CASES[key][0]) is False, key
-    # Unknown / absent template keeps exactly what it had:
-    # the generic gantry IS a pendulum-style machine.
+    # Density and optics join the non-pendulum seven.
+    for name in ("density", "optics"):
+        assert includes_suspended_load(
+            load_template_data(name)
+        ) is False, name
+    # A generated practical never inherits the pendulum's
+    # spool/release/suspension, by any of its marks.
+    assert includes_suspended_load(
+        {"template_id": "generated-heating-water-abc123"}
+    ) is False
+    assert includes_suspended_load({
+        "generated_practical": {"built_from_video": True},
+        "template_id": "waec-physics-simple-pendulum",
+    }) is False
+    # ...unless the template explicitly declares a suspended
+    # load of its own.
+    assert includes_suspended_load({
+        "template_id": "generated-heating-water-abc123",
+        "includes_suspended_load": True,
+    }) is True
+    assert includes_suspended_load({
+        "template_id": "generated-heating-water-abc123",
+        "machine_design_hint": {"suspended_load": True},
+    }) is True
+    # Unknown / absent non-generated template keeps exactly
+    # what it had: the generic gantry IS a pendulum-style
+    # machine.
     assert includes_suspended_load(None) is True
     assert includes_suspended_load({}) is True
     assert includes_suspended_load({"template_id": "unknown"}) is True
@@ -273,7 +298,7 @@ def _tier_boms_with_flag(params, template_data, effector,
     apparatus and the robot, so it cannot stand in for the
     old total."""
     from mimforge.bom import (
-        TIERS, PartsDB, apparatus_keys_for_template, generate_bom,
+        TIERS, PartsDB, generate_bom_for_template,
     )
 
     db = PartsDB()
@@ -282,9 +307,8 @@ def _tier_boms_with_flag(params, template_data, effector,
         include_suspended_load=include_suspended_load,
     ).part_ids
     return {
-        tier: generate_bom(
-            db, tier, part_ids,
-            apparatus_keys=apparatus_keys_for_template(template_data),
+        tier: generate_bom_for_template(
+            db, tier, part_ids, template_data,
             include_robot=True,
         )
         for tier in TIERS
@@ -529,3 +553,57 @@ def test_design_parameters_drop_the_spool_without_a_suspended_load():
     pendulum_dumped = design_parameters(PENDULUM_PARAMS)
     assert pendulum_dumped["spool_length_mm"] == 80.0
     assert pendulum_dumped["spool_radius_mm"] == 30.0
+
+
+def test_density_optics_generated_scenes_carry_no_pendulum_parts():
+    cases = [
+        (
+            load_template_data("density"),
+            GantryParameters(
+                span_mm=800.0, height_mm=1200.0,
+                base_depth_mm=400.0, carriage_x_mm=0.0,
+                suspension_range_mm=(700.0, 900.0),
+            ),
+        ),
+        (
+            load_template_data("optics"),
+            GantryParameters(
+                span_mm=800.0, height_mm=1100.0,
+                base_depth_mm=420.0, carriage_x_mm=0.0,
+                suspension_range_mm=(800.0, 1000.0),
+            ),
+        ),
+        (
+            {
+                "template_id": "generated-heating-water-abc123",
+                "practical": {"id": "generated-heating-water-abc123"},
+                "generated_practical": {"built_from_video": True},
+                "steps": [
+                    {"order": 1, "title": "Fill the beaker",
+                     "apparatus_refs": ["beaker"]},
+                ],
+                "scene_props": [
+                    {
+                        "name": "beaker", "shape": "box",
+                        "size_mm": [120, 80, 60],
+                        "colour": "#8a929a", "at": "bench",
+                        "offset_mm": [0, 0, 30],
+                    }
+                ],
+            },
+            HOOKE_PARAMS,
+        ),
+    ]
+    for template, params in cases:
+        spec = scene_spec_from_params(
+            params, scene_props=template.get("scene_props"),
+            template_data=template,
+        )
+        names = _part_names(spec)
+        for part in PENDULUM_PARTS:
+            assert part not in names, (template["template_id"], part)
+        assert len(names) == 7, names
+        assert "demo" in spec, template["template_id"]
+        for step in spec["demo"]["steps"]:
+            for moved in step["moves"]:
+                assert moved not in PENDULUM_PARTS

@@ -7,15 +7,18 @@ rule, 2026-11-26): the library is a set of equals.
   default practical anywhere in the loader.
 - The Projects picker opens on a neutral prompt; a project is
   created only from an explicit choice.
-- The two static practicals verify through the engine's static
-  shape: their worked tables recover their constants inside
-  their own tolerance bands, a demonstration-measured table is
-  judged identically, and a badly-off table FAILS -- the verdict
-  is earned, not automatic.
+- The four static practicals (Hooke, moments, density, optics)
+  verify through the engine's static shape: their worked tables
+  recover their constants inside their own tolerance bands, a
+  demonstration-measured table is judged identically, and a
+  badly-off table FAILS -- the verdict is earned, not automatic.
 - No new practical's specifics leak into core code: core routes
-  on exactly the five known practicals (see the anti-leak test
-  below) and no practical's worked values live in core -- their
-  readings and results are template data.
+  on exactly the seven known practicals (the five bundled
+  templates plus titration and electrolysis, whose template
+  data is project data) plus the generated-practical route for
+  any other video (see the anti-leak test below), and no
+  practical's worked values live in core -- their readings and
+  results are template data.
 """
 
 from __future__ import annotations
@@ -36,7 +39,10 @@ from mimforge.templates import (  # noqa: E402
 from mimforge.verification import run_verification  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "mimforge"
-LIBRARY = {"pendulum", "hooke", "moments"}
+#: The five shipped templates. (The per-practical routing keys
+#: further down are a different set, owned by
+#: blueprint3d/variations.)
+LIBRARY = {"pendulum", "hooke", "moments", "density", "optics"}
 
 
 # ------------------------------------------------------------- registry
@@ -44,7 +50,7 @@ LIBRARY = {"pendulum", "hooke", "moments"}
 
 def test_registry_lists_the_whole_library():
     names = {entry["name"] for entry in list_templates()}
-    assert LIBRARY <= names
+    assert names == LIBRARY
     for entry in list_templates():
         assert entry["title"] and entry["subject"]
 
@@ -70,7 +76,9 @@ def test_loader_has_no_default_practical():
 # ------------------------------------------------- static verification
 
 
-@pytest.mark.parametrize("name", ["hooke", "moments"])
+@pytest.mark.parametrize(
+    "name", ["hooke", "moments", "density", "optics"]
+)
 def test_static_templates_verify_on_their_worked_tables(name):
     outcome = run_verification(load_template(name), load_template_data(name))
     assert outcome.passed
@@ -115,7 +123,9 @@ def test_static_verification_judges_a_measured_table(name, rows):
     assert outcome.track_basis == "demonstration"
 
 
-@pytest.mark.parametrize("name", ["hooke", "moments"])
+@pytest.mark.parametrize(
+    "name", ["hooke", "moments", "density", "optics"]
+)
 def test_static_verification_fails_a_badly_off_table(name):
     data = load_template_data(name)
     spec = data["observation_spec"]
@@ -137,21 +147,66 @@ def test_static_verification_fails_a_badly_off_table(name):
 # per-practical features (B1 apparatus pricing, B2a demo + inspector,
 # B2b variations) route on practical keys by design, so a scan that
 # forbids the keys themselves could not stand. What still holds, and
-# what this test pins: core routes on exactly the five known
-# practicals -- no sixth practical's specifics may be hardcoded --
-# and no practical's worked values live in core. Picker neutrality
-# is enforced by test_picker_opens_neutral_and_creates_only_on_choice.
+# what this test pins: core routes on exactly the known practicals
+# -- no other practical's specifics may be hardcoded -- and no
+# practical's worked values live in core. Picker neutrality is
+# enforced by test_picker_opens_neutral_and_creates_only_on_choice.
+#
+# Wave 5: density and optics joined the library as bundled
+# templates, so the known set is seven -- the five bundled
+# templates plus titration and electrolysis (project data in the
+# proof generator) -- and the eighth route is "generated": any
+# other practical video builds a generated practical, labelled
+# teacher-to-confirm, never a library practical's machinery
+# borrowed under a new name.
 
-KNOWN_PRACTICAL_KEYS = {"hooke", "moments", "pendulum", "titration", "electrolysis"}
+KNOWN_PRACTICAL_KEYS = {
+    "hooke", "moments", "pendulum", "titration", "electrolysis",
+    "density", "optics",
+}
 
 
 def test_per_practical_core_features_route_only_on_known_keys():
-    from mimforge.blueprint3d import _PRACTICAL_KEYS, _TEMPLATE_KEYS
-    from mimforge.variations import _BUILDERS
+    from mimforge.blueprint3d import (
+        _PRACTICAL_KEYS,
+        _TEMPLATE_KEYS,
+        practical_key_for_template,
+    )
+    from mimforge.variations import _BUILDERS, build_variations
 
     assert set(_PRACTICAL_KEYS.values()) == KNOWN_PRACTICAL_KEYS
     assert set(_TEMPLATE_KEYS.values()) == KNOWN_PRACTICAL_KEYS
-    assert set(_BUILDERS) == KNOWN_PRACTICAL_KEYS
+    assert set(_BUILDERS) == KNOWN_PRACTICAL_KEYS | {"generated"}
+    # The generated route: built-from-video metadata (or a
+    # generated-* id) routes to "generated", winning over any
+    # library id the data might also carry.
+    assert practical_key_for_template(
+        {"generated_practical": {"built_from_video": True}}
+    ) == "generated"
+    assert practical_key_for_template(
+        {"template_id": "generated-something-else"}
+    ) == "generated"
+    assert practical_key_for_template(
+        {
+            "template_id": "waec-physics-density-upthrust",
+            "generated_practical": {"built_from_video": True},
+        }
+    ) == "generated"
+    generated = build_variations(
+        {
+            "template_id": "generated-something-else",
+            "generated_practical": {"built_from_video": True},
+            "steps": [],
+            "observation_spec": {
+                "verification_mode": "teacher_confirm",
+                "columns": [],
+                "rows": [],
+            },
+        }
+    )
+    assert generated is not None
+    assert generated["key"] == "generated"
+    assert "TEACHER TO CONFIRM" in generated["title"]
 
 
 def test_unknown_practical_gets_no_variations():

@@ -579,3 +579,45 @@ def test_hooke_and_moments_templates_carry_scene_props():
         "Metre rule", "Knife-edge pivot", "Known mass (100 g)",
         "Unknown mass",
     ]
+
+
+# ------------------------------------- seven known + generated routing
+
+
+def test_density_optics_and_generated_have_no_spool_in_scene():
+    from mimforge.blueprint3d import (
+        includes_suspended_load,
+        practical_key_for_template,
+    )
+
+    for name in ("density", "optics"):
+        template = load_template_data(name)
+        assert practical_key_for_template(template) == name
+        assert includes_suspended_load(template) is False
+        spec = scene_spec_from_params(
+            PARAMS, scene_props=template["scene_props"],
+            template_data=template,
+        )
+        names = [p["name"] for p in spec["parts"]]
+        for part in (
+            "Spool drum", "Release gate",
+            "Suspension line", "Suspended mass",
+        ):
+            assert part not in names, (name, part)
+        assert spec["demo"]["key"] == name
+    generated = {
+        "template_id": "generated-heating-water-abc123",
+        "generated_practical": {"built_from_video": True},
+        "steps": [{"order": 1, "title": "Fill the beaker"}],
+    }
+    assert practical_key_for_template(generated) == "generated"
+    assert includes_suspended_load(generated) is False
+    spec = scene_spec_from_params(PARAMS, template_data=generated)
+    names = [p["name"] for p in spec["parts"]]
+    assert "Spool drum" not in names
+    assert "Suspended mass" not in names
+    assert spec["demo"]["key"] == "generated"
+    # Unknown non-generated legacy default is preserved.
+    assert practical_key_for_template({"template_id": "unknown"}) is None
+    assert includes_suspended_load({"template_id": "unknown"}) is True
+    assert includes_suspended_load(None) is True

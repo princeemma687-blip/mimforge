@@ -661,3 +661,107 @@ def test_blueprint_bom_totals_differ_per_practical():
     # servo (₦4,500) it does not carry.
     assert "₦250,500" in titration
     assert "₦69,500" not in titration
+
+
+# ------------------------------------- density / optics / generated
+
+GENERATED_LABEL = (
+    "BUILT FROM THIS VIDEO — GENERATED PRACTICAL, TEACHER TO CONFIRM"
+)
+
+
+def _generated_density_data():
+    """A density-like practical built from recorded apparatus /
+    sequence evidence with the library density template
+    withheld: generated, teacher-confirm, no readings recovered
+    (none are fabricated), one apparatus item nobody has priced
+    so its BOM total is provisional."""
+    from mimforge.generated_practical import build_generated_practical
+
+    result = build_generated_practical(
+        {
+            "apparatus": [
+                {"name": "retort stand with clamp", "quantity": 1},
+                {"name": "spring balance", "quantity": 1},
+                {"name": "beaker", "quantity": 2},
+                {"name": "solid", "quantity": 5},
+                {"name": "thread", "quantity": 1},
+                {"name": "mystery widget", "quantity": 1},
+            ],
+            "materials": [{"name": "water"}, {"name": "liquid L"}],
+            "sequence": (
+                "Clamp the spring balance over the beaker of water. "
+                "Hang the solid from the spring balance and read its "
+                "weight in air. Lower the solid into the water and "
+                "read again. Lift it out and lower it into liquid L "
+                "and read a third time."
+            ),
+            "confidence": {"apparatus": 0.9, "overall": 0.86},
+        },
+        source_name="density-demo.mp4",
+        withheld_library_keys=("density",),
+    )
+    assert result.status == "ok", result.reasons
+    return result.template_data
+
+
+def test_density_and_optics_blueprints_carry_their_own_machine():
+    density = _full_build(load_template_data("density"))
+    # Tier totals: gantry (no spool) + apparatus + robot.
+    for total in ("₦259,500", "₦424,000", "₦772,500"):
+        assert total in density, total
+    assert "clamp" in density  # manifest end effector
+    assert "Spring balance" in density
+    assert "Spool drum" not in density
+    assert "spool_radius" not in density
+    assert "INSPECTOR — DENSITY" in density
+    assert '"demo"' in density
+    assert "HOST-VERIFIED, ON-TARGET PENDING" in density
+    assert GENERATED_LABEL not in density
+
+    optics = _full_build(load_template_data("optics"))
+    for total in ("₦220,100", "₦384,600", "₦733,100"):
+        assert total in optics, total
+    assert "two_prong_gripper" in optics
+    assert "Glass block" in optics
+    assert "Spool drum" not in optics
+    assert "spool_radius" not in optics
+    assert "INSPECTOR — REFRACTION" in optics or "INSPECTOR" in optics
+    assert '"demo"' in optics
+    assert GENERATED_LABEL not in optics
+
+
+def test_generated_blueprint_is_labelled_teacher_confirm_everywhere():
+    data = _generated_density_data()
+    # Even a caller-supplied PASS verdict must not render: a
+    # teacher-confirm practical has no verified worked result.
+    doc = _full_build(data)
+    assert doc.count(GENERATED_LABEL) >= 6, doc.count(GENERATED_LABEL)
+    # Header, scene/demo-inspector, specification, verification,
+    # identification, worked and variations each carry it; the
+    # count above is the floor, the headings below name them.
+    assert "INSPECTOR — GENERATED PRACTICAL (TEACHER TO CONFIRM)" in doc
+    assert "VARIATIONS — GENERATED PRACTICAL (TEACHER TO CONFIRM)" in doc
+    assert "IDENTIFICATION — WHAT THE VIDEO SHOWS" in doc
+    assert "No library practical was applied to this video" in doc
+    # Verification: plain not-verified / not-recovered, never PASS
+    # as a verdict (the word may appear only in "no PASS to state").
+    assert "Verification: NOT VERIFIED — TEACHER TO CONFIRM" in doc
+    assert "Verdict:</b> PASS" not in doc
+    # Worked section: not headed as worked readings, no result.
+    assert "WORKED EXAMPLE — THE READINGS" not in doc
+    assert (
+        "WORKED EXAMPLE — TEACHER TO CONFIRM "
+        "(NO WORKED RESULT RECOVERED)" in doc
+    )
+    assert "no worked result was recovered" in doc.lower()
+    # BOM: provisional total, unpriced apparatus named.
+    assert "PROVISIONAL — PRICED ITEMS ONLY" in doc
+    assert "Total excludes" in doc
+    assert "price to confirm" in doc
+    assert "mystery widget" in doc
+    # No pendulum hardware on a generated bench.
+    assert "Spool drum" not in doc
+    assert "spool_radius" not in doc
+    assert '"demo"' in doc
+    assert "HOST-VERIFIED, ON-TARGET PENDING" in doc

@@ -34,8 +34,7 @@ from .bom import (
     BomLine,
     PartsDB,
     _apparatus_key,
-    apparatus_keys_for_template,
-    generate_bom,
+    generate_bom_for_template,
 )
 from .design import (
     APPROACH_TEXT,
@@ -44,6 +43,7 @@ from .design import (
     GantryDesign,
     GantryParameters,
     build_gantry,
+    template_has_no_suspended_load,
 )
 
 __all__ = [
@@ -96,6 +96,16 @@ class AssemblyStep:
         before starting this step, with the tier's prices."""
         items: list[str] = []
         for line in self.bom_lines:
+            if line.is_unpriced:
+                # Generated apparatus nobody has priced: the
+                # step still fits it, but no ₦0 "price" is
+                # ever shown as if it were free.
+                display = line.name.split(" — price to confirm")[0]
+                items.append(
+                    f"{display} ×{line.quantity} — price to "
+                    "confirm (excluded from the total)"
+                )
+                continue
             note = " (one purchase covers both)" if self.shared else ""
             items.append(
                 f"{line.name} ×{line.quantity} — {_money(line.line_total_ngn)}{note}"
@@ -146,8 +156,23 @@ class AssemblyPlan:
     @property
     def total_ngn(self) -> float:
         """The build's materials total: the tier BOM's own total
-        (a shared line is one purchase, counted once)."""
+        (a shared line is one purchase, counted once). For a
+        generated practical this is the priced total only;
+        :attr:`total_note` states what it excludes."""
         return self.bom.total_ngn if self.bom is not None else 0.0
+
+    @property
+    def is_provisional(self) -> bool:
+        """True when the total excludes unpriced generated
+        apparatus and must be labelled price-to-confirm."""
+        return bool(self.bom is not None and self.bom.is_provisional)
+
+    @property
+    def total_note(self) -> str:
+        """The label that must travel with :attr:`total_ngn`:
+        empty when fully priced, else the BOM's own exclusion
+        note naming the unpriced apparatus."""
+        return self.bom.total_note if self.bom is not None else ""
 
     def step_for_part(self, part_id: str) -> AssemblyStep:
         for step in self.steps:
@@ -215,15 +240,26 @@ def build_assembly_plan(
     that part (so a tier switch re-prices every card from the
     same database the Design panel reads), and the consumable
     lines the table says fasten it. With ``template_data`` the
-    sequence is practical-aware: the nine gantry coupling steps
+    sequence is practical-aware: the gantry coupling steps
     keep their structure, and the practical's own fitted
     apparatus follows as further steps, in the order the
     template's steps first use each item, each carrying its own
-    tier BOM lines -- so a titration build fits the burette and
-    an electrolysis build fits the cell and its electrodes. The
-    plan's total is then the tier BOM's own total for the whole
-    machine (gantry + apparatus + robot); without template data
-    the plan is exactly the gantry alone, as before.
+    tier BOM lines at the template's stated quantities -- so a
+    titration build fits the burette, an electrolysis build
+    fits the cell and its electrodes, a density build fits the
+    spring balance and both beakers, and an optics build fits
+    the glass block and the pack of four pins. Consumables
+    (water, liquid L, white paper, a pencil, reagents, and
+    anything a generated practical marks consumable) are
+    priced in the BOM but take no coupling step: they are
+    bought, not fitted. A generated practical's unpriced
+    apparatus still takes its step, carrying a
+    price-to-confirm line excluded from the total, so the
+    sequence never crashes on apparatus nobody has priced
+    yet. The plan's total is then the tier BOM's own total
+    for the whole machine (gantry + apparatus + robot);
+    without template data the plan is exactly the gantry
+    alone, as before.
 
     ``end_effector`` is the fitted hardware's own: when the
     design carries a servo gate or a clamp instead of the spool
@@ -238,8 +274,17 @@ def build_assembly_plan(
     release gate steps leave the sequence with the parts, so a
     Hooke build never fits a pendulum release mechanism. True
     (the default) keeps the pendulum sequence exactly as
-    before. A caller-supplied ``design`` already carries its
-    own parts, so the flag only shapes the gantry built here."""
+    before. Density, optics and generated practicals hang no
+    suspended load by their own template data (see
+    :func:`mimforge.design.template_has_no_suspended_load`):
+    for those, the template wins over a generic caller flag
+    and no spool step appears -- a mass hanger or gripper
+    effector does not reintroduce one -- unless the design
+    hint explicitly states the spool hardware. A
+    caller-supplied ``design`` already carries its own parts,
+    so the flag only shapes the gantry built here."""
+    if template_has_no_suspended_load(template_data):
+        include_suspended_load = False
     design = (
         design
         if design is not None
@@ -263,15 +308,11 @@ def build_assembly_plan(
     )
     validate_assembly(design, table=ordered)
     db = db if db is not None else PartsDB()
-    bom = generate_bom(
+    bom = generate_bom_for_template(
         db,
         tier,
         design.part_ids,
-        apparatus_keys=(
-            apparatus_keys_for_template(template_data)
-            if template_data is not None
-            else None
-        ),
+        template_data,
         include_robot=template_data is not None,
     )
     by_part: dict[str, list[BomLine]] = {}
@@ -280,9 +321,11 @@ def build_assembly_plan(
         traced = _line_cad_parts(db, line)
         for cad_id in traced:
             by_part.setdefault(cad_id, []).append(line)
-        part = db.parts.get(line.part_id)
-        if part is not None and part.apparatus_key:
-            by_apparatus.setdefault(part.apparatus_key, []).append(line)
+        # The line's own apparatus key, not the parts DB's:
+        # an unpriced generated line has no DB entry, and its
+        # step must still carry it.
+        if line.apparatus_key:
+            by_apparatus.setdefault(line.apparatus_key, []).append(line)
     by_id = {line.part_id: line for line in bom.lines}
     names = {part.part_id: part.name for part in design.parts}
     fitted = _fitted_apparatus(template_data)
@@ -333,28 +376,70 @@ def build_assembly_plan(
     return AssemblyPlan(params=params, tier=tier, steps=steps, bom=bom)
 
 
-# Apparatus names that are fitted as build steps, and names
-# that are not: a reagent or solution is bought, not fitted, so
-# it takes no coupling step (it still takes a BOM line). The
-# match is on words in the apparatus name, lower-cased.
-_NON_FITTED_WORDS = ("acid", "alkali", "solution", "indicator", "sulfate")
+# Apparatus that is bought, not fitted, takes no coupling
+# step (it still takes a BOM line): reagents and solutions,
+# the density liquids, and the optics paper and pencil. An
+# item the template itself marks ``consumable`` -- generated
+# practicals mark their materials so -- is never fitted,
+# whatever it is called. The name match is careful: exact
+# keys for the liquids and stationery (a "beaker of water"
+# is still a beaker to fit, and a wash bottle is fitted),
+# word matches only for reagent vocabulary that never names
+# hardware.
+_NON_FITTED_KEYS = frozenset({
+    "water",
+    "distilled water",
+    "liquid l",
+    "white paper",
+    "paper",
+    "pencil",
+})
+_NON_FITTED_WORDS = (
+    "acid", "alkali", "solution", "indicator", "sulfate",
+    "reagent",
+)
+
+
+def _is_consumable_apparatus(item: dict) -> bool:
+    """Whether one apparatus item is a consumable: marked so
+    by the template, or named as a liquid / reagent /
+    stationery consumable. Consumables are priced in the BOM
+    and never fitted as a coupling step."""
+    if item.get("consumable"):
+        return True
+    name = item.get("name")
+    if not isinstance(name, str):
+        return False
+    if _apparatus_key(name) in _NON_FITTED_KEYS:
+        return True
+    lowered = name.lower()
+    return any(word in lowered for word in _NON_FITTED_WORDS)
 
 
 def _fitted_apparatus(template_data: dict | None) -> list[dict]:
     """The template's apparatus items that take a build step, in
-    apparatus-list order: every item except reagents and
-    solutions. A template with no apparatus list fits nothing
-    beyond the gantry."""
+    apparatus-list order: every item except consumables. A
+    repeated item fits once (its BOM line carries the
+    quantity: both beakers, the pack of four pins). A template
+    with no apparatus list fits nothing beyond the gantry."""
     practical = (template_data or {}).get("practical", {}) or {}
     items = []
+    seen: dict[str, dict] = {}
     for item in practical.get("apparatus", []) or []:
         if not isinstance(item, dict):
             continue
         name = item.get("name")
         if not isinstance(name, str) or not name.strip():
             continue
-        lowered = name.lower()
-        if any(word in lowered for word in _NON_FITTED_WORDS):
+        key = _apparatus_key(name)
+        if key in seen:
+            # A repeated entry marked consumable makes the
+            # item a consumable, however the first entry read.
+            if _is_consumable_apparatus(item) and seen[key] in items:
+                items.remove(seen[key])
+            continue
+        seen[key] = item
+        if _is_consumable_apparatus(item):
             continue
         items.append(item)
     return items

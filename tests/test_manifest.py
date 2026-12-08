@@ -556,3 +556,121 @@ def test_template_primitives_do_not_widen_an_unrelated_manifest():
     valid, reasons = validate_task_plan(plan, manifest)
     assert not valid
     assert any("pour" in reason for reason in reasons)
+
+
+# ------------------------------------- density / optics / generated
+
+
+def test_density_and_optics_manifest_fallback_effectors():
+    # The templates' hints name the working hardware in prose
+    # but carry no end_effector field, so the manifest states
+    # the principled fallback by practical key: density's
+    # clamp holding the spring balance, optics' two-prong
+    # gripper placing the pins. Neither claims a spool, even
+    # on the default suspended-load flag.
+    density = manifest_from_design(
+        _design(), SafetyLimits(),
+        template_data=load_template_data("density"),
+    )
+    assert density.end_effector == "clamp"
+    assert {"grasp", "read", "translate", "hold"} <= set(
+        density.allowed_primitives
+    )
+    optics = manifest_from_design(
+        _design(), SafetyLimits(),
+        template_data=load_template_data("optics"),
+    )
+    assert optics.end_effector == "two_prong_gripper"
+    assert {"grasp", "read", "translate", "hold"} <= set(
+        optics.allowed_primitives
+    )
+    # A hint that does declare an effector still wins.
+    hinted = load_template_data("density")
+    hinted["machine_design_hint"]["end_effector"] = "mass_hanger"
+    manifest = manifest_from_design(
+        _design(), SafetyLimits(), template_data=hinted
+    )
+    assert manifest.end_effector == "mass_hanger"
+    assert "grasp" in manifest.allowed_primitives
+
+
+def _generated_template(effector="two_prong_gripper", modules=None):
+    return {
+        "template_id": "generated-widget-1",
+        "generated_practical": {"label": "generated"},
+        "practical": {"title": "Widget practical"},
+        "machine_design_hint": {
+            "end_effector": effector,
+            "modules": modules or ["carriage"],
+        },
+        "steps": [
+            {"order": 1, "motion_primitives": [
+                {"type": "grasp"}, {"type": "heat"},
+                {"type": "read"}, {"type": "translate"},
+            ]},
+        ],
+    }
+
+
+def test_generated_manifest_intersects_steps_with_capability():
+    # Step primitives cannot widen beyond the fitted
+    # hardware: a gripper + optical-scale machine grasps and
+    # reads, but its "heat" step stays uncommandable and a
+    # task plan asking for heat is refused by name, while a
+    # capable plan still validates.
+    manifest = manifest_from_design(
+        GantryParameters(), SafetyLimits(),
+        template_data=_generated_template(
+            modules=["carriage", "optical_scale"]
+        ),
+    )
+    assert manifest.end_effector == "two_prong_gripper"
+    assert "grasp" in manifest.allowed_primitives
+    assert "read" in manifest.allowed_primitives
+    assert "heat" not in manifest.allowed_primitives
+    valid, reasons = validate_task_plan(
+        _plan(steps=[{"action": "grasp"}, {"action": "read"}]),
+        manifest,
+    )
+    assert valid and reasons == []
+    valid, reasons = validate_task_plan(
+        _plan(steps=[{"action": "heat"}]), manifest
+    )
+    assert not valid
+    assert any("heat" in reason for reason in reasons)
+
+
+def test_generated_manifest_rejects_non_catalogue_effector():
+    # An effector outside the platform catalogue is not
+    # claimed as fitted, from the hint or explicitly.
+    manifest = manifest_from_design(
+        GantryParameters(), SafetyLimits(),
+        template_data=_generated_template(effector="laser gripper"),
+    )
+    assert manifest.end_effector == "none fitted"
+    assert "grasp" not in manifest.allowed_primitives
+    explicit = manifest_from_design(
+        GantryParameters(), SafetyLimits(),
+        template_data=_generated_template(),
+        end_effector="laser gripper",
+    )
+    assert explicit.end_effector == "none fitted"
+
+
+def test_mass_hanger_and_gripper_do_not_reintroduce_spool():
+    # With no suspended load, neither effector brings the
+    # spool drum / release gate back into the design.
+    for effector in ("mass_hanger", "two_prong_gripper", "clamp"):
+        design = build_gantry(
+            GantryParameters(), end_effector=effector,
+            include_suspended_load=False,
+        )
+        assert "spool_drum" not in design.part_ids
+        assert "release_gate" not in design.part_ids
+    # A mass hanger replaces the spool even on its own; the
+    # manifest's "none fitted" never resurrects it either.
+    for effector in ("mass_hanger", "mass hanger", "none fitted"):
+        design = build_gantry(
+            GantryParameters(), end_effector=effector
+        )
+        assert "spool_drum" not in design.part_ids

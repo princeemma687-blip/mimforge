@@ -209,17 +209,20 @@ def test_segmenter_prefers_the_tightest_mask_on_the_click(
 # ------------------------------------------------------------ track loop
 
 
-def _write_moving_square_video(path: Path, frames: int = 30) -> None:
+def _write_moving_square_video(path: Path, frames: int = 30,
+                               blank_frames=()) -> None:
     import cv2
 
+    blanks = set(blank_frames)
     writer = cv2.VideoWriter(
         str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (160, 120)
     )
     assert writer.isOpened()
     for i in range(frames):
         frame = np.zeros((120, 160, 3), dtype=np.uint8)
-        cx = 30 + i * 3  # the square walks right, 3 px per frame
-        cv2.rectangle(frame, (cx - 8, 52), (cx + 8, 68), (255, 255, 255), -1)
+        if i not in blanks:
+            cx = 30 + i * 3  # the square walks right, 3 px per frame
+            cv2.rectangle(frame, (cx - 8, 52), (cx + 8, 68), (255, 255, 255), -1)
         writer.write(frame)
     writer.release()
 
@@ -248,8 +251,12 @@ def test_track_loop_chains_prompts_and_reports_gaps(tmp_path):
     video = tmp_path / "moving.mp4"
     _write_moving_square_video(video)
     segmenter = _ThresholdSegmenter(blank_frames={3, 4})
+    # The fake blanks by CALL index, which equals the frame index
+    # only in the per-frame loop -- so this test runs it with
+    # keyframe_every=1, the old loop exactly.
     track = track_with_click(
-        video, (30.0, 60.0), stride=1, segmenter=segmenter
+        video, (30.0, 60.0), stride=1, segmenter=segmenter,
+        keyframe_every=1,
     )
     assert isinstance(track, TrackResult)
     assert track.frames_total == 30
@@ -272,6 +279,129 @@ def test_track_loop_never_found_is_all_gap(tmp_path):
     assert track.frames_tracked == 0
     assert track.coverage == 0.0
     assert track.gaps == [(0, 5)]
+
+
+# ------------------------------------------- keyframe SAM (Stage D)
+
+
+class _KeyframeSegmenter:
+    """Fake SAM with segment_points: finds the bright square and
+    counts SAM calls, so the test can prove keyframing cuts them."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def segment_points(self, frame, points):
+        self.calls += 1
+        grey = frame[:, :, 0]
+        return (grey > 200).astype(np.uint8)
+
+
+def test_keyframe_sam_calls_the_model_fewer_times(tmp_path):
+    """Stage D speed: SAM runs only on keyframes and flow carries
+    the mask between them. With keyframe_every=5 a 30-frame clip
+    costs 6 SAM calls, not 30, and the track still follows the
+    square's walk -- with the mask areas recorded for the
+    identity assessment."""
+    video = tmp_path / "moving.mp4"
+    _write_moving_square_video(video)
+    segmenter = _KeyframeSegmenter()
+    track = track_with_click(
+        video, (30.0, 60.0), stride=1, segmenter=segmenter,
+        keyframe_every=5,
+    )
+    assert segmenter.calls == 6
+    assert track.frames_total == 30
+    assert track.frames_tracked == 30
+    assert track.coverage == pytest.approx(1.0)
+    assert track.xs[-1] > track.xs[0] + 50
+    assert track.areas_px is not None
+    assert len(track.areas_px) == 30
+    assert track.width_px == 160 and track.height_px == 120
+
+
+def test_keyframe_default_is_every_tenth_frame(tmp_path):
+    """The default cadence is every 10th examined frame --
+    measured on the Stage D clip: 8.3 min at every 10th vs 20.1
+    min at every 5th, both at 100% coverage with the same
+    identity verdict, so 10 is the default a plain import gets."""
+    video = tmp_path / "moving.mp4"
+    _write_moving_square_video(video)
+    segmenter = _KeyframeSegmenter()
+    track = track_with_click(
+        video, (30.0, 60.0), stride=1, segmenter=segmenter
+    )
+    assert segmenter.calls == 3
+    assert track.frames_tracked == 30
+    assert track.xs[-1] > track.xs[0] + 50
+
+
+def test_keyframe_every_one_is_the_old_loop(tmp_path):
+    """keyframe_every=1 disables keyframing: every examined
+    frame is a SAM call, exactly the old behaviour."""
+    video = tmp_path / "moving.mp4"
+    _write_moving_square_video(video)
+    segmenter = _KeyframeSegmenter()
+    track = track_with_click(
+        video, (30.0, 60.0), stride=1, segmenter=segmenter,
+        keyframe_every=1,
+    )
+    assert segmenter.calls == 30
+    assert track.frames_tracked == 30
+
+
+def test_keyframe_propagated_blank_frames_are_gaps(tmp_path):
+    """Flow alone would carry the old mask across frames where
+    the object has vanished and accept them. The colour check
+    must catch that: frames 3-4 are truly blank in the video,
+    so they are gaps, and frame 5 (a keyframe) re-acquires."""
+    video = tmp_path / "moving.mp4"
+    _write_moving_square_video(video, blank_frames={3, 4})
+    segmenter = _KeyframeSegmenter()
+    track = track_with_click(
+        video, (30.0, 60.0), stride=1, segmenter=segmenter
+    )
+    assert track.frames_tracked == 28
+    assert track.gaps == [(3, 4)]
+    assert track.xs[-1] > track.xs[0] + 50
+
+
+def test_keyframe_run_refuses_past_its_time_budget(tmp_path):
+    """A run that would pass its time budget refuses honestly
+    with a SamError naming the estimate -- it never silently
+    substitutes a colour track or runs unbounded."""
+    video = tmp_path / "moving.mp4"
+    _write_moving_square_video(video)
+    segmenter = _KeyframeSegmenter()
+    with pytest.raises(SamError) as caught:
+        track_with_click(
+            video, (30.0, 60.0), stride=1, segmenter=segmenter,
+            time_budget_s=0.0,
+        )
+    assert "limit" in str(caught.value)
+
+
+def test_person_score_rejects_the_whole_frame():
+    """Stage D performer: whole-frame masks (w 0.99-1.00,
+    h 0.95-0.98) are scenery, not a person -- person_score
+    must return 0 for them, while a real standing figure
+    (tall, substantial, grounded) still scores."""
+    from mimforge.sam_tracker import person_score
+
+    assert person_score(
+        {
+            "cx": 0.37, "cy": 0.32, "w": 1.0, "h": 0.98,
+            "x0": 0.0, "y0": 0.01, "x1": 1.0, "y1": 0.99,
+            "area_fraction": 0.40,
+        }
+    ) == 0.0
+    assert person_score(
+        {
+            "cx": 0.5, "cy": 0.6, "w": 0.30, "h": 0.70,
+            "x0": 0.35, "y0": 0.25, "x1": 0.65, "y1": 0.95,
+            "area_fraction": 0.15,
+        }
+    ) > 0.0
 
 
 # ---------------------------------------------------------------- proof

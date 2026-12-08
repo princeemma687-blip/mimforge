@@ -10,27 +10,92 @@ core engine knows only the generic shapes; the anti-leak scans in
 `tests/` fail the build if any practical's specifics appear in
 core code.
 
-The library today:
+The library today is **seven known practicals**. Five ship as
+bundled template files; titration and electrolysis are known
+practicals whose template data is project data (authored in the
+proof generator), routed by the same per-practical machinery
+(demo, inspector, variations, apparatus pricing):
 
 | Template | Practical | Analysis shape |
 |---|---|---|
 | `pendulum` | Simple pendulum: determination of g from period and length | Timed simulation (swing simulated per length; identical table path) |
 | `hooke` | Hooke's law: spring constant from extension vs load | Static fit (declared `verification_mode: "static_fit"` in its data) |
 | `moments` | Principle of moments: unknown mass from a balanced metre rule | Static fit (same declaration) |
+| `density` | Density and upthrust: relative density of solids and of liquid L by Archimedes' weighing in air, water and liquid L | Static fit (same declaration); clamp end effector, no spool |
+| `optics` | Refraction through a glass block: refractive index from pin sighting | Static fit (same declaration); two-prong gripper, no spool |
+| titration (project data) | Acid–base titration: concentration from concordant titres | Worked-table fit; servo-gate end effector |
+| electrolysis (project data) | Electrolysis of copper(II) sulfate: cathode gain against Faraday's law | Worked-table fit; clamp end effector |
 
-The two shapes are both data-declared. A static practical has no
-motion to simulate, so verification judges its readings fit
-directly: the recovered constant must land inside the template's
-own tolerance band around its expected value, and a second table
+The shapes are data-declared. A static practical has no motion
+to simulate, so verification judges its readings fit directly:
+the recovered constant must land inside the template's own
+tolerance band around its expected value, and a second table
 measured from a demonstration must agree through the identical
 chain. No shape checks are claimed for static practicals.
+Density tier totals (gantry with no spool + apparatus + robot
+teacher) are ₦259,500 / ₦424,000 / ₦772,500; optics
+₦220,100 / ₦384,600 / ₦733,100.
+
+## Any other video: the generated practical
+
+A practical that is not one of the seven known ones is not
+refused and is never dressed as a library practical. From the
+video analysis (apparatus, materials, actions, sequence,
+quantities actually reported) the app builds a **generated
+practical** (`generated_practical.build_generated_practical`),
+labelled everywhere with the exact words
+**BUILT FROM THIS VIDEO — GENERATED PRACTICAL, TEACHER TO
+CONFIRM** — blueprint header, 3D demo/inspector, specification,
+verification, identification, worked and variations sections,
+the control panel, the task plan and the signed package.
+
+The honesty rules are the feature:
+
+- **Unseen values are not fabricated.** Readings, quantities, a
+  worked result, hazards, tracking colour and syllabus
+  references appear only when the analysis actually carried
+  them; everything else is listed as not recovered.
+- **Verification is teacher-confirm, never PASS.** There is no
+  verified worked result to pass against until a teacher
+  confirms the apparatus, steps and readings.
+- **The BOM is provisional when apparatus is unpriced.**
+  Apparatus with no price in the parts database is listed
+  price-to-confirm and excluded from the total, with the
+  exclusion stated (`is_provisional` / `total_note`); no price
+  is invented. A library template's missing price is still a
+  refusal.
+- The end effector is catalogue hardware only (platform default
+  labelled as such when none was recovered), the demo walks the
+  schematic apparatus, and the inspector/variations vary
+  machine settings only — they state no practical result.
+- A video too thin or unreadable to build from is refused in
+  plain words; nothing is built from it.
+
+## Identification: proposing, never applying
+
+When a video is imported, identification scores every
+registered (bundled) template against the evidence — apparatus
+0.50, transcript 0.30, motion signature 0.20 — and *proposes*
+a template only when all bars hold: combined confidence
+≥ 0.70 (the HIGH band; MEDIUM 0.50 / LOW 0.40 are "cannot
+tell"), margin over the runner-up ≥ 0.08, and apparatus score
+≥ 0.25. The proposal, its confidence, band and evidence are
+rendered in the blueprint's identification block, with the
+plain statement when the video contributed no measurement.
+Identification never applies a template by itself: the teacher
+confirms, picks another practical, or takes the generated
+path above.
 
 The Projects picker lists the whole library behind a neutral
 prompt — no practical is pre-selected, the loader has no default
 template, and a fresh first run shows the library, not any one
 practical's project.
 
-## Scorecard — full-engine proof, 2026-11-27
+## Scorecard — full-engine proof, 2026-11-27 (pendulum, Hooke, moments)
+
+Density and optics joined the library after this scorecard;
+they are covered by the static-fit tests and the proof
+blueprints, not by the filmed scorecard below.
 
 Each practical was run through the full engine on synthetic
 demonstration footage with known ground truth: improved colour

@@ -246,6 +246,18 @@ class TrackResult:
     # the producing tracker does not bridge (all points measured).
     bridged: np.ndarray | None = None
     spans: list[TrackSpan] = field(default_factory=list)
+    # Frame size in pixels (0 = unknown -- tracks built by hand or
+    # by older code). The identity assessment needs it for the
+    # spatial check, so the producing trackers fill it in.
+    width_px: int = 0
+    height_px: int = 0
+    # Mask/blob area in pixels, one entry per returned point,
+    # parallel to times/xs/ys; None when the producing tracker
+    # does not measure area. Bridged points carry the interpolated
+    # area between the measurements either side. The identity
+    # assessment uses the MEASURED areas (size plausibility and
+    # area variance), never the bridged ones.
+    areas_px: np.ndarray | None = None
 
     @property
     def coverage(self) -> float:
@@ -623,6 +635,9 @@ def track_object(
         "miss_reasons": [],
         "measured": {},
         "bridged": {},
+        "measured_areas": {},  # frame index -> blob area in pixels
+        "bridged_areas": {},  # frame index -> interpolated area
+        "last_accepted_area": 0.0,
         "failed": [],  # (start index, end index, reason code)
     }
     examined: list[int] = []
@@ -636,6 +651,7 @@ def track_object(
         cx, cy, area = chosen
         pending = state["pending"]
         last_pos = state["last_pos"]
+        last_area = state["last_accepted_area"]
         if pending:
             if last_pos is not None and len(pending) <= max_bridge:
                 steps = len(pending) + 1
@@ -645,6 +661,13 @@ def track_object(
                         pt,
                         float(last_pos[0] + (cx - last_pos[0]) * frac),
                         float(last_pos[1] + (cy - last_pos[1]) * frac),
+                    )
+                    # The bridged area is interpolated the same way
+                    # as the bridged position -- and, like the
+                    # position, it is marked bridged in the track,
+                    # never presented as measured.
+                    state["bridged_areas"][pi] = float(
+                        last_area + (area - last_area) * frac
                     )
             else:
                 code = (
@@ -683,6 +706,8 @@ def track_object(
             state["have_velocity"] = False
             state["speed_ref"] = 0.0
         state["measured"][index] = (t, cx, cy)
+        state["measured_areas"][index] = float(area)
+        state["last_accepted_area"] = float(area)
         state["last_pos"] = np.array([cx, cy])
         state["last_area"] = (
             area
@@ -894,8 +919,18 @@ def track_object(
         times = np.array([measured.get(i, bridged_pts.get(i))[0] for i in order])
         xs = np.array([measured.get(i, bridged_pts.get(i))[1] for i in order])
         ys = np.array([measured.get(i, bridged_pts.get(i))[2] for i in order])
+        areas = np.array(
+            [
+                state["measured_areas"].get(
+                    i, state["bridged_areas"].get(i, 0.0)
+                )
+                for i in order
+            ],
+            dtype=float,
+        )
     else:
         times = xs = ys = np.empty(0)
+        areas = np.empty(0)
     bridged_flags = np.array([i in bridged_pts for i in order], dtype=bool)
 
     # ---- classify every examined frame and merge runs into spans.
@@ -962,6 +997,9 @@ def track_object(
         gaps=gaps,
         bridged=bridged_flags,
         spans=spans,
+        width_px=int(info.width),
+        height_px=int(info.height),
+        areas_px=areas if order else None,
     )
 
 def _mmss(seconds: float) -> str:
@@ -1041,12 +1079,20 @@ def coverage_summary(track: TrackResult) -> str:
     return " ".join(parts)
 
 
-def serialise_track(track: TrackResult, max_points: int = 600) -> dict:
+def serialise_track(
+    track: TrackResult, max_points: int = 600, identity: dict | None = None
+) -> dict:
     """JSON-safe form of a track for a project's Demonstration
     record: the coverage report plus the timed points, evenly
     downsampled to at most ``max_points`` so a long recording stays
     a small record. The full-resolution track is a working value;
-    the record keeps enough to re-plot and re-analyse the motion."""
+    the record keeps enough to re-plot and re-analyse the motion.
+
+    ``identity`` is a precomputed identity assessment
+    (:func:`assess_track_identity` ``.to_dict()``), carried under
+    the ``"identity"`` key when supplied -- the verdict travels
+    with the coverage figure it qualifies, so a later reader sees
+    both, never the coverage alone."""
     n = int(track.times.size)
     if n > max_points:
         keep = np.linspace(0, n - 1, max_points).astype(int)
@@ -1056,7 +1102,7 @@ def serialise_track(track: TrackResult, max_points: int = 600) -> dict:
         bridged_flags = [bool(track.bridged[i]) for i in keep]
     else:
         bridged_flags = [False] * len(keep)
-    return {
+    record = {
         "fps": float(track.fps),
         "frames_examined": int(track.frames_total),
         "frames_tracked": int(track.frames_tracked),
@@ -1072,6 +1118,9 @@ def serialise_track(track: TrackResult, max_points: int = 600) -> dict:
         "bridged": bridged_flags,
         "coverage_report": coverage_report(track),
     }
+    if identity is not None:
+        record["identity"] = dict(identity)
+    return record
 
 
 # ------------------------------------------------- periodic-motion analysis
@@ -1105,6 +1154,38 @@ def split_period_estimates(intervals: np.ndarray) -> tuple[float, float]:
         return only, only
     half = intervals.size // 2
     return float(intervals[:half].mean()), float(intervals[half:].mean())
+
+
+# Halves agreement (Stage D, 2026-12-07): the two half-run period
+# estimates are the same run timed twice, so they must agree. The
+# tolerance is a RELATIVE difference between the halves, |h1 - h2| /
+# mean(h1, h2): 0.25 (25%). Why 25%: timing the same run twice with a
+# stopwatch over many oscillations agrees to a few percent for a real
+# periodic motion, and the tracker adds centroid noise on top -- so
+# 25% is deliberately generous to real data. It still rejects the
+# Stage D failures by a wide margin (the red track's halves differed
+# by 63%, the grey track's by 147%), and it refuses the case where
+# the "period" is really drift. A tighter band would false-refuse
+# noisy real footage; a looser one would let drift through as a
+# measurement.
+HALVES_TOLERANCE = 0.25
+
+
+def halves_agreement(
+    first_half_s: float, second_half_s: float
+) -> tuple[bool, float]:
+    """Whether two half-run period estimates agree, and by how much.
+
+    Returns ``(agrees, relative_difference)`` where the relative
+    difference is ``|first - second| / mean(first, second)`` -- 0
+    for identical halves, growing past 1 for wildly different
+    ones. Agrees when the relative difference is within
+    :data:`HALVES_TOLERANCE`."""
+    mean = 0.5 * (float(first_half_s) + float(second_half_s))
+    if mean <= 0:
+        return False, float("inf")
+    rel = abs(float(first_half_s) - float(second_half_s)) / mean
+    return rel <= HALVES_TOLERANCE, float(rel)
 
 
 # ------------------------------------------- performer (dual) tracking
@@ -1553,7 +1634,14 @@ def analyse_periodic(track: TrackResult, axis: str = "x") -> PeriodicAnalysis:
     agreement, not a measurement. At least three crossings (two
     intervals) are required; fewer raise ValueError, and the
     import path records no period at all rather than carrying a
-    junk period forward as if measured."""
+    junk period forward as if measured.
+
+    The halves must also AGREE (Stage D): a track whose first half
+    says 18.08 s and whose second half says 2.78 s is drifting,
+    not oscillating, however many crossings it has. Halves that
+    disagree beyond :data:`HALVES_TOLERANCE` (25% relative
+    difference) raise ValueError naming both halves, and the
+    import records no period."""
     values = track.xs if axis == "x" else track.ys
     if values.size < 4:
         raise ValueError("track too short for periodic analysis")
@@ -1566,6 +1654,13 @@ def analyse_periodic(track: TrackResult, axis: str = "x") -> PeriodicAnalysis:
         )
     period, intervals = period_from_crossings(crossings)
     first_half, second_half = split_period_estimates(intervals)
+    agrees, rel_diff = halves_agreement(first_half, second_half)
+    if not agrees:
+        raise ValueError(
+            "the two halves of the run disagree: first half "
+            f"{first_half:.2f} s, second half {second_half:.2f} s "
+            f"({rel_diff:.0%} apart) -- drift, not a steady period"
+        )
     return PeriodicAnalysis(
         mean_period_s=period,
         period_first_half_s=first_half,
@@ -1574,3 +1669,860 @@ def analyse_periodic(track: TrackResult, axis: str = "x") -> PeriodicAnalysis:
         extent_px=float(values.max() - values.min()),
         equilibrium_px=equilibrium,
     )
+
+
+# ------------------------------------------------- tracker identity
+#
+# Stage D (2026-12-07): on one random video every tracker reported
+# success -- colour 99.3% / 92.9%, SAM click 100%, performer 14.0%
+# -- while none of them followed the thing asked for. Coverage
+# answers "how much of the recording has a position"; it cannot
+# answer "is the position the object?". The identity assessment
+# answers the second question, SEPARATELY from coverage, and a
+# track that fails it is reported FAILED with a plain reason, never
+# as a high-coverage success. A track carries BOTH numbers, and the
+# import record, the status line and the demonstration record show
+# both.
+
+
+def detect_picture_band(
+    path: str | Path, samples: int = 5
+) -> tuple[int, int] | None:
+    """The rows of the frame that actually hold the picture, as
+    ``(y0, y1)`` (y1 exclusive), or None when the picture fills
+    the frame.
+
+    Demonstration footage is often a letterboxed horizontal band
+    inside a portrait frame (Stage D: rows 388-843 of 1280). The
+    black bars carry no picture, so a row counts as a bar row only
+    when it is dark AND flat in EVERY sampled frame -- one dark
+    frame cannot shrink the band, and a dark board row (textured,
+    so not flat) is not mistaken for a bar. When the detected band
+    would be thinner than a tenth of the frame the detection is
+    not trusted and None is returned (full frame)."""
+    try:
+        import cv2
+    except ImportError as exc:  # pragma: no cover - environment guard
+        raise EngineUnavailable(
+            "OpenCV (opencv-python-headless) is required for frame ingest"
+        ) from exc
+    info = probe_video(path)
+    total = info.frame_count or 0
+    stride = max(1, total // max(1, samples)) if total else 1
+    height = info.height
+    bar = np.ones(height, dtype=bool)
+    seen = 0
+    for _index, _t, frame in iter_frames(path, stride=stride):
+        grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        row_mean = grey.mean(axis=1)
+        row_std = grey.std(axis=1)
+        bar &= (row_mean < 12.0) & (row_std < 6.0)
+        seen += 1
+        if seen >= samples:
+            break
+    if seen == 0:
+        return None
+    content = np.where(~bar)[0]
+    if content.size == 0:
+        return None
+    y0, y1 = int(content[0]), int(content[-1]) + 1
+    # A band thinner than a tenth of the frame is not a usable
+    # picture -- the detection has mistaken a mostly-dark scene
+    # for bars, and the full frame is the safer answer. (A real
+    # letterbox band can be a small fraction of the frame: Stage
+    # D's is 455 of 1280 rows, 36% -- so the floor is low.)
+    if y1 - y0 < 0.10 * height:
+        return None
+    if y0 == 0 and y1 >= height:
+        return None
+    return (y0, y1)
+
+
+@dataclass(frozen=True)
+class IdentityCheck:
+    """One identity signal: ``passed`` when the track looks like
+    the expected object on this signal, ``checked`` False when
+    there was not enough information to judge (that is NOT a
+    pass -- it is recorded as "not checked"), and ``detail`` in
+    plain words either way."""
+
+    name: str
+    passed: bool
+    checked: bool
+    detail: str
+
+
+@dataclass
+class IdentityAssessment:
+    """Whether a track is the thing it was asked to follow, as a
+    verdict SEPARATE from coverage. ``passed`` is True only when
+    every check that could run passed; ``reason`` names the
+    evidence in plain words -- the failed checks when it failed,
+    the checks that passed when it passed. It is never empty: a
+    pass with no reason says nothing, and an empty reason once
+    let a wandering track through as "confirmed" (density,
+    Wave 2)."""
+
+    passed: bool
+    reason: str
+    checks: dict[str, IdentityCheck] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        """JSON-safe form, stored with the track in the
+        demonstration record so the verdict travels with the
+        coverage figure it qualifies."""
+        return {
+            "passed": bool(self.passed),
+            "reason": str(self.reason),
+            "checks": {
+                name: {
+                    "passed": bool(check.passed),
+                    "checked": bool(check.checked),
+                    "detail": str(check.detail),
+                }
+                for name, check in self.checks.items()
+            },
+        }
+
+
+# The working area is the picture band minus its bottom strip: in
+# bench demonstrations the bottom strip of the picture is the bench
+# front edge, not where the apparatus works. A track that LIVES
+# there (median position) is following the bench, not the object.
+_BOTTOM_STRIP_FRACTION = 0.15
+# A followed object may measure up to 4x smaller or larger than the
+# template's expected size (perspective, framing, a mask that takes
+# in a little of what the object hangs from) -- beyond that it is a
+# different thing: Stage D's hand-assembly mask was ~25x the load.
+_SIZE_BAND = 4.0
+# A real object never sits within 2 px of one spot for 3 s while it
+# is supposed to be demonstrating; a chained prompt latched onto a
+# static bench object does exactly that (Stage D: 25 s frozen).
+_FROZEN_PX = 2.0
+_FROZEN_SECONDS = 3.0
+# A teleport: one step over 20 px that is also over 8x the track's
+# own median step. The absolute floor keeps ordinary fast motion (a
+# bob at full speed covers tens of pixels between examined frames)
+# from tripping the check; the ratio is what catches a prompt
+# re-locking onto different clutter mid-track.
+_TELEPORT_PX = 20.0
+_TELEPORT_RATIO = 8.0
+# Mask-area variation: a coefficient of variation past 0.75 means
+# the "object" keeps changing size -- fragmenting clutter, not one
+# thing followed through the clip.
+_AREA_CV_LIMIT = 0.75
+# Spread: a held-still object stays in one place. Its centroid
+# must sit within half its own linear size of the track's robust
+# centre (the median position) on at least 80% of measured
+# frames, and it must never relocate by a full object diameter
+# in one step and stay there. Half its own size is the bound
+# because a rigid still object's centroid does not move at all
+# -- mask noise moves it a few pixels; a centroid that wanders
+# further than half its own width from where it usually sits is
+# the tracker re-locking onto different things between shot
+# cuts, not one object held still (density, Wave 2: only 43% of
+# frames within 55 px of the median centre, 5-s bin medians
+# swinging x 65-250, y 176-305). A load change steps the pointer
+# by less than the object's own size, so it stays inside the
+# radius; a shot cut teleports it across the frame. The radius
+# falls back to 5% of the smaller frame dimension when the
+# tracker recorded no areas -- a still object still has no
+# business wandering further than that from one place.
+_SPREAD_RADIUS_FRACTION = 0.5
+_SPREAD_MIN_FRACTION = 0.80
+_SPREAD_NO_AREA_FRACTION = 0.05
+# A relocation: one adjacent-frame step over twice the spread
+# radius (a full object diameter in one examined step -- no held
+# load does that), after which the centroid does not come back
+# within the radius of where it was for over a second.
+_RELOCATION_JUMP = 2.0
+_RELOCATION_RETURN_S = 1.0
+
+
+def _periodic_record_check(name: str, record: dict | None) -> IdentityCheck:
+    """The motion signal for one axis, from a recorded periodic
+    summary -- the shape the import stores (``mean_period_s``,
+    ``first_half_s`` / ``period_first_half_s``,
+    ``second_half_s`` / ``period_second_half_s``, ``crossings`` /
+    ``n_crossings``) or ``{"refused": reason}`` when the analysis
+    refused. Both key spellings are accepted so the same check
+    runs on a live analysis and on a stored record."""
+    if record is None:
+        return IdentityCheck(
+            name, False, False, "no periodic analysis was recorded"
+        )
+    refused = record.get("refused")
+    if refused is not None:
+        return IdentityCheck(
+            name, False, True, f"no steady period: {refused}"
+        )
+    crossings = record.get(
+        "n_crossings", record.get("crossings", 0)
+    )
+    try:
+        crossings = int(crossings)
+    except (TypeError, ValueError):
+        crossings = 0
+    if crossings < 3:
+        return IdentityCheck(
+            name,
+            False,
+            True,
+            f"only {crossings} upward crossings -- one interval "
+            "cannot establish a period",
+        )
+    first = record.get("period_first_half_s", record.get("first_half_s"))
+    second = record.get(
+        "period_second_half_s", record.get("second_half_s")
+    )
+    if first is None or second is None:
+        return IdentityCheck(
+            name, False, False, "half-run estimates were not recorded"
+        )
+    agrees, rel_diff = halves_agreement(float(first), float(second))
+    period = record.get("mean_period_s")
+    if not agrees:
+        return IdentityCheck(
+            name,
+            False,
+            True,
+            f"the two halves of the run disagree: first half "
+            f"{float(first):.2f} s, second half "
+            f"{float(second):.2f} s ({rel_diff:.0%} apart) -- "
+            "drift, not a steady period",
+        )
+    return IdentityCheck(
+        name,
+        True,
+        True,
+        f"steady period {float(period):.2f} s from {crossings} "
+        "crossings, halves agree",
+    )
+
+
+def assess_track_identity(
+    track: TrackResult,
+    *,
+    frame_width: int = 0,
+    frame_height: int = 0,
+    expected_area_px: float | None = None,
+    expected_motion: str | None = "oscillation",
+    picture_band: tuple[float, float] | None = None,
+) -> IdentityAssessment:
+    """Is this track the object it was asked to follow?
+
+    Four signals, each reported separately from coverage:
+
+    - ``motion`` -- the object must actually move in the expected
+      pattern. For the default ``expected_motion="oscillation"``
+      that means at least one axis yields a steady period (three
+      or more crossings, halves agreeing within
+      :data:`HALVES_TOLERANCE`). A static bench edge or
+      fragmenting clutter fails. Pass ``expected_motion=None``
+      for a practical whose object is held still for readings
+      (a static-fit template): the check is then not run, and
+      says so, rather than failing honest still footage.
+    - ``size`` -- the median measured mask/blob area must sit
+      within :data:`_SIZE_BAND` (4x) of ``expected_area_px``,
+      when the template states one and the tracker recorded
+      areas. Otherwise not checked.
+    - ``spatial`` -- the median measured position must sit in the
+      apparatus working area: the picture band (``picture_band``
+      when given, else the whole frame) minus its bottom strip.
+    - ``spread`` -- when no motion pattern is expected (a
+      static-fit practical), the followed thing must stay in one
+      place: at least :data:`_SPREAD_MIN_FRACTION` (80%) of
+      measured frames within :data:`_SPREAD_RADIUS_FRACTION`
+      (half) of the object's own linear size of the track's
+      robust centre, and no relocation -- one step of a full
+      object diameter that does not come back within
+      :data:`_RELOCATION_RETURN_S` (1 s). A held load sits still;
+      a centroid that wanders across the frame is the tracker
+      re-locking onto different things between shot cuts. An
+      oscillating object is expected to cross the frame, so this
+      check does not run for it: the motion signal is its
+      identity evidence, and the temporal teleport check is its
+      jump guard.
+    - ``temporal`` -- the track must be one thing followed
+      through the clip: no frozen run (within 2 px for over 3 s),
+      no teleport onto different clutter, and no wild mask-area
+      variation. When no motion pattern is expected (a static-fit
+      practical) the frozen/teleport signals are not judged here
+      -- a held load legitimately sits still -- but the area
+      variation still is, and the spread check judges the
+      stillness instead. The verdict also needs POSITIVE
+      evidence: it fails when neither the motion nor the size
+      check could run, because "it sits in the right part of the
+      frame" alone never confirms the object.
+
+    The verdict is FAILED when any check that could run failed,
+    or when nothing was measured at all. Frame size defaults to
+    the track's own recorded size when the arguments are 0."""
+    checks: dict[str, IdentityCheck] = {}
+    width = int(frame_width) or int(track.width_px)
+    height = int(frame_height) or int(track.height_px)
+    measured_mask = (
+        np.ones(track.times.size, dtype=bool)
+        if track.bridged is None
+        else ~np.asarray(track.bridged, dtype=bool)
+    )
+    n_measured = int(np.count_nonzero(measured_mask)) if track.times.size else 0
+    if n_measured == 0:
+        return IdentityAssessment(
+            passed=False,
+            reason=(
+                "nothing was measured -- the track has no identity "
+                "to check"
+            ),
+            checks={},
+        )
+
+    # ---- motion: a steady period on either axis.
+    if expected_motion is None:
+        checks["motion"] = IdentityCheck(
+            "motion",
+            True,
+            False,
+            "no motion pattern was expected for this practical, "
+            "so none was checked",
+        )
+    else:
+        per_axis: dict[str, dict | None] = {}
+        for axis in ("x", "y"):
+            try:
+                found = analyse_periodic(track, axis=axis)
+                per_axis[axis] = {
+                    "mean_period_s": found.mean_period_s,
+                    "period_first_half_s": found.period_first_half_s,
+                    "period_second_half_s": found.period_second_half_s,
+                    "n_crossings": found.n_crossings,
+                }
+            except ValueError as exc:
+                per_axis[axis] = {"refused": str(exc)}
+        axis_checks = {
+            axis: _periodic_record_check(axis, record)
+            for axis, record in per_axis.items()
+        }
+        passed_axis = next(
+            (c for c in axis_checks.values() if c.passed), None
+        )
+        if passed_axis is not None:
+            checks["motion"] = passed_axis
+        else:
+            detail = "; ".join(
+                f"{axis}: {c.detail}"
+                for axis, c in axis_checks.items()
+            )
+            checks["motion"] = IdentityCheck(
+                "motion", False, True,
+                "the motion does not repeat steadily -- " + detail,
+            )
+
+    # ---- size: median measured area vs the expected object size.
+    if expected_area_px is None:
+        checks["size"] = IdentityCheck(
+            "size",
+            True,
+            False,
+            "no expected object size was stated, so size was "
+            "not checked",
+        )
+    elif track.areas_px is None:
+        checks["size"] = IdentityCheck(
+            "size",
+            True,
+            False,
+            "the tracker recorded no areas, so size was not checked",
+        )
+    else:
+        areas = np.asarray(track.areas_px, dtype=float)[measured_mask]
+        areas = areas[np.isfinite(areas) & (areas > 0)]
+        if areas.size == 0:
+            checks["size"] = IdentityCheck(
+                "size",
+                True,
+                False,
+                "no usable areas were recorded, so size was not checked",
+            )
+        else:
+            median_area = float(np.median(areas))
+            expected = float(expected_area_px)
+            if expected / _SIZE_BAND <= median_area <= expected * _SIZE_BAND:
+                checks["size"] = IdentityCheck(
+                    "size",
+                    True,
+                    True,
+                    f"followed area ~{median_area:.0f} px, expected "
+                    f"~{expected:.0f} px",
+                )
+            else:
+                checks["size"] = IdentityCheck(
+                    "size",
+                    False,
+                    True,
+                    f"the followed thing measures ~{median_area:.0f} px "
+                    f"but the expected object is ~{expected:.0f} px "
+                    f"({median_area / expected:.1f}x) -- it is not the "
+                    "object asked for",
+                )
+
+    # ---- spatial: median position inside the working area.
+    if not width or not height:
+        checks["spatial"] = IdentityCheck(
+            "spatial",
+            True,
+            False,
+            "the frame size is unknown, so the working area was "
+            "not checked",
+        )
+    else:
+        if picture_band is not None:
+            band_y0, band_y1 = float(picture_band[0]), float(picture_band[1])
+        else:
+            band_y0, band_y1 = 0.0, float(height)
+        strip_top = band_y0 + (1.0 - _BOTTOM_STRIP_FRACTION) * (
+            band_y1 - band_y0
+        )
+        median_y = float(np.median(np.asarray(track.ys)[measured_mask]))
+        if median_y < strip_top:
+            checks["spatial"] = IdentityCheck(
+                "spatial",
+                True,
+                True,
+                f"median position y={median_y:.0f} px sits in the "
+                "working area",
+            )
+        else:
+            checks["spatial"] = IdentityCheck(
+                "spatial",
+                False,
+                True,
+                f"the track lives at the bottom edge of the picture "
+                f"(median y={median_y:.0f} px, working area ends at "
+                f"y={strip_top:.0f} px) -- that is the bench edge, "
+                "not the working area",
+            )
+
+    # ---- spread: one still object stays in one place.
+    #
+    # This is the check the density video (Wave 2) proved was
+    # missing: median size + median position + area variation
+    # pass a track that wanders off the apparatus between shot
+    # cuts, because the mask stays large and its median lands
+    # inside the working area. A held load sits still, so its
+    # centroid must stay near one place -- the fraction of
+    # measured frames within half the object's own linear size
+    # of the robust centre, plus a relocation guard (one step
+    # of a full object diameter that does not come back). For
+    # an oscillating object this does not run at all: crossing
+    # the frame is what it does, and the temporal teleport
+    # check is its jump guard.
+    if expected_motion is not None:
+        checks["spread"] = IdentityCheck(
+            "spread",
+            True,
+            False,
+            "the object is expected to move across the frame, "
+            "so staying in one place was not checked",
+        )
+    else:
+        spread_problems: list[str] = []
+        xs_all = np.asarray(track.xs, dtype=float)
+        ys_all = np.asarray(track.ys, dtype=float)
+        times_all = np.asarray(track.times, dtype=float)
+        measured_xs = xs_all[measured_mask]
+        measured_ys = ys_all[measured_mask]
+        centre_x = float(np.median(measured_xs))
+        centre_y = float(np.median(measured_ys))
+        radius: float | None = None
+        if track.areas_px is not None:
+            med_areas = np.asarray(track.areas_px, dtype=float)[
+                measured_mask
+            ]
+            med_areas = med_areas[np.isfinite(med_areas) & (med_areas > 0)]
+            if med_areas.size:
+                radius = _SPREAD_RADIUS_FRACTION * float(
+                    np.sqrt(np.median(med_areas))
+                )
+        if radius is None and width and height:
+            radius = _SPREAD_NO_AREA_FRACTION * float(min(width, height))
+        if radius is None or radius <= 0:
+            checks["spread"] = IdentityCheck(
+                "spread",
+                True,
+                False,
+                "no object size and no frame size were recorded, "
+                "so the staying-in-one-place radius could not "
+                "be set",
+            )
+        else:
+            dists = np.hypot(
+                measured_xs - centre_x, measured_ys - centre_y
+            )
+            on_fraction = float(np.mean(dists <= radius))
+            if on_fraction < _SPREAD_MIN_FRACTION:
+                spread_problems.append(
+                    "the followed thing does not stay in one place: "
+                    f"only {on_fraction:.0%} of frames sit within "
+                    f"{radius:.0f} px of its usual position "
+                    f"(median {centre_x:.0f}, {centre_y:.0f}) -- it "
+                    "wanders across the frame instead of sitting "
+                    "where the object is"
+                )
+            # Relocations: one adjacent step over twice the
+            # radius that does not come back within the radius
+            # of where it was for over a second.
+            if times_all.size >= 2:
+                steps = np.hypot(np.diff(xs_all), np.diff(ys_all))
+                dts = np.diff(times_all)
+                nominal_dt = (
+                    float(np.median(dts[dts > 0]))
+                    if np.any(dts > 0)
+                    else 0.0
+                )
+                adjacent = (
+                    dts <= 1.5 * nominal_dt
+                    if nominal_dt > 0
+                    else np.ones_like(dts, dtype=bool)
+                )
+                measured_pair = measured_mask[:-1] & measured_mask[1:]
+                for i in range(steps.size):
+                    if not adjacent[i] or not measured_pair[i]:
+                        continue
+                    if steps[i] <= _RELOCATION_JUMP * radius:
+                        continue
+                    window = (
+                        (times_all > times_all[i + 1])
+                        & (
+                            times_all
+                            <= times_all[i + 1] + _RELOCATION_RETURN_S
+                        )
+                        & measured_mask
+                    )
+                    if not np.any(window):
+                        continue
+                    back = np.hypot(
+                        xs_all[window] - xs_all[i],
+                        ys_all[window] - ys_all[i],
+                    )
+                    if np.any(back <= radius):
+                        continue
+                    spread_problems.append(
+                        f"the track jumps {steps[i]:.0f} px at "
+                        f"{times_all[i]:.1f} s and does not come back "
+                        f"within {radius:.0f} px of where it was for "
+                        f"over {_RELOCATION_RETURN_S:.0f} s -- it "
+                        "re-locked onto something else"
+                    )
+                    break
+            if spread_problems:
+                checks["spread"] = IdentityCheck(
+                    "spread", False, True, "; ".join(spread_problems)
+                )
+            else:
+                checks["spread"] = IdentityCheck(
+                    "spread",
+                    True,
+                    True,
+                    f"the followed thing stays in one place: "
+                    f"{on_fraction:.0%} of frames within "
+                    f"{radius:.0f} px of its usual position "
+                    f"(median {centre_x:.0f}, {centre_y:.0f})",
+                )
+
+    # ---- temporal: one thing, followed continuously.
+    #
+    # When no motion pattern is expected (a static-fit practical:
+    # the object is held still for readings and steps between
+    # them), stillness and jumps say nothing about identity HERE
+    # -- a held load sits still, and a load change steps the
+    # pointer -- but the spread check above judges the stillness
+    # instead. Only the area variation is still judged in this
+    # section then: a fragmenting blob is never one object,
+    # however still it sits.
+    temporal_problems: list[str] = []
+    times = np.asarray(track.times, dtype=float)
+    xs = np.asarray(track.xs, dtype=float)
+    ys = np.asarray(track.ys, dtype=float)
+    if times.size >= 2 and expected_motion is not None:
+        steps = np.hypot(np.diff(xs), np.diff(ys))
+        dts = np.diff(times)
+        nominal_dt = float(np.median(dts[dts > 0])) if np.any(dts > 0) else 0.0
+        # Only steps between neighbouring examined frames count:
+        # a step across a failed span is a loss, not a teleport.
+        adjacent = (
+            dts <= 1.5 * nominal_dt if nominal_dt > 0 else np.ones_like(dts, dtype=bool)
+        )
+        # Frozen run: consecutive adjacent steps under _FROZEN_PX
+        # spanning more than _FROZEN_SECONDS of track time.
+        frozen_start: int | None = None
+        frozen_reported = False
+        for i in range(steps.size):
+            if adjacent[i] and steps[i] < _FROZEN_PX:
+                if frozen_start is None:
+                    frozen_start = i
+            elif frozen_start is not None:
+                span = float(times[i] - times[frozen_start])
+                if span > _FROZEN_SECONDS:
+                    temporal_problems.append(
+                        "the track sits frozen for "
+                        f"{span:.1f} s (from {times[frozen_start]:.1f} s)"
+                    )
+                    frozen_reported = True
+                    break
+                frozen_start = None
+        if frozen_start is not None and not frozen_reported:
+            span = float(times[-1] - times[frozen_start])
+            if span > _FROZEN_SECONDS:
+                temporal_problems.append(
+                    "the track sits frozen for "
+                    f"{span:.1f} s (from {times[frozen_start]:.1f} s)"
+                )
+        # Teleport: one step far larger than the track's own usual
+        # step. A real oscillation's steps vary smoothly (largest
+        # ~1.5x the median); a prompt re-locking onto different
+        # clutter teleports tens of times further than the track
+        # usually moves (Stage D: 178 px against a 1.76 px median).
+        adjacent_steps = steps[adjacent]
+        if adjacent_steps.size:
+            median_step = float(np.median(adjacent_steps))
+            for i in range(steps.size):
+                if not adjacent[i] or steps[i] <= _TELEPORT_PX:
+                    continue
+                if steps[i] > _TELEPORT_RATIO * max(median_step, 1.0):
+                    temporal_problems.append(
+                        f"the track jumps {steps[i]:.0f} px at "
+                        f"{times[i]:.1f} s onto different clutter "
+                        f"(it usually moves ~{median_step:.0f} px "
+                        "between frames)"
+                    )
+                    break
+    if track.areas_px is not None and n_measured >= 4:
+        areas = np.asarray(track.areas_px, dtype=float)[measured_mask]
+        areas = areas[np.isfinite(areas) & (areas > 0)]
+        if areas.size >= 4:
+            mean_area = float(areas.mean())
+            cv = float(areas.std() / mean_area) if mean_area > 0 else 0.0
+            if cv > _AREA_CV_LIMIT:
+                temporal_problems.append(
+                    "the followed area keeps changing size "
+                    f"(variation {cv:.2f}) -- fragmenting clutter, "
+                    "not one object"
+                )
+    if temporal_problems:
+        checks["temporal"] = IdentityCheck(
+            "temporal", False, True, "; ".join(temporal_problems)
+        )
+    elif expected_motion is None and track.areas_px is None:
+        checks["temporal"] = IdentityCheck(
+            "temporal",
+            True,
+            False,
+            "stillness and jumps are judged by the spread check, "
+            "not here -- and no areas were recorded, so area "
+            "variation was not checked either",
+        )
+    elif expected_motion is None:
+        checks["temporal"] = IdentityCheck(
+            "temporal",
+            True,
+            True,
+            "area variation checked (stillness and jumps are "
+            "judged by the spread check, not here)",
+        )
+    else:
+        checks["temporal"] = IdentityCheck(
+            "temporal",
+            True,
+            True,
+            "one continuous track: no frozen stretch, no jump "
+            "onto different clutter",
+        )
+
+    failed = [c for c in checks.values() if c.checked and not c.passed]
+    if failed:
+        reason = "; ".join(
+            f"{c.name}: {c.detail}" for c in failed
+        )
+        return IdentityAssessment(passed=False, reason=reason, checks=checks)
+    # Positive evidence: identity cannot pass on the absence of
+    # refutation alone. At least one of the motion or size checks
+    # must actually have run -- a track whose only evidence is
+    # "it sits in the right part of the frame" has not been
+    # confirmed as the object, and saying so plainly is what keeps
+    # a static-fit import with no stated object size from
+    # passing on position alone.
+    positive = any(
+        checks[name].checked for name in ("motion", "size")
+        if name in checks
+    )
+    if not positive:
+        return IdentityAssessment(
+            passed=False,
+            reason=(
+                "the track's identity could not be confirmed: "
+                "no motion pattern was expected for this "
+                "practical and no expected object size was "
+                "stated, so only its position was checked"
+            ),
+            checks=checks,
+        )
+    # A pass states its evidence, in the same plain words as a
+    # failure: which checks ran and what they found, and which
+    # did not run. An empty reason on a pass is itself a defect
+    # -- it once let a wandering track through as "confirmed"
+    # with nothing to show for it (density, Wave 2).
+    reason = "; ".join(
+        f"{name}: {check.detail}"
+        if check.checked
+        else f"{name}: not checked -- {check.detail}"
+        for name, check in checks.items()
+    )
+    return IdentityAssessment(passed=True, reason=reason, checks=checks)
+
+
+# ------------------------------------------- performer identity
+#
+# The same discipline, applied to the performer track from its
+# recorded frames (the serialised shape -- another workstream
+# consumes it exactly, so the assessment reads that shape rather
+# than inventing a new one). Stage D's 59 "present" frames were
+# all false accepts: 5 whole-frame masks (scenery, not a person)
+# and 54 frames of one frozen vertical strip (the metre rule held
+# for 8.8 s). A real demonstrator never is the whole frame, and
+# never holds pixel-identical geometry for seconds.
+
+_WHOLE_FRAME_W = 0.95
+_WHOLE_FRAME_H = 0.90
+_FROZEN_GEOMETRY_EPS = 0.002  # centroid drift, fraction of frame
+_FROZEN_EXTENT_EPS = 0.005  # extent drift, fraction of frame
+_PERFORMER_IDENTITY_BAR = 0.80  # fraction of present frames that
+# must look like a person for the track to carry the performer's
+# identity at all.
+
+
+def assess_performer_identity(record: dict) -> IdentityAssessment:
+    """Is the performer track the demonstrator?
+
+    ``record`` is the serialised performer track (``frames`` with
+    ``present`` / ``cx`` / ``cy`` / ``w`` / ``h`` / ``t``). Each
+    present frame is judged: a frame covering the whole frame is
+    scenery, and frames in a run whose geometry does not move for
+    over 3 s are one frozen object, not a person. The track passes
+    when at least :data:`_PERFORMER_IDENTITY_BAR` (80%) of its
+    present frames look like a person. With no present frames the
+    verdict is FAILED -- there is nothing to check, and the 0%
+    coverage already says the performer was never separated."""
+    frames = [
+        f for f in (record or {}).get("frames", []) if f.get("present")
+    ]
+    checks: dict[str, IdentityCheck] = {}
+    if not frames:
+        return IdentityAssessment(
+            passed=False,
+            reason=(
+                "the performer was never separated from the scene, "
+                "so there is nothing to check"
+            ),
+            checks={},
+        )
+    whole = [
+        f for f in frames
+        if float(f.get("w", 0.0)) >= _WHOLE_FRAME_W
+        and float(f.get("h", 0.0)) >= _WHOLE_FRAME_H
+    ]
+    if whole:
+        checks["whole_frame"] = IdentityCheck(
+            "whole_frame",
+            False,
+            True,
+            f"{len(whole)} frame{'s' if len(whole) != 1 else ''} "
+            "cover the whole frame -- scenery, not a person",
+        )
+    else:
+        checks["whole_frame"] = IdentityCheck(
+            "whole_frame",
+            True,
+            True,
+            "no present frame covers the whole frame",
+        )
+    # Frozen runs: consecutive present frames whose geometry stays
+    # within eps of the run's first frame for over 3 s.
+    frozen_frames: set[int] = set()
+    frozen_spans: list[str] = []
+    run: list[dict] = []
+
+    def _close_run() -> None:
+        if len(run) < 2:
+            return
+        span_s = float(run[-1].get("t", 0.0)) - float(run[0].get("t", 0.0))
+        if span_s > _FROZEN_SECONDS:
+            for f in run:
+                frozen_frames.add(int(f.get("i", -1)))
+            frozen_spans.append(
+                f"{len(run)} frames frozen for {span_s:.1f} s "
+                f"(from {float(run[0].get('t', 0.0)):.1f} s)"
+            )
+
+    for frame in frames:
+        if not run:
+            run = [frame]
+            continue
+        anchor = run[0]
+        if (
+            abs(float(frame.get("cx", 0.0)) - float(anchor.get("cx", 0.0)))
+            <= _FROZEN_GEOMETRY_EPS
+            and abs(float(frame.get("cy", 0.0)) - float(anchor.get("cy", 0.0)))
+            <= _FROZEN_GEOMETRY_EPS
+            and abs(float(frame.get("w", 0.0)) - float(anchor.get("w", 0.0)))
+            <= _FROZEN_EXTENT_EPS
+            and abs(float(frame.get("h", 0.0)) - float(anchor.get("h", 0.0)))
+            <= _FROZEN_EXTENT_EPS
+        ):
+            run.append(frame)
+        else:
+            _close_run()
+            run = [frame]
+    _close_run()
+    if frozen_frames:
+        checks["frozen"] = IdentityCheck(
+            "frozen",
+            False,
+            True,
+            "; ".join(frozen_spans)
+            + " -- one unmoving shape, not a person",
+        )
+    else:
+        checks["frozen"] = IdentityCheck(
+            "frozen",
+            True,
+            True,
+            "no present frame sits frozen for over 3 s",
+        )
+    bad = {int(f.get("i", -1)) for f in whole} | frozen_frames
+    n_pass = len(frames) - len(bad)
+    fraction = n_pass / len(frames)
+    if fraction >= _PERFORMER_IDENTITY_BAR:
+        # A pass states its evidence, like every other identity
+        # verdict: an empty reason on a pass is itself a defect.
+        reason = (
+            f"{n_pass} of {len(frames)} frames the tracker called "
+            "the performer look like a person: "
+            + "; ".join(
+                f"{name}: {check.detail}"
+                if check.checked
+                else f"{name}: not checked -- {check.detail}"
+                for name, check in checks.items()
+            )
+        )
+        return IdentityAssessment(passed=True, reason=reason, checks=checks)
+    failed_bits = [
+        c.detail for c in checks.values() if c.checked and not c.passed
+    ]
+    reason = (
+        f"only {n_pass} of {len(frames)} frames the tracker called "
+        "the performer look like a person"
+    )
+    if failed_bits:
+        reason += ": " + "; ".join(failed_bits)
+    return IdentityAssessment(passed=False, reason=reason, checks=checks)

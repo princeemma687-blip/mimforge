@@ -21,15 +21,23 @@ headers, ``rows`` are lists of already-formatted strings
 reading too small to trust). The row that IS the
 template's worked run is marked ``"worked": True`` so the
 document can say so. None when the template is not one of
-the five known practicals -- an unknown template gets no
-variations, never guessed ones.
+the seven known practicals, or the generated practical's
+own stated axes / machine-only plan -- an unknown
+non-generated template gets no variations, never guessed
+ones, and a generated practical's variations never state a
+practical result that was not recovered.
 """
 
 from __future__ import annotations
 
 import math
+import re
 
-from .blueprint3d import inspector_compute, practical_key_for_template
+from .blueprint3d import (
+    inspector_compute,
+    inspector_spec_for_template,
+    practical_key_for_template,
+)
 
 __all__ = ["build_variations", "payload_for_template"]
 
@@ -40,32 +48,138 @@ _G = 9.81
 _HOOKE_LIMIT_MM = 300.0
 
 
+def _declared_carrier_mass_kg(template_data: dict) -> float | None:
+    """A carrier/payload mass the template itself declares,
+    in kg, or None when it declares none. Explicit fields on
+    the template, its machine hint or its generated metadata
+    win; then an apparatus item that names itself a carrier
+    and states its mass. Nothing is inferred from apparatus
+    that merely exists -- an unstated mass stays unstated."""
+    blocks = [
+        template_data,
+        template_data.get("machine_design_hint"),
+        template_data.get("generated_practical"),
+    ]
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        for name in (
+            "payload_kg", "carrier_mass_kg", "carried_mass_kg",
+            "payload_mass_kg",
+        ):
+            value = block.get(name)
+            if isinstance(value, (int, float)) and value > 0:
+                return float(value)
+        for name in (
+            "payload_g", "carrier_mass_g", "carried_mass_g",
+            "payload_mass_g",
+        ):
+            value = block.get(name)
+            if isinstance(value, (int, float)) and value > 0:
+                return float(value) / 1000.0
+    apparatus = (
+        (template_data.get("practical", {}) or {}).get("apparatus")
+        or []
+    )
+    for item in apparatus:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name", "")).lower()
+        if "carrier" not in name and "payload" not in name:
+            continue
+        text = str(item.get("specification", "") or "")
+        match = re.search(r"([\d.]+)\s*kg\b", text)
+        if match:
+            return float(match.group(1))
+        match = re.search(r"([\d.]+)\s*g\b", text)
+        if match:
+            return float(match.group(1)) / 1000.0
+    return None
+
+
+def _row_mass_kg(template_data: dict, rows: list) -> float:
+    """The heaviest mass the observation rows themselves
+    state, in kg: a mass column in kg or g, or a weight
+    column in N. 0 when the rows state no mass."""
+    spec = template_data.get("observation_spec") or {}
+    columns = [
+        c for c in (spec.get("columns") or []) if isinstance(c, dict)
+    ]
+    masses = []
+    for column in columns:
+        key = column.get("key")
+        label = str(column.get("label", key or "")).lower()
+        unit = str(column.get("unit", "") or "").lower()
+        if not key:
+            continue
+        factor = None
+        if "mass" in label and unit == "kg":
+            factor = 1.0
+        elif "mass" in label and unit == "g":
+            factor = 0.001
+        elif "weight" in label and unit == "n":
+            factor = 1.0 / _G
+        if factor is None:
+            continue
+        for row in rows:
+            if isinstance(row, dict) and isinstance(
+                row.get(key), (int, float)
+            ):
+                masses.append(float(row[key]) * factor)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for key, value in row.items():
+            if not isinstance(value, (int, float)):
+                continue
+            lowered = str(key).lower()
+            if lowered.endswith("mass_kg"):
+                masses.append(float(value))
+            elif lowered.endswith("mass_g"):
+                masses.append(float(value) / 1000.0)
+            elif lowered.endswith("weight_air_n"):
+                masses.append(float(value) / _G)
+    return max(masses) if masses else 0.0
+
+
 def payload_for_template(template_data: dict) -> float:
     """The heaviest mass the practical's worked data has the
     robot's arm carry, in kg -- the stability budget's worst
     case. Hooke: the top slotted load. Moments: the heaviest
     mass the arm slides (the known mass). Electrolysis: the
     cathode the arm lifts out (its final weighed mass).
-    Pendulum and titration give the arm no load to carry, so
-    0: the budget is then the arm alone. A template whose
-    rows do not parse gives 0 rather than a guessed load."""
+    Density: the heaviest solid, from its weight in air.
+    Pendulum, titration and optics give the arm no stated
+    load to carry, so 0: the budget is then the arm alone,
+    and no optics mass is invented for a glass block whose
+    mass the template does not state. A generated practical
+    carries its declared carrier mass when one is stated,
+    else the heaviest mass its recovered rows state, else
+    0. A template whose rows do not parse gives 0 rather
+    than a guessed load."""
+    template_data = template_data or {}
     key = practical_key_for_template(template_data)
-    rows = ((template_data or {}).get("observation_spec") or {}).get(
+    rows = ((template_data.get("observation_spec") or {}).get(
         "rows"
-    ) or []
+    ) or [])
     try:
+        declared = _declared_carrier_mass_kg(template_data)
+        if declared is not None:
+            return declared
         if key == "hooke":
             masses = [
                 float(r["mass_g"])
                 for r in rows
-                if isinstance(r.get("mass_g"), (int, float))
+                if isinstance(r, dict)
+                and isinstance(r.get("mass_g"), (int, float))
             ]
             return max(masses) / 1000.0 if masses else 0.0
         if key == "moments":
             masses = [
                 float(r["known_mass_g"])
                 for r in rows
-                if isinstance(r.get("known_mass_g"), (int, float))
+                if isinstance(r, dict)
+                and isinstance(r.get("known_mass_g"), (int, float))
             ]
             return max(masses) / 1000.0 if masses else 0.0
         if key == "electrolysis":
@@ -77,6 +191,16 @@ def payload_for_template(template_data: dict) -> float:
                 and isinstance(r.get("value"), (int, float))
             ]
             return max(masses) / 1000.0 if masses else 0.0
+        if key == "density":
+            weights = [
+                float(r["weight_air_N"])
+                for r in rows
+                if isinstance(r, dict)
+                and isinstance(r.get("weight_air_N"), (int, float))
+            ]
+            return max(weights) / _G if weights else 0.0
+        if key == "generated":
+            return _row_mass_kg(template_data, rows)
     except (TypeError, ValueError):
         return 0.0
     return 0.0
@@ -413,19 +537,303 @@ def _pendulum(template_data: dict) -> dict:
     }
 
 
+def _density(template_data: dict) -> dict:
+    rows_data = [
+        r for r in (
+            (template_data.get("observation_spec") or {}).get("rows")
+            or []
+        )
+        if isinstance(r, dict)
+        and isinstance(r.get("relative_density_solid"), (int, float))
+    ]
+    solid_rds = []
+    for row in rows_data:
+        rd = float(row["relative_density_solid"])
+        if rd not in solid_rds:
+            solid_rds.append(rd)
+    if not solid_rds:
+        solid_rds = [7.8]
+    columns = [
+        "Solid relative density",
+        "Liquid L relative density",
+        "Wa (N)",
+        "U_w (N)",
+        "Ww (N)",
+        "U_L (N)",
+        "WL (N)",
+    ]
+    rows = []
+    for solid_rd in solid_rds:
+        for liquid_rd in (0.6, 0.8, 1.0, 1.2):
+            result = inspector_compute(
+                "density",
+                {
+                    "sel-solid-rd": solid_rd,
+                    "sel-liquid-rd": liquid_rd,
+                },
+            )
+            if result is None:
+                continue
+            rows.append({
+                "cells": [
+                    _fmt(solid_rd, 2),
+                    _fmt(liquid_rd, 2),
+                    _fmt(result["weight_air_n"], 2),
+                    _fmt(result["upthrust_water_n"], 2),
+                    _fmt(result["weight_water_n"], 2),
+                    _fmt(result["upthrust_liquid_n"], 2),
+                    _fmt(result["weight_liquid_n"], 2),
+                ],
+                "worked": solid_rd == 7.8 and liquid_rd == 0.8,
+            })
+    notes = [
+        "Wa is held at the worked S3 (slotted mass) row, "
+        "3.90 N. Upthrust in water U_w = Wa / (solid relative "
+        "density); upthrust in liquid L U_L = (liquid relative "
+        "density) × U_w for the same immersed volume; "
+        "Ww = Wa − U_w and WL = Wa − U_L.",
+        "The solid relative densities are the template's own "
+        "five worked solids; the liquid relative densities "
+        "bracket the worked liquid L (0.80). A liquid denser "
+        "than water (relative density above 1) gives a larger "
+        "upthrust in liquid L than in water, so WL falls "
+        "below Ww.",
+        "The worked run is solid relative density 7.80 in "
+        "liquid L of relative density 0.80: Wa 3.90 N, "
+        "Ww 3.40 N, WL 3.50 N, exactly the worked S3 row.",
+    ]
+    return {
+        "key": "density",
+        "title": "VARIATIONS — DENSITY AND UPTHRUST",
+        "intro": (
+            "A different solid, a different liquid: each "
+            "expected weighing below is computed from the "
+            "template's worked values (Wa held at the worked "
+            "S3 row, 3.90 N), not measured and not fetched "
+            "from anywhere. The inspector in section 01 "
+            "recomputes the same numbers live."
+        ),
+        "columns": columns,
+        "rows": rows,
+        "notes": notes,
+    }
+
+
+def _optics(template_data: dict) -> dict:
+    rows_data = [
+        r for r in (
+            (template_data.get("observation_spec") or {}).get("rows")
+            or []
+        )
+        if isinstance(r, dict)
+        and isinstance(r.get("i_deg"), (int, float))
+    ]
+    angles = []
+    for row in rows_data:
+        angle = float(row["i_deg"])
+        if angle not in angles:
+            angles.append(angle)
+    if not angles:
+        angles = [20.0, 30.0, 40.0, 50.0, 60.0]
+    columns = [
+        "Angle of incidence i (deg)",
+        "Refractive index n",
+        "sin i",
+        "sin r",
+        "Angle of refraction r (deg)",
+    ]
+    rows = []
+    for angle in angles:
+        for n in (1.33, 1.40, 1.50, 1.60):
+            result = inspector_compute(
+                "optics",
+                {
+                    "sel-incidence": angle,
+                    "sel-refractive-index": n,
+                },
+            )
+            if result is None:
+                continue
+            rows.append({
+                "cells": [
+                    _fmt(angle, 0),
+                    _fmt(n, 2),
+                    _fmt(result["sin_i"], 3),
+                    _fmt(result["sin_r"], 3),
+                    _fmt(result["r_deg"], 1),
+                ],
+                "worked": angle == 60.0 and n == 1.50,
+            })
+    notes = [
+        "Snell's law: sin r = sin i / n, so r = arcsin(sin i "
+        "/ n). The graph of sin i against sin r has slope n "
+        "itself, whichever incidence angles are chosen.",
+        "The incidence angles are the template's own worked "
+        "angles; the refractive indices bracket the worked "
+        "glass (n = 1.50). A larger n bends the ray further "
+        "towards the normal, so r falls at every i.",
+        "The worked run is i = 60 degrees at n = 1.50: "
+        "computed r = 35.3 degrees, against the worked "
+        "table's measured 35 degrees (n_row 1.51) -- the gap "
+        "is the protractor's nearest degree, not a different "
+        "glass.",
+        "No mass for the glass block or pins is stated in "
+        "the template, so no optics mass is invented for the "
+        "stability budget: the payload is the arm alone "
+        "unless a declared carrier mass is supplied.",
+    ]
+    return {
+        "key": "optics",
+        "title": "VARIATIONS — REFRACTION THROUGH A GLASS BLOCK",
+        "intro": (
+            "A steeper incidence angle, a different glass: "
+            "each expected angle of refraction below is "
+            "computed from Snell's law at the template's "
+            "worked refractive index (n = 1.50), not measured "
+            "and not fetched from anywhere. The inspector in "
+            "section 01 recomputes the same numbers live."
+        ),
+        "columns": columns,
+        "rows": rows,
+        "notes": notes,
+    }
+
+
+def _generated(template_data: dict) -> dict:
+    """Variations for a generated practical: the axis settings
+    its own data states (one axis varied at a time from the
+    inspector defaults), or -- when no numeric axis was
+    recovered -- the machine-only repeat/carriage plan. Every
+    row is an inspector_compute call, and no row states a
+    practical result, because none was recovered."""
+    spec = inspector_spec_for_template(template_data)
+    controls = spec["controls"] if spec else []
+    defaults = {c["id"]: c["default"] for c in controls}
+    labels = {c["id"]: c["label"] for c in controls}
+    axis_controls = [
+        c for c in controls if c["id"].startswith("sel-axis-")
+    ]
+    columns = [
+        "Variation",
+        "Setting",
+        "Repeat count",
+        "Carriage speed (mm/s)",
+        "Cycle estimate, machine-only (s)",
+        "Status",
+    ]
+    rows = []
+    if axis_controls:
+        for control in axis_controls:
+            for option in control["options"]:
+                inputs = dict(defaults)
+                inputs[control["id"]] = option["value"]
+                result = inspector_compute("generated", inputs)
+                if result is None:
+                    continue
+                rows.append({
+                    "cells": [
+                        labels[control["id"]],
+                        option["label"],
+                        _fmt(result["repeat_count"], 0),
+                        _fmt(result["speed_mm_s"], 0),
+                        _fmt(result["cycle_estimate_s"], 1),
+                        "teacher to confirm — no practical "
+                        "result stated",
+                    ],
+                    "worked": False,
+                })
+        notes = [
+            "The settings above are the numeric variation "
+            "axes / recovered quantity values the generated "
+            "practical's own data states, varied one at a "
+            "time from the inspector defaults. They are "
+            "settings for a teacher to confirm, not results: "
+            "no worked result was recovered from the video, "
+            "and none is stated here.",
+            "The cycle estimate is machine-only: generated "
+            "steps × repeat count × a nominal 200 mm of "
+            "carriage travel per step, at the stated speed "
+            "(never above the 250 mm/s cap). It plans the "
+            "machine; it predicts nothing about the "
+            "practical.",
+        ]
+        intro = (
+            "What the generated practical's own data says can "
+            "change, and the machine plan for each setting. "
+            "Nothing here is a measured or expected practical "
+            "result -- a teacher confirms the axes, the "
+            "readings and the method before any run."
+        )
+    else:
+        for repeat in (1, 2, 3, 5):
+            for carriage in (-200, 0, 200):
+                inputs = dict(defaults)
+                inputs["sel-repeat"] = str(repeat)
+                inputs["sel-carriage"] = str(carriage)
+                result = inspector_compute("generated", inputs)
+                if result is None:
+                    continue
+                rows.append({
+                    "cells": [
+                        "Step repeat count / carriage position "
+                        "(machine-only)",
+                        f"{repeat}× / {carriage:+d} mm",
+                        _fmt(result["repeat_count"], 0),
+                        _fmt(result["speed_mm_s"], 0),
+                        _fmt(result["cycle_estimate_s"], 1),
+                        "machine-only — not a practical "
+                        "variation",
+                    ],
+                    "worked": False,
+                })
+        notes = [
+            "No numeric variation axis was recovered from "
+            "the video, so no practical variation is stated. "
+            "The rows above are machine-only: how often the "
+            "generated steps repeat and where the carriage "
+            "stands, for a teacher to set once the method is "
+            "confirmed.",
+            "The cycle estimate is machine-only: generated "
+            "steps × repeat count × a nominal 200 mm of "
+            "carriage travel per step, at the stated speed "
+            "(never above the 250 mm/s cap). It plans the "
+            "machine; it predicts nothing about the "
+            "practical.",
+        ]
+        intro = (
+            "No practical variation was recovered from the "
+            "video, so this section states the machine-only "
+            "plan instead -- repeat count and carriage "
+            "position -- and says so plainly. A teacher "
+            "confirms the method before any run."
+        )
+    return {
+        "key": "generated",
+        "title": "VARIATIONS — GENERATED PRACTICAL "
+        "(TEACHER TO CONFIRM)",
+        "intro": intro,
+        "columns": columns,
+        "rows": rows,
+        "notes": notes,
+    }
+
+
 _BUILDERS = {
     "hooke": _hooke,
     "moments": _moments,
     "titration": _titration,
     "electrolysis": _electrolysis,
     "pendulum": _pendulum,
+    "density": _density,
+    "optics": _optics,
+    "generated": _generated,
 }
 
 
 def build_variations(template_data: dict) -> dict | None:
     """The variations for one template, as data for the
     blueprint's variations section. None for an unknown
-    template."""
+    non-generated template."""
     key = practical_key_for_template(template_data)
     if key is None:
         return None

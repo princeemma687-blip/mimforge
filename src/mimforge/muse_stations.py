@@ -6,7 +6,15 @@ machine configuration and answer questions about it:
 ``analyse-video``
     Sampled frames -> the apparatus and materials seen, the timed
     actions (controlled vocabulary only), a procedure summary, any
-    quantities, and per-section confidence.
+    quantities, per-section confidence, and the richer practical
+    fields: practical title, subject, procedure steps, measured
+    quantities, variation axes, readings (seen/heard), and a
+    readability verdict. An unreadable verdict clears every
+    content field and is reported as status ``unreadable`` with
+    the plain reasons -- never as invented content. A reply in
+    the old shape (no rich fields) still validates, with empty
+    rich defaults and readability derived from whether any
+    content survived validation.
 ``design``
     A video analysis -> a configuration of the standard bench
     gantry platform: modules from :data:`PLATFORM_MODULES`, one
@@ -83,6 +91,7 @@ __all__ = [
     "STATIONS_PROVENANCE",
     "AnalysedApparatus",
     "AnalysedMaterial",
+    "AnalysisReading",
     "AnalyseVideoClient",
     "AnalyseVideoResult",
     "AppliedChange",
@@ -90,17 +99,21 @@ __all__ = [
     "DesignResult",
     "ExplainClient",
     "ExplainResult",
+    "MeasuredQuantity",
     "MuseStationsService",
     "POLISH_DOCUMENT_ROUTE",
     "PlatformDesign",
     "PolishDocumentClient",
     "PolishResult",
+    "ProcedureStep",
+    "Readability",
     "RejectedChange",
     "ScriptStep",
     "TimedAction",
     "VaryClient",
     "VaryOutcome",
     "VaryResult",
+    "VariationAxis",
     "VideoAnalysis",
     "build_station_clients",
     "design_parameters_from_gantry",
@@ -142,6 +155,26 @@ _MAX_MODULES = 20
 _MAX_NOTES = 10
 _MAX_WATCH_POINTS = 8
 _MAX_EXPECTED_RESULTS_CHARS = 2000
+#: Rich analyse-video caps, mirroring the Worker's validator.
+_MAX_SUBJECT_CHARS = 80
+_MAX_QUANTITY_NAME_CHARS = 80
+_MAX_UNIT_CHARS = 40
+_MAX_ROLE_CHARS = 120
+_MAX_READING_LABEL_CHARS = 120
+_MAX_REASON_CHARS = 300
+_MAX_PROCEDURE_STEPS = 30
+_MAX_MEASURED_QUANTITIES = 30
+_MAX_VARIATION_AXES = 20
+_MAX_VALUES_SEEN = 50
+_MAX_READINGS = 100
+_MAX_READABILITY_REASONS = 10
+#: The Worker's plain reason when an unreadable verdict carries
+#: no reasons of its own.
+_UNREADABLE_DEFAULT_REASON = (
+    "The video could not be read clearly enough to identify the practical."
+)
+#: The only sources a reading may claim.
+_READING_SOURCES = frozenset({"seen", "heard"})
 #: Longest accepted explain answer, in characters (the Worker
 #: slices its own answers to this length).
 MAX_EXPLAIN_CHARS = 4000
@@ -402,8 +435,96 @@ class TimedAction:
 
 
 @dataclass(frozen=True)
+class ProcedureStep:
+    """One procedure step actually performed in the frames.
+
+    ``action`` is a controlled-vocabulary label, or ``""`` when
+    the step carries none (the Worker omits the key then)."""
+
+    title: str
+    detail: str
+    action: str = ""
+
+    def to_dict(self) -> dict:
+        out: dict = {"title": self.title, "detail": self.detail}
+        if self.action:
+            out["action"] = self.action
+        return out
+
+
+@dataclass(frozen=True)
+class MeasuredQuantity:
+    """One quantity actually measured or read in the frames,
+    with its role in the practical."""
+
+    name: str
+    unit: str = ""
+    role: str = ""
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "unit": self.unit, "role": self.role}
+
+
+@dataclass(frozen=True)
+class VariationAxis:
+    """One quantity visibly changed across the frames, with the
+    values actually seen (finite, de-duplicated, in order)."""
+
+    name: str
+    unit: str = ""
+    values_seen: tuple = ()
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "unit": self.unit,
+            "values_seen": list(self.values_seen),
+        }
+
+
+@dataclass(frozen=True)
+class AnalysisReading:
+    """One numeric reading recovered from the video. ``source``
+    is ``"seen"`` or ``"heard"`` -- nothing else is accepted."""
+
+    label: str
+    value: float
+    unit: str = ""
+    source: str = "seen"
+
+    def to_dict(self) -> dict:
+        return {
+            "label": self.label,
+            "value": self.value,
+            "unit": self.unit,
+            "source": self.source,
+        }
+
+
+@dataclass(frozen=True)
+class Readability:
+    """The readability verdict. ``readable`` False means every
+    content field was cleared and ``reasons`` says why, in
+    plain words; reasons may also note anything unclear when
+    the video was readable."""
+
+    readable: bool = True
+    reasons: tuple = ()
+
+    def to_dict(self) -> dict:
+        return {"readable": self.readable, "reasons": list(self.reasons)}
+
+
+@dataclass(frozen=True)
 class VideoAnalysis:
-    """A validated ``/ai/analyse-video`` reply."""
+    """A validated ``/ai/analyse-video`` reply.
+
+    The rich fields (``practical_title`` .. ``readability``)
+    default empty/readable, so an old-shape reply -- and any
+    existing construction -- keeps working exactly; the
+    validator fills them when the Worker sends them and
+    derives readability when it does not.
+    """
 
     apparatus: tuple = ()
     materials: tuple = ()
@@ -412,8 +533,18 @@ class VideoAnalysis:
     quantities: dict = field(default_factory=dict)
     confidence: dict = field(default_factory=dict)
     provenance: str = PROVENANCE
+    practical_title: str = ""
+    subject: str = ""
+    procedure_steps: tuple = ()
+    measured_quantities: tuple = ()
+    variation_axes: tuple = ()
+    readings: tuple = ()
+    readability: Readability = field(default_factory=Readability)
 
     def to_dict(self) -> dict:
+        """The wire/stored shape: old fields plus every rich
+        field, so a stored demonstration record can feed the
+        generated-practical builder and the design station."""
         return {
             "apparatus": [item.to_dict() for item in self.apparatus],
             "materials": [item.to_dict() for item in self.materials],
@@ -422,7 +553,33 @@ class VideoAnalysis:
             "quantities": dict(self.quantities),
             "confidence": dict(self.confidence),
             "provenance": self.provenance,
+            "practical_title": self.practical_title,
+            "subject": self.subject,
+            "procedure_steps": [
+                step.to_dict() for step in self.procedure_steps
+            ],
+            "measured_quantities": [
+                item.to_dict() for item in self.measured_quantities
+            ],
+            "variation_axes": [
+                axis.to_dict() for axis in self.variation_axes
+            ],
+            "readings": [reading.to_dict() for reading in self.readings],
+            "readability": self.readability.to_dict(),
         }
+
+    @classmethod
+    def from_dict(cls, data) -> Optional["VideoAnalysis"]:
+        """Rehydrate a stored analysis dict (old or rich shape)
+        through the same strict validator, or None when nothing
+        usable survives. A stored unreadable verdict round-trips
+        as the cleared analysis with its reasons. Action times
+        are not re-checked against a clip length -- the stored
+        record carries none -- but every other rule applies."""
+        analysis, _dropped = _validate_analyse_video_payload(
+            data, None, preserve_provenance=True
+        )
+        return analysis
 
 
 @dataclass(frozen=True)
@@ -541,16 +698,34 @@ class VaryOutcome:
 # ------------------------------------------------------------- validators
 
 
+def _optional_text(value, max_chars: int) -> Optional[str]:
+    """An optional string field, mirroring the Worker: absent
+    or null becomes ``""``; a present non-string is None,
+    which invalidates the entry carrying it."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        return None
+    return value.strip()[:max_chars]
+
+
 def validate_analyse_video_payload(
     payload, duration_s: float
 ) -> tuple[Optional[VideoAnalysis], dict]:
     """Validate a whole ``/ai/analyse-video`` reply.
 
     Returns ``(analysis, dropped)`` where ``dropped`` counts
-    the entries dropped per section. ``analysis`` is None when
-    nothing usable survived -- an empty apparatus list, an
-    empty materials list AND an empty actions list is not an
-    analysis, it is an unusable reply.
+    the entries dropped per section (apparatus, materials,
+    actions, quantities, procedure_steps, measured_quantities,
+    variation_axes, readings). ``analysis`` is None when the
+    reply is not an object, the duration is unusable, or a
+    readable reply carries nothing usable (no apparatus,
+    materials, actions or procedure steps). An unreadable
+    verdict is NOT None: it returns the cleared analysis --
+    every content field empty, confidence zeroed,
+    ``readability.readable`` False with plain reasons -- so
+    the refusal and its reasons travel with the result and
+    into any stored record, never invented content.
 
     Rules (mirroring the Worker): apparatus needs a non-empty
     name (a non-numeric quantity falls back to 1, a negative
@@ -558,14 +733,50 @@ def validate_analyse_video_payload(
     actions need a time inside the clip, a vocabulary label,
     and -- when a bbox is given -- a valid normalised bbox;
     quantities need numeric values; confidence is clamped to
-    0..1, non-numeric to 0.
+    0..1, non-numeric to 0. Rich fields: practical_title
+    (160 chars) and subject (80) are trimmed strings or ``""``;
+    procedure steps (at most 30) need a title (160) and detail
+    (600), with an optional vocabulary action; measured
+    quantities (at most 30) need a name (80), unit (40) and
+    role (120) optional but strings when present; variation
+    axes (at most 20) need a name (80), an optional unit (40),
+    and at least one finite value in ``values_seen``
+    (de-duplicated, at most 50); readings (at most 100) need
+    a label (120), a finite numeric value, an optional unit
+    (40), and a ``seen``/``heard`` source. Readability reasons
+    are at most 10 strings of 300 chars. An old-shape reply
+    (no rich fields) gets empty rich defaults and readability
+    derived from whether any content survived: apparatus,
+    materials, actions, procedure steps, sequence or a
+    practical title.
     """
-    dropped = {"apparatus": 0, "materials": 0, "actions": 0, "quantities": 0}
+    if not _is_number(duration_s) or float(duration_s) <= 0:
+        return None, _analyse_dropped()
+    return _validate_analyse_video_payload(payload, float(duration_s))
+
+
+def _analyse_dropped() -> dict:
+    return {
+        "apparatus": 0,
+        "materials": 0,
+        "actions": 0,
+        "quantities": 0,
+        "procedure_steps": 0,
+        "measured_quantities": 0,
+        "variation_axes": 0,
+        "readings": 0,
+    }
+
+
+def _validate_analyse_video_payload(
+    payload, duration: Optional[float], preserve_provenance: bool = False
+) -> tuple[Optional[VideoAnalysis], dict]:
+    """The validator core. ``duration`` None (stored records
+    only) skips the action-time upper bound; every other rule
+    is identical to the wire path."""
+    dropped = _analyse_dropped()
     if not isinstance(payload, dict):
         return None, dropped
-    if not _is_number(duration_s) or float(duration_s) <= 0:
-        return None, dropped
-    duration = float(duration_s)
 
     apparatus: list[AnalysedApparatus] = []
     raw_apparatus = payload.get("apparatus")
@@ -628,7 +839,10 @@ def validate_analyse_video_payload(
                 dropped["actions"] += 1
                 continue
             t_seconds = float(t_raw)
-            if t_seconds < 0 or t_seconds > duration + _TIME_TOLERANCE_S:
+            if t_seconds < 0 or (
+                duration is not None
+                and t_seconds > duration + _TIME_TOLERANCE_S
+            ):
                 dropped["actions"] += 1
                 continue
             label_raw = item.get("label")
@@ -680,7 +894,186 @@ def validate_analyse_video_payload(
         for key in ("apparatus", "materials", "actions", "overall")
     }
 
-    if not apparatus and not materials and not actions:
+    # -- rich fields, mirroring the Worker's validator --------
+    practical_title = _clean_text(
+        payload.get("practical_title"), _MAX_TITLE_CHARS
+    ) or ""
+    subject = _clean_text(payload.get("subject"), _MAX_SUBJECT_CHARS) or ""
+
+    procedure_steps: list[ProcedureStep] = []
+    raw_steps = payload.get("procedure_steps")
+    if isinstance(raw_steps, list):
+        for item in raw_steps:
+            if len(procedure_steps) >= _MAX_PROCEDURE_STEPS:
+                dropped["procedure_steps"] += 1
+                continue
+            if not isinstance(item, dict):
+                dropped["procedure_steps"] += 1
+                continue
+            title = _clean_text(item.get("title"), _MAX_TITLE_CHARS)
+            detail = _clean_text(item.get("detail"), _MAX_DETAIL_CHARS)
+            if title is None or detail is None:
+                dropped["procedure_steps"] += 1
+                continue
+            action = ""
+            if item.get("action") is not None:
+                action_raw = item.get("action")
+                action = (
+                    action_raw.strip().lower()
+                    if isinstance(action_raw, str)
+                    else ""
+                )
+                if action not in _VOCABULARY_SET:
+                    dropped["procedure_steps"] += 1
+                    continue
+            procedure_steps.append(
+                ProcedureStep(title=title, detail=detail, action=action)
+            )
+    elif raw_steps is not None:
+        dropped["procedure_steps"] += 1
+
+    measured_quantities: list[MeasuredQuantity] = []
+    raw_measured = payload.get("measured_quantities")
+    if isinstance(raw_measured, list):
+        for item in raw_measured:
+            if len(measured_quantities) >= _MAX_MEASURED_QUANTITIES:
+                dropped["measured_quantities"] += 1
+                continue
+            if not isinstance(item, dict):
+                dropped["measured_quantities"] += 1
+                continue
+            name = _clean_text(item.get("name"), _MAX_QUANTITY_NAME_CHARS)
+            unit = _optional_text(item.get("unit"), _MAX_UNIT_CHARS)
+            role = _optional_text(item.get("role"), _MAX_ROLE_CHARS)
+            if name is None or unit is None or role is None:
+                dropped["measured_quantities"] += 1
+                continue
+            measured_quantities.append(
+                MeasuredQuantity(name=name, unit=unit, role=role)
+            )
+    elif raw_measured is not None:
+        dropped["measured_quantities"] += 1
+
+    variation_axes: list[VariationAxis] = []
+    raw_axes = payload.get("variation_axes")
+    if isinstance(raw_axes, list):
+        for item in raw_axes:
+            if len(variation_axes) >= _MAX_VARIATION_AXES:
+                dropped["variation_axes"] += 1
+                continue
+            if not isinstance(item, dict):
+                dropped["variation_axes"] += 1
+                continue
+            name = _clean_text(item.get("name"), _MAX_QUANTITY_NAME_CHARS)
+            unit = _optional_text(item.get("unit"), _MAX_UNIT_CHARS)
+            values: list[float] = []
+            raw_values = item.get("values_seen")
+            if isinstance(raw_values, list):
+                for value in raw_values:
+                    if _is_number(value) and float(value) not in values:
+                        values.append(float(value))
+                    if len(values) >= _MAX_VALUES_SEEN:
+                        break
+            if name is None or unit is None or not values:
+                dropped["variation_axes"] += 1
+                continue
+            variation_axes.append(
+                VariationAxis(name=name, unit=unit, values_seen=tuple(values))
+            )
+    elif raw_axes is not None:
+        dropped["variation_axes"] += 1
+
+    readings: list[AnalysisReading] = []
+    raw_readings = payload.get("readings")
+    if isinstance(raw_readings, list):
+        for item in raw_readings:
+            if len(readings) >= _MAX_READINGS:
+                dropped["readings"] += 1
+                continue
+            if not isinstance(item, dict):
+                dropped["readings"] += 1
+                continue
+            label = _clean_text(item.get("label"), _MAX_READING_LABEL_CHARS)
+            unit = _optional_text(item.get("unit"), _MAX_UNIT_CHARS)
+            source_raw = item.get("source")
+            source = (
+                source_raw.strip().lower()
+                if isinstance(source_raw, str)
+                else ""
+            )
+            if (
+                label is None
+                or unit is None
+                or not _is_number(item.get("value"))
+                or source not in _READING_SOURCES
+            ):
+                dropped["readings"] += 1
+                continue
+            readings.append(
+                AnalysisReading(
+                    label=label,
+                    value=float(item["value"]),
+                    unit=unit,
+                    source=source,
+                )
+            )
+    elif raw_readings is not None:
+        dropped["readings"] += 1
+
+    raw_readability = payload.get("readability")
+    readability_source = (
+        raw_readability if isinstance(raw_readability, dict) else None
+    )
+    reasons = (
+        _string_list(
+            readability_source.get("reasons"),
+            _MAX_READABILITY_REASONS,
+            _MAX_REASON_CHARS,
+        )
+        if readability_source is not None
+        else []
+    )
+    has_content = bool(
+        apparatus
+        or materials
+        or actions
+        or procedure_steps
+        or sequence.strip()
+        or practical_title
+    )
+    if readability_source is not None and isinstance(
+        readability_source.get("readable"), bool
+    ):
+        readable = readability_source["readable"]
+    else:
+        readable = has_content
+    if not readable and not reasons:
+        reasons = [_UNREADABLE_DEFAULT_REASON]
+
+    provenance = PROVENANCE
+    if preserve_provenance:
+        stored = _clean_text(payload.get("provenance"), _MAX_NAME_CHARS)
+        if stored is not None:
+            provenance = stored
+
+    if not readable:
+        # The refusal clears every content field: invented
+        # apparatus, steps or readings never ride alongside it.
+        return (
+            VideoAnalysis(
+                confidence={
+                    key: 0.0
+                    for key in ("apparatus", "materials", "actions", "overall")
+                },
+                provenance=provenance,
+                readability=Readability(
+                    readable=False, reasons=tuple(reasons)
+                ),
+            ),
+            dropped,
+        )
+
+    if not apparatus and not materials and not actions and not procedure_steps:
         return None, dropped
     return (
         VideoAnalysis(
@@ -690,6 +1083,14 @@ def validate_analyse_video_payload(
             sequence=sequence,
             quantities=quantities,
             confidence=confidence,
+            provenance=provenance,
+            practical_title=practical_title,
+            subject=subject,
+            procedure_steps=tuple(procedure_steps),
+            measured_quantities=tuple(measured_quantities),
+            variation_axes=tuple(variation_axes),
+            readings=tuple(readings),
+            readability=Readability(readable=True, reasons=tuple(reasons)),
         ),
         dropped,
     )
@@ -1091,6 +1492,12 @@ def _plain_gate(station: str, status: str) -> str:
             f"MUSE STATIONS — {station}: THE REPLY COULD NOT BE USED — "
             "THE LOCAL RESULT STANDS"
         )
+    if status == "unreadable":
+        return (
+            f"MUSE STATIONS — {station}: THE VIDEO COULD NOT BE READ "
+            "CLEARLY ENOUGH TO IDENTIFY THE PRACTICAL — "
+            "THE LOCAL RESULT STANDS"
+        )
     return f"MUSE STATIONS — {station}: NOT AVAILABLE — THE LOCAL RESULT STANDS"
 
 
@@ -1100,7 +1507,12 @@ class AnalyseVideoResult:
 
     ``status`` is one of: ``ok``, ``not_set_up``, ``off``,
     ``capped``, ``unavailable``, ``invalid_response``,
-    ``no_frames``. The local result is official in every case.
+    ``no_frames``, ``unreadable``. ``unreadable`` is the honest
+    refusal: ``analysis`` is the cleared analysis (no content)
+    carrying ``readability.readable == False`` and the plain
+    reasons, so the UI/coordinator can show why and a stored
+    record refuses in the generated-practical builder. The
+    local result is official in every case.
     """
 
     status: str
@@ -1122,6 +1534,15 @@ class AnalyseVideoResult:
             )
             if dropped_total:
                 line += f"; {dropped_total} DROPPED AS UNUSABLE"
+            return line + "; THE LOCAL RESULT STANDS"
+        if self.status == "unreadable" and self.analysis is not None:
+            reasons = " ".join(self.analysis.readability.reasons)
+            line = (
+                "MUSE STATIONS — VIDEO ANALYSIS: THE VIDEO COULD NOT "
+                "BE READ CLEARLY ENOUGH TO IDENTIFY THE PRACTICAL"
+            )
+            if reasons:
+                line += f" — {reasons}"
             return line + "; THE LOCAL RESULT STANDS"
         return _plain_gate("VIDEO ANALYSIS", self.status)
 
@@ -1391,6 +1812,14 @@ class AnalyseVideoClient:
         if analysis is None:
             return AnalyseVideoResult(
                 status="invalid_response",
+                dropped=dropped,
+                sampled_frames=len(frames),
+                checked_at=stamp,
+            )
+        if not analysis.readability.readable:
+            return AnalyseVideoResult(
+                status="unreadable",
+                analysis=analysis,
                 dropped=dropped,
                 sampled_frames=len(frames),
                 checked_at=stamp,

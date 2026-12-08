@@ -116,9 +116,9 @@ def test_design_panel_shows_machine_and_bom_totals(app, tmp_path):
     text = window.design_panel.readout.toPlainText()
     assert "HEIGHT" in text and "1100" in text
     assert "SUSPENSION RANGE" in text
-    assert "PROTOTYPE" in text and "69,500" in text
-    assert "PROFESSIONAL" in text and "159,000" in text
-    assert "INDUSTRIAL" in text and "359,500" in text
+    assert "PROTOTYPE" in text and "100,500" in text
+    assert "PROFESSIONAL" in text and "194,000" in text
+    assert "INDUSTRIAL" in text and "402,500" in text
     assert "My first lesson" in window.design_panel.project_label.text()
 
 

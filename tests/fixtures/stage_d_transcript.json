@@ -1,0 +1,56 @@
+{
+  "language": "yo",
+  "segments": [
+    {
+      "end": 1.78,
+      "start": 0.0,
+      "text": "hondred"
+    },
+    {
+      "end": 2.58,
+      "start": 1.78,
+      "text": "trot"
+    },
+    {
+      "end": 4.58,
+      "start": 2.58,
+      "text": "jur"
+    },
+    {
+      "end": 5.78,
+      "start": 4.58,
+      "text": "nek"
+    },
+    {
+      "end": 6.88,
+      "start": 5.78,
+      "text": "jekar"
+    },
+    {
+      "end": 29.900000000000002,
+      "start": 6.88,
+      "text": "el"
+    },
+    {
+      "end": 33.900000000000006,
+      "start": 29.900000000000002,
+      "text": "Or you drag it down. So any of them can go. So we are allowed now."
+    },
+    {
+      "end": 49.900000000000006,
+      "start": 33.900000000000006,
+      "text": "1 to ready go. 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20."
+    },
+    {
+      "end": 59.9,
+      "start": 49.9,
+      "text": "Now this is a 16.2. Now we take the second one. We take the second one. 1 to ready go."
+    },
+    {
+      "end": 69.9,
+      "start": 59.9,
+      "text": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13."
+    }
+  ],
+  "source": "Stage D run, Whisper base, second run"
+}

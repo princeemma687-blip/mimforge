@@ -55,10 +55,13 @@ class AuthoringPanel(QWidget):
     #: the current video. Nothing is sent before this signal.
     assisted_requested = Signal()
 
-    #: Emitted when the teacher asks Muse to read the imported
-    #: video for the design: the sampled frames go to the Muse
-    #: stations, and the analysis is stored for the Design panel.
-    #: Nothing is sent before this signal.
+    #: Emitted when the teacher asks Muse to build from the
+    #: imported video: the sampled frames go to the Muse
+    #: stations, a known practical is applied at HIGH confidence
+    #: or a generated practical is built for teacher
+    #: confirmation. Nothing is sent before this signal. (In a
+    #: from-video project, adding the video itself is that
+    #: consent, labelled on the import button.)
     muse_analysis_requested = Signal()
 
     #: Emitted when the teacher asks to draft from a transcript
@@ -84,6 +87,7 @@ class AuthoringPanel(QWidget):
         super().__init__(parent)
         self._draft: AuthoringDraft | None = None
         self._current: int | None = None
+        self._from_video_mode = False
 
         layout = QVBoxLayout(self)
         title = QLabel("■ AUTHOR — DEMONSTRATION STEPS")
@@ -151,7 +155,7 @@ class AuthoringPanel(QWidget):
 
         muse_row = QHBoxLayout()
         self.muse_analysis_button = QPushButton(
-            "ASK MUSE TO READ THIS VIDEO FOR THE DESIGN"
+            "ASK MUSE TO BUILD FROM THIS VIDEO"
         )
         self.muse_analysis_button.setFont(mono_font(10, bold=True))
         self.muse_analysis_button.clicked.connect(
@@ -159,8 +163,10 @@ class AuthoringPanel(QWidget):
         )
         muse_row.addWidget(self.muse_analysis_button)
         self.muse_analysis_note_label = QLabel(
-            "FRAMES FROM THIS VIDEO WILL BE SENT FOR ANALYSIS "
-            "IF YOU ASK."
+            "FRAMES FROM THIS VIDEO WILL BE SENT FOR ONLINE "
+            "ANALYSIS IF YOU ASK. MUSE IDENTIFIES A KNOWN "
+            "PRACTICAL, OR BUILDS A GENERATED ONE FOR THE "
+            "TEACHER TO CONFIRM."
         )
         self.muse_analysis_note_label.setFont(mono_font(9))
         self.muse_analysis_note_label.setStyleSheet(f"color: {MUTED};")
@@ -313,6 +319,33 @@ class AuthoringPanel(QWidget):
 
     def show_import_status(self, text: str) -> None:
         self.import_status_label.setText(text)
+
+    def set_from_video_mode(self, from_video: bool) -> None:
+        """Label the import button for the project's route. In a
+        from-video project, adding the video is the teacher's
+        explicit consent to online analysis if the app cannot
+        tell the practical on this computer -- the button says
+        so before the file is chosen. In a library project the
+        import stays local and nothing is sent on import."""
+        self._from_video_mode = bool(from_video)
+        if from_video:
+            self.import_button.setText(
+                "⇓  ADD PROJECT VIDEO — ONLINE ANALYSIS"
+            )
+            self.hint.setText(
+                "FROM VIDEO — ANY PRACTICAL. ADDING THE VIDEO "
+                "IS YOUR CONSENT TO SEND SAMPLED FRAMES FOR "
+                "ONLINE ANALYSIS IF THE APP CANNOT TELL THE "
+                "PRACTICAL ON THIS COMPUTER."
+            )
+        else:
+            self.import_button.setText(
+                "⇓  IMPORT DEMONSTRATION VIDEO"
+            )
+            self.hint.setText(
+                "DRAFT — every step needs teacher approval "
+                "before it is used."
+            )
 
     def set_assisted_offer(self, visible: bool) -> None:
         """Show or hide the assisted-analysis offer. The host

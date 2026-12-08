@@ -41,9 +41,10 @@ slice + the generic architecture.
   double-checker** (added 2026-11-26): an advisory second opinion at
   five build steps (draft, verification, code, lesson, risk) that can
   agree or flag concerns for the teacher -- never change, block, or
-  override the local result, and never touch the safety kernel. No
-  endpoint exists yet; until the owner configures one, checks report
-  NOT SET UP and every step proceeds locally.
+  override the local result, and never touch the safety kernel. The
+  `mimforge-ai` Worker endpoint is deployed and live (secret set by
+  the owner 2026-12-05); signed out or offline, checks report their
+  state honestly and every step proceeds locally.
 - **Safety kernel**: controller-enforced speed/force caps, monitored stop,
   generated risk assessment with a blocking teacher sign-off gate,
   Ed25519-signed `.tmachine` packages with hash verification.
@@ -175,5 +176,38 @@ replaced by a test pinning the rule that survives -- core routes
 on exactly the five known practicals, no sixth practical's
 specifics hardcoded -- and the picker-neutrality test remains
 the guard that no practical is pre-selected.
+
+## AMENDMENT NOTE — SEVEN KNOWN PRACTICALS + GENERATED (2026-12-08, Wave 5)
+
+**Status: built under the coordinator's Wave 5 brief; Prince's
+confirmation is still pending.** This note records the change
+honestly -- it is NOT presented as settled or owner-confirmed
+until Prince confirms it at review, and the reviewer sign-off
+below remains unsigned.
+
+What changed since the five-practicals amendment above:
+
+- Density and optics joined the bundled library as template
+  data (`density.json`, `optics.json`, static-fit like Hooke
+  and moments), so the known practicals the core routes on are
+  seven: pendulum, Hooke, moments, titration, electrolysis,
+  density, optics. Density fits a clamp, optics a two-prong
+  gripper; neither carries a spool drum or release gate.
+- Any other practical video takes the generated path: a
+  practical built from the video analysis, labelled
+  "BUILT FROM THIS VIDEO — GENERATED PRACTICAL, TEACHER TO
+  CONFIRM" in every section, verification teacher-confirm
+  (never PASS), unseen values never fabricated, unpriced
+  apparatus price-to-confirm with a provisional BOM total.
+  This widens the freeze's "free-form machine invention"
+  exclusion only as far as the parameterised bench-gantry
+  platform and its catalogue end effectors: no arbitrary
+  morphology is generated, and a teacher confirms before use.
+
+What remains frozen is unchanged: worked values live only in
+template/project data, the sign-off and specification gates
+are untouched, and QNX remains central and honestly labelled
+host-verified, on-target pending -- no QNX code changed for
+this amendment.
 
 Reviewer sign-off for this freeze: ____________________  Date: __________

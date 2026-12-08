@@ -49,6 +49,8 @@ SELF_TEST_MODULES = [
     "mimforge.fallback_visuals",
     "mimforge.firebase_auth",
     "mimforge.firebase_sync",
+    "mimforge.generated_practical",
+    "mimforge.identification",
     "mimforge.manifest",
     "mimforge.models",
     "mimforge.muse_stations",

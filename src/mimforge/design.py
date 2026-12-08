@@ -96,23 +96,159 @@ class GantryDesign:
 
 #: End effectors whose fitted hardware replaces the spool
 #: drum and release gate instead of adding to it: a servo gate
-#: works a burette tap and a clamp holds a rod, so neither
-#: machine suspends a load from a spool. Every other end
-#: effector (including ``None`` -- no effector stated) keeps
-#: the spool drum and release gate, exactly as before.
+#: works a burette tap, a clamp holds a rod or a balance, and
+#: a mass hanger carries the load itself, so none of those
+#: machines suspends a load from a spool. ``none_fitted`` is
+#: the manifest's plain statement that no effector is fitted
+#: (see :mod:`mimforge.manifest`); it must not resurrect the
+#: spool set when a caller passes it back in. Every other end
+#: effector (including ``None`` -- no effector stated, and a
+#: gripper, which can hold a bob while a spool sets its
+#: length) keeps the spool drum and release gate, exactly as
+#: before -- unless the caller states
+#: ``include_suspended_load=False``, which always wins: a
+#: mass-hanger or gripper machine with no suspended load
+#: never regains a spool through its effector's name.
 _NO_SPOOL_END_EFFECTORS: frozenset[str] = frozenset(
-    {"servo_gate", "clamp"}
+    {"servo_gate", "clamp", "mass_hanger", "none_fitted"}
 )
+
+
+def _normalise_effector(end_effector: object) -> str:
+    """An end-effector name as a catalogue key: lower-cased,
+    with spaces and hyphens as underscores, so "mass hanger",
+    "mass-hanger" and "mass_hanger" are one effector."""
+    if not isinstance(end_effector, str):
+        return ""
+    return "_".join(end_effector.strip().lower().replace("-", " ").split())
 
 
 def uses_spool_drum(end_effector: str | None) -> bool:
     """Whether a machine with this end effector carries the
     spool drum and release gate. ``None`` (or anything that is
-    not a servo gate or a clamp) keeps them; a servo gate or a
-    clamp replaces them."""
+    not a servo gate, a clamp, a mass hanger or the manifest's
+    "none fitted") keeps them; those replace them."""
     if not isinstance(end_effector, str):
         return True
-    return end_effector.strip().lower() not in _NO_SPOOL_END_EFFECTORS
+    return _normalise_effector(end_effector) not in _NO_SPOOL_END_EFFECTORS
+
+
+# ------------------------------------------------- template classification
+#
+# Which practical a template data dict describes, for the
+# machinery that must not invent hardware for it (assembly,
+# wiring, manifest, BOM). The density and optics library
+# templates hang no suspended load -- the density solid hangs
+# from a spring balance the carriage lowers, and the optics
+# pins sit on paper -- and a generated practical (built from
+# a video, ``generated_practical`` metadata) hangs none
+# either, unless its design hint explicitly states the spool
+# hardware. A caller's generic ``include_suspended_load``
+# flag, derived for the older library practicals, must not
+# put a pendulum spool on those benches.
+
+
+def is_generated_template(template_data: object) -> bool:
+    """Whether this template data is a generated practical:
+    it carries the ``generated_practical`` metadata block, or
+    its template / practical id carries the generated prefix.
+    A generated practical's apparatus is arbitrary -- seen in
+    a video, teacher to confirm -- so machinery that prices
+    or fits apparatus treats it differently from a library
+    template, whose apparatus list is known and strict."""
+    if not isinstance(template_data, dict):
+        return False
+    if isinstance(template_data.get("generated_practical"), dict):
+        return True
+    practical = template_data.get("practical")
+    ids = [template_data.get("template_id")]
+    if isinstance(practical, dict):
+        ids.append(practical.get("id"))
+    return any(
+        isinstance(value, str) and value.strip().lower().startswith("generated-")
+        for value in ids
+    )
+
+
+def template_practical_key(template_data: object) -> str | None:
+    """The library practical key for density / optics template
+    data, ``"generated"`` for a generated practical, else
+    ``None``. Generated wins over the title words: a generated
+    density-like practical is still generated, with arbitrary
+    apparatus and a catalogue end effector from its hint, not
+    the library density machine."""
+    if not isinstance(template_data, dict):
+        return None
+    if is_generated_template(template_data):
+        return "generated"
+    practical = template_data.get("practical")
+    ids = [str(template_data.get("template_id") or "")]
+    if isinstance(practical, dict):
+        ids.append(str(practical.get("id") or ""))
+    joined = " ".join(ids).lower()
+    if "density" in joined:
+        return "density"
+    if "optics" in joined or "glass-block" in joined or "glass_block" in joined:
+        return "optics"
+    return None
+
+
+def explicit_suspended_load(template_data: object) -> bool:
+    """Whether the template's own design hint explicitly
+    states suspended-load hardware: the spool drum or release
+    gate among its catalogue modules, or an explicit
+    suspended-load flag. Step wording alone (release,
+    oscillate) is not hardware and does not count."""
+    if not isinstance(template_data, dict):
+        return False
+    hint = template_data.get("machine_design_hint")
+    if not isinstance(hint, dict):
+        return False
+    if hint.get("suspended_load") is True:
+        return True
+    if hint.get("include_suspended_load") is True:
+        return True
+    modules = hint.get("modules")
+    if isinstance(modules, (list, tuple)):
+        names = {_normalise_effector(module) for module in modules}
+        return bool(names & {"spool_drum", "release_gate"})
+    return False
+
+
+#: The catalogue end effectors the platform may carry -- the
+#: same set :data:`mimforge.muse_stations.END_EFFECTORS`
+#: offers the design station, stated here so the manifest
+#: and wiring can validate a generated practical's hint
+#: without importing the station clients. Keep the two in
+#: step: an effector outside this set is not platform
+#: hardware and is never claimed as fitted.
+END_EFFECTOR_CATALOGUE: frozenset[str] = frozenset({
+    "two_prong_gripper",
+    "electromagnet",
+    "servo_gate",
+    "mass_hanger",
+    "clamp",
+})
+
+
+def catalogue_end_effector(value: object) -> str | None:
+    """``value`` as a catalogue end-effector key, or ``None``
+    when it names no catalogue hardware ("mass hanger" and
+    "mass_hanger" both resolve; "laser gripper" does not)."""
+    key = _normalise_effector(value)
+    return key if key in END_EFFECTOR_CATALOGUE else None
+
+
+def template_has_no_suspended_load(template_data: object) -> bool:
+    """Whether this template's machine must carry no spool
+    drum / release gate: density, optics and generated
+    practicals, unless the hint explicitly states the spool
+    hardware (see :func:`explicit_suspended_load`)."""
+    if template_practical_key(template_data) not in (
+        "density", "optics", "generated",
+    ):
+        return False
+    return not explicit_suspended_load(template_data)
 
 
 def build_gantry(
@@ -133,11 +269,14 @@ def build_gantry(
     ``include_suspended_load`` is False for a machine whose
     practical hangs no suspended load: the spool drum and
     release gate are the pendulum release mechanism, and a
-    Hooke / moments / titration / electrolysis machine has no
-    business carrying them -- the practical's own apparatus
-    is the load at the working point. True (the default) keeps
-    the pendulum machine exactly as before, so existing
-    callers are unaffected."""
+    Hooke / moments / titration / electrolysis / density /
+    optics / generated machine has no business carrying them
+    -- the practical's own apparatus is the load at the
+    working point. False always wins over the end effector's
+    name: a mass hanger or a two-prong gripper fitted to a
+    no-suspended-load machine does not reintroduce the spool.
+    True (the default) keeps the pendulum machine exactly as
+    before, so existing callers are unaffected."""
     from build123d import Box, Cylinder, Pos, Rot
 
     params.validate()

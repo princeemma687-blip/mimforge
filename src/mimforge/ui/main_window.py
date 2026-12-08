@@ -66,6 +66,121 @@ SECTIONS = [
     "Playback",
 ]
 
+#: The Projects picker's from-video choice, beside the library
+#: practicals as an equal: a project for ANY practical, whose
+#: practical is identified or built from the project video the
+#: teacher adds in Author. It is not a library template name and
+#: no practical is claimed for it until the video is read.
+FROM_VIDEO_TEMPLATE_NAME = "from-video"
+FROM_VIDEO_PICKER_LABEL = "FROM VIDEO — ANY PRACTICAL (ONLINE ANALYSIS)"
+AWAITING_VIDEO_LABEL = (
+    "AWAITING PROJECT VIDEO — NO PRACTICAL IDENTIFIED YET"
+)
+FROM_VIDEO_CONSENT_NOTE = (
+    "ADDING THE PROJECT VIDEO IS YOUR CONSENT TO SEND SAMPLED "
+    "FRAMES FOR ONLINE ANALYSIS IF THE APP CANNOT TELL THE "
+    "PRACTICAL ON THIS COMPUTER"
+)
+
+
+def _is_awaiting_video_data(data) -> bool:
+    """Whether template data is the from-video placeholder: a
+    project exists, but no practical has been identified or built
+    for it yet -- nothing about a practical may be claimed."""
+    return isinstance(data, dict) and isinstance(
+        data.get("awaiting_video"), dict
+    )
+
+
+def _awaiting_video_template_data(title: str, project_id: str) -> dict:
+    """The placeholder template record for a from-video project.
+
+    It carries just enough shape for every panel and the draft to
+    open without crashing, and says plainly at every point that
+    no practical, apparatus, hazards or readings are known yet.
+    Adding the project video in Author replaces it: a known
+    practical identified at HIGH confidence, or a generated
+    practical built from the video for the teacher to confirm."""
+    practical_id = f"awaiting-video-{project_id}"
+    return {
+        "template_id": practical_id,
+        "platform_id": "bench_gantry",
+        "awaiting_video": {
+            "status": "awaiting_video",
+            "label": AWAITING_VIDEO_LABEL,
+            "project_title": title,
+            "online_analysis_consent": FROM_VIDEO_CONSENT_NOTE,
+            "next_step": (
+                "Add the project video in Author; the app then "
+                "identifies a known practical or builds a "
+                "generated one from the video."
+            ),
+        },
+        "practical": {
+            "id": practical_id,
+            "title": AWAITING_VIDEO_LABEL,
+            "subject": "Not identified yet",
+            "syllabus_refs": [],
+            "apparatus": [],
+            "hazard_profile": {
+                "severity": "low",
+                "hazards": [
+                    "Hazards are not known until the project "
+                    "video is read — teacher to confirm before "
+                    "any use."
+                ],
+                "notes": (
+                    "No practical has been identified yet, so no "
+                    "hazard assessment is claimed for one."
+                ),
+            },
+            "outcome_spec": (
+                "No outcome is claimed yet: the practical is "
+                "identified or built from the project video."
+            ),
+        },
+        "steps": [
+            {
+                "id": "add-project-video",
+                "order": 1,
+                "title": "Add the project video",
+                "narration": (
+                    "Add the project video in Author. The app "
+                    "reads it on this computer first; if it "
+                    "cannot tell the practical, sampled frames "
+                    "are sent for online analysis — adding the "
+                    "video is your consent to that — and the app "
+                    "identifies a known practical or builds a "
+                    "generated one for the teacher to confirm."
+                ),
+                "motion_primitives": [{"type": "hold"}],
+                "apparatus_refs": [],
+                "expected_observation": (
+                    "No practical identified yet — nothing is "
+                    "claimed before the video is read."
+                ),
+                "check_question": "",
+                "safety_notes": [
+                    "Teacher to confirm the hazards once the "
+                    "practical is known, before any use."
+                ],
+            }
+        ],
+        "precautions": [
+            "No practical is identified yet — do not build or "
+            "teach from this placeholder."
+        ],
+        "machine_design_hint": {
+            "platform_id": "bench_gantry",
+            "description": (
+                "No machine design yet: the design follows the "
+                "practical identified or built from the project "
+                "video."
+            ),
+            "control_panel": ["stop"],
+        },
+    }
+
 
 def _icon_png_path() -> Path:
     """Locate the bundled app icon (logo C, "Machine Frame").
@@ -847,6 +962,29 @@ class MainWindow(QMainWindow):
                 "DID NOT RUN FOR THIS IMPORT"
             )
         coverage = performer.get("coverage")
+        identity = demo.get("performer_identity")
+        if isinstance(identity, dict) and not identity.get("passed", True):
+            # Stage D: coverage without identity -- the track was
+            # "followed" in 14% of the recording and none of it
+            # was the performer. The coverage figure stays (it is
+            # honest as data), but the line must not present it
+            # as a success.
+            reason = identity.get("reason", "")
+            if isinstance(coverage, (int, float)) and not isinstance(
+                coverage, bool
+            ):
+                line = (
+                    f"PERFORMER: FOLLOWED IN {float(coverage):.0%} "
+                    "OF THE RECORDING BUT FAILED ITS IDENTITY "
+                    "CHECK"
+                )
+            else:
+                line = (
+                    "PERFORMER: FOLLOWED BUT FAILED ITS IDENTITY CHECK"
+                )
+            if reason:
+                line += f" — {str(reason).upper()}"
+            return line
         if isinstance(coverage, (int, float)) and not isinstance(
             coverage, bool
         ):
@@ -947,9 +1085,10 @@ class MainWindow(QMainWindow):
                 # Nothing can be sent without an endpoint: the
                 # service itself reports that, honestly.
                 result = service.analyse([], 0.0, 30.0)
-            elif self._last_import_path is not None:
+            elif self._stored_demonstration_media_path(demo) is not None:
                 result = request_assisted_analysis(
-                    self._last_import_path, service=service
+                    self._stored_demonstration_media_path(demo),
+                    service=service,
                 )
             elif service is not None:
                 result = service.analyse([], 0.0, 30.0)
@@ -987,20 +1126,532 @@ class MainWindow(QMainWindow):
         return result
 
     # --------------------------------------------------- muse stations
+    #
+    # The video-first flow (Prince's binding): create a project
+    # from a video of ANY practical, add the video, and the app
+    # does the needful. Local identification first -- a known
+    # practical at HIGH confidence is applied as identified, and
+    # nothing is sent. Cannot tell locally: adding the video in a
+    # from-video project is the teacher's explicit consent to
+    # online analysis (labelled on the button and in the status),
+    # so the Muse analyse station reads sampled frames, the
+    # result is scored against the library again, a HIGH known
+    # practical is applied, and anything else is built as a
+    # generated practical -- labelled, teacher to confirm, no
+    # unseen value fabricated. Offline / unconfigured /
+    # unavailable / unreadable / refused is a plain cannot-tell:
+    # the project, its video and its current template stand, and
+    # nothing is built. In a library project the import stays
+    # local; the same needful flow runs only on the explicit
+    # ASK MUSE TO BUILD FROM THIS VIDEO tap.
+
+    def _is_from_video_project(self) -> bool:
+        """Whether the open project was created from video, so
+        adding its video carries the labelled online-analysis
+        consent. The origin survives the placeholder being
+        replaced by an identified or generated practical."""
+        if self.current_project is None:
+            return _is_awaiting_video_data(self.current_template_data)
+        record = (
+            self.current_project.get_record("template", "current")
+            or {}
+        )
+        return (
+            record.get("origin") == "from_video"
+            or record.get("name") == FROM_VIDEO_TEMPLATE_NAME
+            or _is_awaiting_video_data(record.get("data"))
+            or _is_awaiting_video_data(self.current_template_data)
+        )
+
+    def _stored_demonstration_media_path(self, demo=None):
+        """The demonstration video's file for analysis: the copy
+        sealed in the project store first (so a reopened project
+        analyses its own saved video, not a path from an earlier
+        session), then this session's last import path."""
+        if demo is None and self.current_project is not None:
+            demo = self.current_project.get_record(
+                "demonstration", "current"
+            )
+        stored = (demo or {}).get("stored_media")
+        if stored and self.current_project is not None:
+            root = self.current_project.root
+            candidate = root / str(stored)
+            try:
+                inside = candidate.resolve().is_relative_to(
+                    root.resolve()
+                )
+            except (OSError, ValueError):
+                inside = False
+            if inside and candidate.is_file():
+                return candidate
+        return self._last_import_path
+
+    @staticmethod
+    def _demo_transcript_text(demo) -> str:
+        transcript = (demo or {}).get("transcript") or {}
+        segments = transcript.get("segments") or []
+        return " ".join(
+            str(segment.get("text", "")).strip()
+            for segment in segments
+            if isinstance(segment, dict)
+            and str(segment.get("text", "")).strip()
+        )
+
+    def _transcript_from_demo(self, demo):
+        from ..narration import Transcript, TranscriptSegment
+
+        transcript = (demo or {}).get("transcript") or {}
+        segments = []
+        for segment in transcript.get("segments") or []:
+            if not isinstance(segment, dict):
+                continue
+            try:
+                segments.append(
+                    TranscriptSegment(
+                        float(segment.get("start_s", 0.0)),
+                        float(segment.get("end_s", 0.0)),
+                        str(segment.get("text", "")),
+                    )
+                )
+            except (TypeError, ValueError):
+                continue
+        return Transcript(
+            segments=segments,
+            language=str(transcript.get("language", "")),
+            engine=str(transcript.get("engine", "none")),
+            model=str(transcript.get("model", "")),
+        )
+
+    @staticmethod
+    def _identification_evidence(
+        demo, transcript_text, worker_apparatus=(), worker_sequence=""
+    ):
+        from ..identification import (
+            IdentificationEvidence,
+            motion_from_track,
+        )
+
+        periodic = (demo or {}).get("periodic") or None
+        return IdentificationEvidence(
+            transcript_text=transcript_text or "",
+            worker_apparatus=tuple(worker_apparatus),
+            worker_sequence=worker_sequence or "",
+            motion=motion_from_track(
+                (demo or {}).get("track"), periodic
+            ),
+            period_s=(
+                periodic.get("mean_period_s")
+                if isinstance(periodic, dict)
+                else None
+            ),
+        )
+
+    @staticmethod
+    def _stations_client_available(service, client_attr: str) -> bool:
+        """Whether one station can be asked. The real service
+        carries one client per station (a missing design client
+        must not block analysis, and vice versa); a test fake
+        carries only ``configured``."""
+        if service is None:
+            return False
+        if hasattr(service, client_attr):
+            return getattr(service, client_attr) is not None
+        return bool(getattr(service, "configured", False))
+
+    def _store_demo_record(self, record: dict) -> None:
+        """Store the demonstration record as current, and carry
+        the same analysis / identification / provenance fields
+        into the episode copy of the same recording, so the
+        episode record never tells an older story."""
+        if self.current_project is None:
+            return
+        self.current_project.put_record(
+            "demonstration", "current", record
+        )
+        for record_id, other in self.current_project.list_records(
+            "demonstration"
+        ).items():
+            if record_id == "current" or not isinstance(other, dict):
+                continue
+            if (
+                other.get("stored_media")
+                and other.get("stored_media")
+                == record.get("stored_media")
+                and other.get("source_name")
+                == record.get("source_name")
+            ):
+                merged = dict(other)
+                for key in (
+                    "identification",
+                    "muse_analysis",
+                    "muse_analysis_status",
+                    "muse_design",
+                    "generated_practical",
+                    "generated_refusal",
+                    "template_applied",
+                ):
+                    if key in record:
+                        merged[key] = record[key]
+                self.current_project.put_record(
+                    "demonstration", record_id, merged
+                )
+
+    def _replace_template_record(self, name, data, extra=None):
+        """Replace the project's template record, preserving the
+        from-video origin so a later video import in this
+        project still carries its labelled consent."""
+        previous = (
+            self.current_project.get_record("template", "current")
+            or {}
+        )
+        record = {
+            "name": name,
+            "template_id": data.get("template_id", ""),
+            "data": data,
+        }
+        if (
+            previous.get("origin") == "from_video"
+            or previous.get("name") == FROM_VIDEO_TEMPLATE_NAME
+            or _is_awaiting_video_data(previous.get("data"))
+        ):
+            record["origin"] = "from_video"
+        if extra:
+            record.update(extra)
+        self.current_project.put_record("template", "current", record)
+        return record
+
+    def _rebuild_draft_and_show(self, template, data, name, transcript):
+        """Rebuild the Author draft from the (new) template and
+        the video's transcript, persist it, and refresh every
+        panel from the new template. The drafting advisor is not
+        used here: no further sending beyond the stations the
+        teacher consented to."""
+        from ..structuring import build_draft
+
+        draft = build_draft(template, transcript)
+        self.current_project.put_record(
+            "draft", "current", draft.to_dict()
+        )
+        self.current_project.save()
+        self._set_current(self.current_project, template, data, name)
+        self.author_panel.load_draft(draft)
+        return draft
+
+    @staticmethod
+    def _cannot_tell_status(reason: str) -> str:
+        return (
+            f"CANNOT TELL WHICH PRACTICAL THIS IS — {reason} — "
+            "NOTHING WAS BUILT OR CHANGED; THE PROJECT AND ITS "
+            "VIDEO ARE SAVED"
+        )
+
+    def _apply_known_template(self, proposal, demo, transcript, segment=""):
+        """Apply a HIGH-confidence library identification: the
+        library template replaces the placeholder (or the
+        library choice the teacher asked Muse to build from),
+        the draft is rebuilt, and the status says plainly that
+        no measurement was taken from the video."""
+        from ..templates import load_template_data, template_from_data
+
+        data = load_template_data(proposal.template_key)
+        template = template_from_data(data)
+        record = dict(demo or {})
+        record["identification"] = proposal.to_dict()
+        record["template_applied"] = {
+            "kind": "library",
+            "name": proposal.template_key,
+            "title": proposal.title,
+            "band": proposal.band,
+            "confidence": round(float(proposal.confidence), 3),
+            "video_contributed_measurement": False,
+        }
+        self._store_demo_record(record)
+        self._replace_template_record(
+            proposal.template_key,
+            data,
+            {
+                "identified_from_video": True,
+                "identification": proposal.to_dict(),
+            },
+        )
+        draft = self._rebuild_draft_and_show(
+            template, data, proposal.template_key, transcript
+        )
+        draft.warnings.append(
+            "IDENTIFICATION: identified from this video at HIGH "
+            f"confidence ({proposal.confidence:.2f}) and the "
+            "library practical applied; no measurement was taken "
+            "from the video -- teacher to confirm before use"
+        )
+        self.current_project.put_record(
+            "draft", "current", draft.to_dict()
+        )
+        self.current_project.save()
+        status = (
+            "IDENTIFIED FROM THIS VIDEO — "
+            f"{proposal.title.upper()} (HIGH CONFIDENCE "
+            f"{proposal.confidence:.2f}) — LIBRARY PRACTICAL "
+            "APPLIED; NO MEASUREMENT WAS TAKEN FROM THE VIDEO — "
+            "TEACHER TO CONFIRM"
+        )
+        return draft, " · ".join(p for p in (segment, status) if p)
+
+    def _apply_generated_template(
+        self, analysis_dict, design_dict, demo, transcript, segment=""
+    ):
+        """Build the generated practical from the analysis (and
+        the catalogue design, when the design station answered)
+        and apply it, labelled, for teacher confirmation. A
+        refusal is plain and builds nothing."""
+        from ..generated_practical import (
+            GENERATED_LABEL,
+            build_generated_practical,
+        )
+        from ..templates import template_from_data
+
+        record = dict(demo or {})
+        result = build_generated_practical(
+            analysis_dict,
+            transcript_text=transcript.full_text,
+            design=design_dict,
+            source_name=str(record.get("source_name", "")),
+        )
+        if not result.ok or result.template_data is None:
+            record["generated_refusal"] = {
+                "status": result.status,
+                "reasons": list(result.reasons),
+                "label": result.label,
+                "provenance": result.provenance,
+            }
+            self._store_demo_record(record)
+            self.current_project.save()
+            reasons = "; ".join(result.reasons) or (
+                "the video could not be read clearly enough"
+            )
+            status = self._cannot_tell_status(
+                f"THE GENERATED PRACTICAL WAS NOT BUILT — {reasons}"
+            )
+            return None, " · ".join(
+                p for p in (segment, status) if p
+            )
+        data = result.template_data
+        name = f"generated:{self.current_project.project_id}"
+        provenance = {
+            "kind": "generated",
+            "name": name,
+            "label": result.label,
+            "provenance": result.provenance,
+            "title": result.title,
+            "practical_id": result.practical_id,
+            "source_name": result.source_name,
+            "warnings": list(result.warnings),
+            "not_recovered": list(result.not_recovered),
+            "video_contributed_measurement": bool(
+                result.recovered_readings
+            ),
+        }
+        record["generated_practical"] = provenance
+        record["template_applied"] = provenance
+        record.pop("generated_refusal", None)
+        self._store_demo_record(record)
+        self._replace_template_record(
+            name,
+            data,
+            {
+                "generated": True,
+                "generated_practical": (
+                    data.get("generated_practical") or {}
+                ),
+                "provenance": provenance,
+            },
+        )
+        template = template_from_data(data)
+        draft = self._rebuild_draft_and_show(
+            template, data, name, transcript
+        )
+        draft.warnings.append(
+            f"{GENERATED_LABEL}: every step, apparatus item and "
+            "reading must be confirmed by the teacher before use"
+        )
+        self.current_project.put_record(
+            "draft", "current", draft.to_dict()
+        )
+        self.current_project.save()
+        status = (
+            f"{GENERATED_LABEL} — {result.title.upper()} — "
+            "TEACHER TO CONFIRM EVERY STEP BEFORE USE"
+        )
+        return draft, " · ".join(p for p in (segment, status) if p)
+
+    def _run_video_needful(self, path, demo, transcript, local_proposal=None):
+        """Do the needful for one added video: apply a local HIGH
+        identification without sending anything; otherwise ask
+        the analyse station, score the library again, apply a
+        HIGH known practical, or build the generated practical
+        (design station first, when available, catalogue only).
+        Returns (draft_or_None, status, analyse_result_or_None).
+        Every failure is a plain cannot-tell and changes no
+        template."""
+        from ..identification import propose_template
+        from ..muse_stations import AnalyseVideoResult
+
+        if (
+            local_proposal is not None
+            and local_proposal.status == "proposed"
+            and local_proposal.band == "HIGH"
+            and local_proposal.template_key
+        ):
+            draft, status = self._apply_known_template(
+                local_proposal,
+                demo,
+                transcript,
+                segment=(
+                    "IDENTIFIED ON THIS COMPUTER — "
+                    "NOTHING WAS SENT"
+                ),
+            )
+            return draft, status, None
+        service = getattr(self, "stations_service", None)
+        if not self._stations_client_available(
+            service, "analyse_client"
+        ):
+            return None, self._cannot_tell_status(
+                "ONLINE ANALYSIS IS NOT SET UP ON THIS COMPUTER, "
+                "SO THE VIDEO CANNOT BE READ ONLINE — CONNECT IT "
+                "AND TAP 'ASK MUSE TO BUILD FROM THIS VIDEO'"
+            ), None
+        if path is None:
+            return None, self._cannot_tell_status(
+                "THE VIDEO FILE IS NOT AVAILABLE TO READ — "
+                "ADD THE VIDEO AGAIN IN AUTHOR"
+            ), None
+        try:
+            result = service.analyse_video(path)
+        except Exception:
+            result = AnalyseVideoResult(status="unavailable")
+        record = dict(demo or {})
+        if result.status != "ok" or result.analysis is None:
+            record["muse_analysis_status"] = result.status
+            if result.analysis is not None:
+                record["muse_analysis"] = result.analysis.to_dict()
+            self._store_demo_record(record)
+            self.current_project.save()
+            reasons = {
+                "not_set_up": (
+                    "ONLINE ANALYSIS IS NOT SET UP ON THIS "
+                    "COMPUTER"
+                ),
+                "off": "ONLINE ANALYSIS IS SWITCHED OFF",
+                "capped": (
+                    "THE DAILY ONLINE-ANALYSIS LIMIT HAS BEEN "
+                    "REACHED"
+                ),
+                "unavailable": (
+                    "ONLINE ANALYSIS IS UNAVAILABLE — OFFLINE, "
+                    "OR THE SERVICE DID NOT ANSWER"
+                ),
+                "invalid_response": (
+                    "THE ONLINE ANALYSIS REPLY COULD NOT BE USED"
+                ),
+                "no_frames": (
+                    "NO FRAMES COULD BE SAMPLED FROM THE VIDEO"
+                ),
+            }
+            if result.status == "unreadable":
+                detail = ""
+                if result.analysis is not None:
+                    detail = " ".join(
+                        result.analysis.readability.reasons
+                    ).strip()
+                reason = (
+                    "THE VIDEO COULD NOT BE READ CLEARLY ENOUGH "
+                    "TO IDENTIFY THE PRACTICAL"
+                    + (f" — {detail}" if detail else "")
+                )
+            else:
+                reason = reasons.get(
+                    result.status,
+                    "ONLINE ANALYSIS COULD NOT READ THE VIDEO",
+                )
+            return None, self._cannot_tell_status(reason), result
+        analysis = result.analysis
+        analysis_dict = analysis.to_dict()
+        record["muse_analysis"] = analysis_dict
+        record["muse_analysis_status"] = "ok"
+        segment = self._muse_analysis_segment(result)
+        proposal = propose_template(
+            self._identification_evidence(
+                record,
+                transcript.full_text,
+                worker_apparatus=tuple(
+                    item.name for item in analysis.apparatus
+                ),
+                worker_sequence=analysis.sequence,
+            )
+        )
+        record["identification"] = proposal.to_dict()
+        self._store_demo_record(record)
+        self.current_project.save()
+        if (
+            proposal.status == "proposed"
+            and proposal.band == "HIGH"
+            and proposal.template_key
+        ):
+            draft, status = self._apply_known_template(
+                proposal, record, transcript, segment=segment
+            )
+            return draft, status, result
+        # Unknown practical: the design station configures the
+        # standard platform from the analysis (catalogue modules
+        # and end effector only -- the builder validates it);
+        # when it is unavailable the generated practical is
+        # still built, with its platform default labelled.
+        design_dict = None
+        if self._stations_client_available(service, "design_client"):
+            try:
+                design_result = service.design(analysis_dict, None)
+            except Exception:
+                design_result = None
+            if (
+                design_result is not None
+                and design_result.status == "ok"
+                and design_result.design is not None
+            ):
+                design_dict = design_result.design.to_dict()
+                record["muse_design"] = design_dict
+                self._store_demo_record(record)
+                design_record = dict(design_dict)
+                design_record["source"] = "generated_practical"
+                design_record["applied_dimensions"] = []
+                design_record["ignored_dimensions"] = []
+                self.current_project.put_record(
+                    "muse_design", "current", design_record
+                )
+                self.current_project.save()
+            elif design_result is not None:
+                record["muse_design_status"] = design_result.status
+                self._store_demo_record(record)
+                self.current_project.save()
+        draft, status = self._apply_generated_template(
+            analysis_dict, design_dict, record, transcript,
+            segment=segment,
+        )
+        return draft, status, result
 
     def run_muse_video_analysis(self):
-        """The one place the Muse video-reading button leads: the
-        stations service reads the imported demonstration's frames
-        and reports the apparatus and materials it sees. Explicit
-        tap only -- nothing here auto-fires. The local, measured
-        result stands in every case; the analysis is stored on the
-        demonstration record for the Design station to use."""
-        from ..muse_stations import AnalyseVideoResult
+        """The one place the ASK MUSE TO BUILD FROM THIS VIDEO
+        button leads: explicit tap only in a library project
+        (nothing auto-sends on import there). The needful flow
+        applies a HIGH known practical or builds a generated
+        one, labelled for teacher confirmation; every failure is
+        a plain cannot-tell and the current template stands."""
+        from ..identification import IdentificationProposal
 
         panel = self.author_panel
         if self.current_project is None:
             panel.show_import_status(
-                "OPEN A PROJECT BEFORE ASKING MUSE TO READ THE VIDEO"
+                "OPEN A PROJECT BEFORE ASKING MUSE TO BUILD "
+                "FROM A VIDEO"
             )
             return None
         demo = self.current_project.get_record("demonstration", "current")
@@ -1009,53 +1660,26 @@ class MainWindow(QMainWindow):
                 "NO DEMONSTRATION IMPORTED FOR THIS PROJECT YET"
             )
             return None
-        service = getattr(self, "stations_service", None)
-        if service is None or not getattr(service, "configured", False):
-            # Nothing can be sent without an endpoint: report that
-            # honestly and send nothing.
-            panel.show_import_status(
-                "MUSE VIDEO READING: NOT SET UP — THE LOCAL RESULT STANDS"
-            )
-            return None
-        path = self._last_import_path
-        if path is None:
-            # The project was reopened in a fresh window, so the
-            # imported file's path is not in this session: the
-            # frames cannot be re-sampled without the file.
-            panel.show_import_status(
-                "MUSE VIDEO READING: THE VIDEO FILE IS NOT AVAILABLE "
-                "IN THIS SESSION — IMPORT THE DEMONSTRATION AGAIN"
-            )
-            return None
-        try:
-            result = service.analyse_video(path)
-        except Exception:
-            result = AnalyseVideoResult(status="unavailable")
-        if result.status == "ok" and result.analysis is not None:
-            record = dict(demo)
-            record["muse_analysis"] = result.analysis.to_dict()
-            self.current_project.put_record(
-                "demonstration", "current", record
-            )
-            self.current_project.save()
-            segment = self._muse_analysis_segment(result)
-            panel.show_import_status(
-                " · ".join(
-                    part
-                    for part in (
-                        self._base_import_status(record),
-                        segment,
-                    )
-                    if part
-                )
-            )
-        elif result.status == "not_set_up":
-            panel.show_import_status(
-                "MUSE VIDEO READING: NOT SET UP — THE LOCAL RESULT STANDS"
-            )
-        else:
-            panel.show_import_status(result.plain())
-        return result
+        local_proposal = None
+        stored = demo.get("identification")
+        if isinstance(stored, dict):
+            candidate = IdentificationProposal.from_dict(stored)
+            if (
+                candidate.status == "proposed"
+                and candidate.band == "HIGH"
+                and candidate.template_key
+                and candidate.template_key
+                != self.current_template_name
+            ):
+                local_proposal = candidate
+        transcript = self._transcript_from_demo(demo)
+        path = self._stored_demonstration_media_path(demo)
+        draft, status, result = self._run_video_needful(
+            path, demo, transcript, local_proposal=local_proposal
+        )
+        panel.show_import_status(status)
+        self.statusBar().showMessage(status)
+        return result if result is not None else draft
 
     @staticmethod
     def _muse_analysis_segment(result) -> str:
@@ -1064,7 +1688,7 @@ class MainWindow(QMainWindow):
         confidence, and how many entries could not be used."""
         analysis = result.analysis
         segment = (
-            "MUSE VIDEO READING: COMPLETE — "
+            "MUSE VIDEO ANALYSIS: COMPLETE — "
             f"{len(analysis.apparatus)} APPARATUS, "
             f"{len(analysis.materials)} MATERIALS, "
             f"{len(analysis.actions)} ACTIONS IDENTIFIED"
@@ -1079,7 +1703,7 @@ class MainWindow(QMainWindow):
         )
         if dropped_total:
             segment += f" — {dropped_total} DROPPED AS UNUSABLE"
-        return segment + " — THE LOCAL RESULT STANDS"
+        return segment
 
     def _base_import_status(self, demo) -> str:
         """The measured import summary for one demonstration
@@ -1315,42 +1939,64 @@ class MainWindow(QMainWindow):
             for project_id in list_projects(self.projects_dir)
         ]
 
+    def create_project_from_video(self, title: str):
+        """Create a from-video project for ANY practical: the
+        placeholder claims no practical, and adding the project
+        video in Author is the next step (and the labelled
+        online-analysis consent)."""
+        return self.create_project(FROM_VIDEO_TEMPLATE_NAME, title)
+
     def create_project(self, template_name: str, title: str):
-        """Create a project from a bundled template, build its draft
-        from the template's own text (no recording yet), make it
-        current and show the draft in the Author panel."""
+        """Create a project from a bundled template -- or, for
+        the from-video choice, with the awaiting-video
+        placeholder that claims no practical yet -- build its
+        draft, make it current and show it in Author."""
         from ..narration import Transcript
         from ..projects import create_project as _create
         from ..structuring import build_draft
         from ..templates import load_template_data, template_from_data
 
         self._persist_current_draft()
-        try:
-            data = load_template_data(template_name)
-            template = template_from_data(data)
-        except (OSError, ValueError, KeyError, TypeError):
-            self.projects_panel.status_label.setText(
-                "STATUS: THAT TEMPLATE COULD NOT BE READ — "
-                "THE PROJECT WAS NOT CREATED"
-            )
-            return None
+        from_video = template_name == FROM_VIDEO_TEMPLATE_NAME
         base = _slugify(title)
         project_id, n = base, 2
         while (self.projects_dir / project_id).exists():
             project_id = f"{base}-{n}"
             n += 1
+        if from_video:
+            data = _awaiting_video_template_data(title, project_id)
+            try:
+                template = template_from_data(data)
+            except (ValueError, KeyError, TypeError):
+                self.projects_panel.status_label.setText(
+                    "STATUS: THE FROM-VIDEO PROJECT COULD NOT BE "
+                    "CREATED"
+                )
+                return None
+        else:
+            try:
+                data = load_template_data(template_name)
+                template = template_from_data(data)
+            except (OSError, ValueError, KeyError, TypeError):
+                self.projects_panel.status_label.setText(
+                    "STATUS: THAT TEMPLATE COULD NOT BE READ — "
+                    "THE PROJECT WAS NOT CREATED"
+                )
+                return None
         project = _create(self.projects_dir, project_id, title)
-        project.put_record(
-            "template",
-            "current",
-            {
-                "name": template_name,
-                "template_id": template.id,
-                "data": data,
-            },
-        )
+        record = {
+            "name": template_name,
+            "template_id": template.id,
+            "data": data,
+        }
+        if from_video:
+            record["origin"] = "from_video"
+            record["awaiting_video"] = True
+        project.put_record("template", "current", record)
         draft = build_draft(
-            template, Transcript(), advisor=self._draft_advisor()
+            template,
+            Transcript(),
+            advisor=None if from_video else self._draft_advisor(),
         )
         project.put_record("draft", "current", draft.to_dict())
         project.save()
@@ -1359,12 +2005,20 @@ class MainWindow(QMainWindow):
         self.projects_panel.refresh_projects()
         self.projects_panel.show_current(title)
         self.nav.setCurrentRow(SECTIONS.index("Author"))
-        self.statusBar().showMessage(f"PROJECT CREATED — {title}")
+        if from_video:
+            status = (
+                f"{AWAITING_VIDEO_LABEL} — ADD THE PROJECT VIDEO "
+                "IN AUTHOR NEXT. " + FROM_VIDEO_CONSENT_NOTE
+            )
+            self.author_panel.show_import_status(status)
+            self.statusBar().showMessage(status)
+        else:
+            self.statusBar().showMessage(f"PROJECT CREATED — {title}")
         self._run_checker(
             "draft",
             {
                 "steps": len(draft.steps),
-                "source": "template",
+                "source": "from_video" if from_video else "template",
                 "transcript_engine": getattr(
                     draft, "transcript_engine", "offline"
                 ),
@@ -1439,6 +2093,9 @@ class MainWindow(QMainWindow):
         # project's lesson under this project's name.
         self.playback_panel.clear_lesson()
         self._refresh_replay_button()
+        self.author_panel.set_from_video_mode(
+            self._is_from_video_project()
+        )
         self.projects_panel.show_first_run_guide(False)
         self.refresh_demonstration_set()
         self._refresh_import_status()
@@ -1482,9 +2139,16 @@ class MainWindow(QMainWindow):
             self._refresh_assisted_offer()
             return
         if not episode_set.episodes:
-            panel.show_import_status(
-                "NO DEMONSTRATION IMPORTED FOR THIS PROJECT YET"
-            )
+            if _is_awaiting_video_data(self.current_template_data):
+                panel.show_import_status(
+                    f"{AWAITING_VIDEO_LABEL} — ADD THE PROJECT "
+                    "VIDEO IN AUTHOR NEXT. "
+                    + FROM_VIDEO_CONSENT_NOTE
+                )
+            else:
+                panel.show_import_status(
+                    "NO DEMONSTRATION IMPORTED FOR THIS PROJECT YET"
+                )
             self._refresh_assisted_offer()
             return
         latest = max(episode_set.episodes, key=lambda e: e.number)
@@ -1507,6 +2171,21 @@ class MainWindow(QMainWindow):
         assisted_segment = self._assisted_segment(latest_demo)
         if assisted_segment:
             summary += f" · {assisted_segment}"
+        if _is_awaiting_video_data(self.current_template_data):
+            summary += (
+                f" · {AWAITING_VIDEO_LABEL} — CANNOT TELL WHICH "
+                "PRACTICAL THIS IS YET; TAP 'ASK MUSE TO BUILD "
+                "FROM THIS VIDEO' TO TRY ONLINE ANALYSIS"
+            )
+        else:
+            generated = (
+                (self.current_template_data or {}).get(
+                    "generated_practical"
+                )
+                or {}
+            )
+            if generated.get("label"):
+                summary += f" · {generated['label']}"
         panel.show_import_status(summary)
         self._refresh_assisted_offer()
 
@@ -1659,15 +2338,39 @@ class MainWindow(QMainWindow):
 
     def bom_tables(self):
         """Every tier's full itemised BOM for the current machine:
-        (tier, Bom) pairs in tier order. The Design panel renders
-        the lines; the totals are each Bom's own total."""
-        from ..bom import TIERS, generate_bom
-        from ..design import build_gantry
+        (tier, Bom) pairs in tier order. Template-aware, exactly
+        as the blueprint prices it: density, optics, generated
+        and awaiting-video machines carry no spool drum / release
+        gate, the template's apparatus is priced at its stated
+        quantities, and a generated practical's unpriced
+        apparatus becomes price-to-confirm lines with a
+        provisional total. The Design panel renders the lines;
+        the totals are each Bom's own total."""
+        from ..bom import TIERS, generate_bom_for_template
+        from ..design import build_gantry, template_has_no_suspended_load
 
-        part_ids = build_gantry(self.current_params()).part_ids
+        data = self.current_template_data
+        hint = (data or {}).get("machine_design_hint") or {}
+        end_effector = (
+            hint.get("end_effector")
+            if isinstance(hint, dict)
+            else None
+        )
+        no_spool = template_has_no_suspended_load(
+            data
+        ) or _is_awaiting_video_data(data)
+        part_ids = build_gantry(
+            self.current_params(),
+            end_effector=end_effector,
+            include_suspended_load=not no_spool,
+        ).part_ids
         db = self.parts_db()
         return [
-            (tier, generate_bom(db, tier, part_ids)) for tier in TIERS
+            (
+                tier,
+                generate_bom_for_template(db, tier, part_ids, data),
+            )
+            for tier in TIERS
         ]
 
     def bom_totals(self) -> list[tuple[str, float]]:
@@ -1790,13 +2493,31 @@ class MainWindow(QMainWindow):
 
     def current_wiring_diagram(self, tier: str | None = None):
         """The generated wiring schematic for the current design
-        at one tier (the tier's own part names on the nodes)."""
+        at one tier (the tier's own part names on the nodes).
+        Template-aware like the BOM: a density, optics,
+        generated or awaiting-video machine wires no spool set,
+        and its own practical nodes come from its template."""
         from ..wiring import build_wiring_diagram
 
         tables = dict(self.bom_tables())
         bom = tables.get(tier or "prototype") or tables["prototype"]
+        hint = (self.current_template_data or {}).get(
+            "machine_design_hint"
+        ) or {}
         return build_wiring_diagram(
-            self.current_params(), bom, db=self.parts_db()
+            self.current_params(),
+            bom,
+            db=self.parts_db(),
+            template_data=self.current_template_data,
+            end_effector=(
+                "none_fitted"
+                if _is_awaiting_video_data(
+                    self.current_template_data
+                )
+                else hint.get("end_effector")
+                if isinstance(hint, dict)
+                else None
+            ),
         )
 
     def current_panel_layout(self):
@@ -2622,9 +3343,15 @@ class MainWindow(QMainWindow):
         every tier and checked code, plus the lesson, the parts
         database, the design tier, the capability manifest derived
         from the current design, and the last verification run's
-        outcome when one exists. ``polished_prose`` (the final
-        touches' approved replacement texts) rides along only
-        when a polish pass supplied it."""
+        outcome when one exists. The current demonstration record
+        rides along too, so the document renders the imported
+        video's tracks with BOTH their coverage and their identity
+        verdicts -- a failed-identity track is named as a failure
+        in the document, never left to read as a success -- and
+        the identification proposal the import recorded.
+        ``polished_prose`` (the final touches' approved
+        replacement texts) rides along only when a polish pass
+        supplied it."""
         manifest = None
         try:
             from ..blueprint3d import includes_suspended_load
@@ -2697,6 +3424,23 @@ class MainWindow(QMainWindow):
             verification["verdict"] = (
                 "PASS" if verification["passed"] else "FAIL"
             )
+        # The demonstration record the import stored: the export
+        # renders its tracks with coverage AND identity, and the
+        # identification proposal it recorded. A missing or
+        # unreadable record leaves the document exactly as before
+        # -- the export never invents a demonstration.
+        demonstration = None
+        identification = None
+        if self.current_project is not None:
+            try:
+                demo = self.current_project.get_record(
+                    "demonstration", "current"
+                )
+            except Exception:
+                demo = None
+            if isinstance(demo, dict):
+                demonstration = demo
+                identification = demo.get("identification")
         return {
             "project_title": self.current_project.title,
             "template_data": self.current_template_data,
@@ -2710,6 +3454,8 @@ class MainWindow(QMainWindow):
             "task_plans": None,
             "verification": verification,
             "polished_prose": polished_prose,
+            "demonstration": demonstration,
+            "identification": identification,
         }
 
     def export_blueprint(self, path=None, polished_prose=None):
@@ -2942,6 +3688,13 @@ class MainWindow(QMainWindow):
                     folder=folder,
                     progress=progress,
                 )
+        except SamError as exc:
+            # A plain refusal (no weights, or the run would pass
+            # its time budget) carries its own reason -- it is
+            # the status, not a generic failure. The import still
+            # continues without a track, exactly as a failed
+            # colour track does.
+            return None, None, f"TRACKING: {str(exc).upper()}"
         except Exception:  # the model reports, it never blocks
             return None, None, "TRACKING: THE CLICK MODEL COULD NOT RUN ON THIS VIDEO"
         coverage = track.coverage
@@ -3122,7 +3875,19 @@ class MainWindow(QMainWindow):
         tracker is chosen), read the spoken narration, and draft
         the steps from what was actually said. Every failure is a
         plain status and leaves the current draft untouched --
-        never a crash, never a silent empty draft."""
+        never a crash, never a silent empty draft.
+
+        In a from-video project, adding the video is the
+        teacher's explicit consent to online analysis if the app
+        cannot tell the practical on this computer (labelled on
+        the button and in the status): empty or unreadable
+        speech does not abort the flow -- the transcript is
+        evidence only -- and after the video is saved the
+        needful flow identifies a known practical at HIGH
+        confidence or builds a generated one. In a library
+        project the import stays local and sends nothing; a
+        cannot-tell identification offers the explicit ASK MUSE
+        TO BUILD FROM THIS VIDEO tap instead."""
         import tempfile
 
         from ..config import LEAN_PROFILE
@@ -3146,10 +3911,13 @@ class MainWindow(QMainWindow):
                 "OPEN A PROJECT BEFORE IMPORTING A DEMONSTRATION"
             )
             return None
+        from_video = self._is_from_video_project()
         if path is None:
             chosen, _selected = QFileDialog.getOpenFileName(
                 self,
-                "Import demonstration video",
+                "Add project video — online analysis"
+                if from_video
+                else "Import demonstration video",
                 "",
                 "Videos (*.mp4 *.mov *.mkv *.webm *.avi);;All files (*)",
             )
@@ -3231,11 +3999,82 @@ class MainWindow(QMainWindow):
                 tracker_kind == "sam" and sam_tracker_fn is None
             ),
         )
+        # Identity (Stage D): coverage says how much of the
+        # recording has a position; identity says whether the
+        # position is the object. Both assessments are computed
+        # here, while the tracks are in hand, so the status lines
+        # below and the demonstration record later all show BOTH
+        # numbers. A track that fails identity carries no period
+        # at all -- a period from a false track is junk, however
+        # steady it looks. The expectation follows the template:
+        # a static-fit practical holds its object still for
+        # readings, so no motion pattern is expected there; every
+        # other template expects the demonstrated oscillation.
+        # The expected object size comes from the template's
+        # tracking data when it states one -- the three library
+        # templates now do (pendulum ~600 px, Hooke ~750 px,
+        # moments ~530 px, each measured from its proof footage).
+        # It is read from the template, not from the colour
+        # prompt, so the SAM path checks size too: a clicked
+        # mask that takes in the hand assembly is caught the same
+        # way a colour blob is. Without a stated size the check
+        # is recorded as not checked, never as a pass.
+        track_identity = None
+        performer_identity = None
+        if track is not None:
+            try:
+                from ..perception import (
+                    assess_track_identity,
+                    detect_picture_band,
+                )
+
+                try:
+                    band = detect_picture_band(path)
+                except Exception:
+                    band = None
+                template_data = self.current_template_data or {}
+                observation = template_data.get("observation_spec") or {}
+                expected_motion = (
+                    None
+                    if observation.get("verification_mode") == "static_fit"
+                    else "oscillation"
+                )
+                expected_area = None
+                template_tracking = template_data.get("tracking") or {}
+                if isinstance(template_tracking, dict):
+                    expected_area = template_tracking.get(
+                        "expected_area_px"
+                    )
+                track_identity = assess_track_identity(
+                    track,
+                    frame_width=info.width,
+                    frame_height=info.height,
+                    expected_area_px=expected_area,
+                    expected_motion=expected_motion,
+                    picture_band=band,
+                ).to_dict()
+            except Exception:
+                track_identity = None
+            if track_identity is not None and not track_identity["passed"]:
+                tracking_note += (
+                    " — THE TRACK FAILED ITS IDENTITY CHECK: "
+                    + track_identity["reason"].upper()
+                )
+        if performer_track is not None:
+            try:
+                from ..perception import assess_performer_identity
+
+                performer_identity = assess_performer_identity(
+                    performer_track
+                ).to_dict()
+            except Exception:
+                performer_identity = None
         performer_note = ""
         if track is not None:
             performer_note = " · " + self._performer_line(
                 {
                     "performer_track": performer_track,
+                    "performer_identity": performer_identity,
                     "kind": "video",
                     "performer_attempted": bool(
                         getattr(self, "_performer_attempted", False)
@@ -3246,28 +4085,48 @@ class MainWindow(QMainWindow):
         engine = transcriber or self.transcriber or WhisperTranscriber(
             model=LEAN_PROFILE.speech_model
         )
+        transcript_note = ""
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 audio_path = extract_audio(path, Path(tmp) / "audio.wav")
                 transcript = engine.transcribe(audio_path)
         except (TranscriptionError, EngineUnavailable):
-            panel.show_import_status(
-                "NO SPEECH COULD BE READ FROM THIS VIDEO — "
-                f"THE DRAFT WAS NOT CHANGED · {tracking_note}"
+            if not from_video:
+                panel.show_import_status(
+                    "NO SPEECH COULD BE READ FROM THIS VIDEO — "
+                    f"THE DRAFT WAS NOT CHANGED · {tracking_note}"
+                )
+                return None
+            # From-video: no readable speech must not abort the
+            # flow -- the transcript is evidence only, and the
+            # video itself is what gets identified or built from.
+            from ..narration import Transcript
+
+            transcript = Transcript(engine="none")
+            transcript_note = (
+                " · NO SPEECH COULD BE READ FROM THIS VIDEO — "
+                "THE TRANSCRIPT IS EVIDENCE ONLY; CONTINUING "
+                "WITH THE VIDEO ITSELF"
             )
-            return None
         if not transcript.segments or not transcript.full_text.strip():
-            panel.show_import_status(
-                "THE VIDEO'S SPEECH CAME OUT EMPTY — "
-                f"THE DRAFT WAS NOT CHANGED · {tracking_note}"
-            )
-            return None
+            if not from_video:
+                panel.show_import_status(
+                    "THE VIDEO'S SPEECH CAME OUT EMPTY — "
+                    f"THE DRAFT WAS NOT CHANGED · {tracking_note}"
+                )
+                return None
+            if not transcript_note:
+                transcript_note = (
+                    " · THE VIDEO'S SPEECH CAME OUT EMPTY — "
+                    "THE TRANSCRIPT IS EVIDENCE ONLY; CONTINUING "
+                    "WITH THE VIDEO ITSELF"
+                )
         from ..perception import coverage_report
 
         draft = build_draft(
             self.current_template,
             transcript,
-            advisor=self._draft_advisor(),
+            advisor=None if from_video else self._draft_advisor(),
             track_coverage=coverage,
             track_report=(
                 coverage_report(track) if track is not None else None
@@ -3279,8 +4138,13 @@ class MainWindow(QMainWindow):
         # the project's sealed media store and a Demonstration
         # record keeps the probe facts, the tracked motion, any
         # periodic measurement the track supports, and the words.
+        # The period is gated on the identity verdict computed
+        # above: a track that failed identity carries no period.
         periodic = None
-        if track is not None:
+        if (
+            track is not None
+            and (track_identity is None or track_identity["passed"])
+        ):
             try:
                 from ..perception import analyse_periodic
 
@@ -3297,8 +4161,29 @@ class MainWindow(QMainWindow):
                 }
             except ValueError:
                 periodic = None
+        # Practical identification (local only -- this sends
+        # nothing): the video's own words and motion propose a
+        # template, or say plainly they cannot tell. The proposal
+        # is recorded in the draft's warnings and in the
+        # demonstration record; the template the draft was built
+        # from is unchanged by it -- the teacher still confirms.
+        from ..identification import (
+            identification_warnings,
+            motion_from_track,
+            propose_template,
+        )
+
+        identification = propose_template(
+            transcript=transcript,
+            motion=motion_from_track(track, periodic),
+            period_s=(
+                periodic["mean_period_s"] if periodic is not None else None
+            ),
+        )
+        draft.warnings.extend(identification_warnings(identification))
         saved_note = ""
         episode_number = None
+        demo_record = None
         if self.current_project is not None:
             self.current_project.put_record(
                 "draft", "current", draft.to_dict()
@@ -3384,15 +4269,18 @@ class MainWindow(QMainWindow):
                 "fps": info.fps,
                 "has_audio": info.has_audio,
                 "track": (
-                    serialise_track(track)
+                    serialise_track(track, identity=track_identity)
                     if track is not None
                     else None
                 ),
+                "track_identity": track_identity,
                 "performer_track": performer_track,
+                "performer_identity": performer_identity,
                 "performer_attempted": bool(
                     getattr(self, "_performer_attempted", False)
                 ),
                 "periodic": periodic,
+                "identification": identification.to_dict(),
                 "transcript": {
                     "engine": transcript.engine,
                     "model": transcript.model,
@@ -3448,22 +4336,75 @@ class MainWindow(QMainWindow):
             "transcript_engine": transcript.engine,
             "steps": len(draft.steps),
             "periodic": periodic,
+            "identification": identification.to_dict(),
             "performer_coverage": (
                 performer_track.get("coverage")
                 if isinstance(performer_track, dict)
                 else None
             ),
         }
-        panel.show_import_status(
+        identification_note = (
+            "LOCAL IDENTIFICATION: "
+            + (
+                f"{identification.title.upper()} AT HIGH "
+                "CONFIDENCE"
+                if identification.status == "proposed"
+                else "CANNOT TELL ON THIS COMPUTER"
+            )
+            if from_video
+            else identification.plain()
+        )
+        import_status = (
             f"DEMONSTRATION IMPORTED — {len(draft.steps)} STEPS "
             f"DRAFTED FROM THE RECORDING · {tracking_note}"
-            f"{performer_note}{saved_note}"
+            f"{performer_note}{transcript_note} · "
+            f"{identification_note}{saved_note}"
             + (
                 f" · EPISODE {episode_number}"
                 if episode_number is not None
                 else ""
             )
         )
+        if from_video and demo_record is not None:
+            # The needful flow: local HIGH identification is
+            # applied with nothing sent; cannot-tell goes to the
+            # online analysis the teacher consented to by adding
+            # the video, and the outcome -- identified, generated
+            # (labelled), or a plain cannot-tell with the
+            # placeholder and video preserved -- is the status.
+            needful_draft, needful_status, _result = (
+                self._run_video_needful(
+                    self._stored_demonstration_media_path(demo_record)
+                    or path,
+                    self.current_project.get_record(
+                        "demonstration", "current"
+                    )
+                    or demo_record,
+                    transcript,
+                    local_proposal=identification,
+                )
+            )
+            if needful_draft is not None:
+                draft = needful_draft
+                self.last_import_report["steps"] = len(draft.steps)
+                self.last_import_report["template_name"] = (
+                    self.current_template_name
+                )
+            panel.show_import_status(
+                f"{import_status} · {needful_status}"
+            )
+            self.statusBar().showMessage(needful_status)
+        elif identification.status != "proposed":
+            # Library project: the import sent nothing. Offer the
+            # explicit tap that does.
+            panel.show_import_status(
+                f"{import_status} · NOTHING WAS SENT — TAP "
+                "'ASK MUSE TO BUILD FROM THIS VIDEO' TO SEND "
+                "SAMPLED FRAMES FOR ONLINE ANALYSIS AND BUILD "
+                "THE PRACTICAL"
+            )
+        else:
+            panel.show_import_status(import_status)
         self._refresh_replay_button()
         self._refresh_assisted_offer()
         self._run_checker(
@@ -3476,7 +4417,9 @@ class MainWindow(QMainWindow):
                 "transcript_engine": transcript.engine,
             },
         )
-        # Upload-to-robot: the created machine comes first.
+        # Upload-to-robot: the created machine comes first. A
+        # from-video import with no track stays on Author, where
+        # the identified / generated / cannot-tell status is.
         self._present_imported_machine(track)
         return draft
 
@@ -3663,9 +4606,10 @@ class MainWindow(QMainWindow):
         plain NOT SET UP and sync stays off. The real backend also
         needs a signed-in account (the synced documents live in
         that account's own space); signed out, the answer is a
-        plain NOT SIGNED IN and sync stays off. Turning it on sends
-        AND receives the current project's details (title +
-        template only -- metadata, never files)."""
+        plain NOT SIGNED IN and sync stays off. Turning it on
+        receives, then sends, the current project's details
+        (metadata only -- plus a generated practical's definition,
+        which has no library home; never files or video)."""
         from ..firebase_sync import FirestoreRestBackend
         from ..sync import SyncConfig
 
@@ -3716,20 +4660,29 @@ class MainWindow(QMainWindow):
         )
         self._sync_on = True
         panel.show_sync(True, "SYNC: ON")
+        # Receive before sending: a generated practical received
+        # into an awaiting-video project must not be overwritten
+        # by pushing the placeholder over it.
+        received = (
+            self.pull_sync_metadata()
+            if self.current_project is not None
+            else None
+        )
         pushed = self.push_sync_metadata()
         if (
             pushed is not None
             and pushed.status == "synced"
             and self.current_project is not None
         ):
-            received = self.pull_sync_metadata()
             if received is not None and received.status == "synced":
                 import time as _time
 
+                note = getattr(self, "_last_sync_pull_note", "")
                 panel.show_sync(
                     True,
                     "SYNC: ON — PROJECT DETAILS SENT — SYNCED "
-                    + _time.strftime("%H:%M"),
+                    + _time.strftime("%H:%M")
+                    + (f" — {note}" if note else ""),
                 )
             elif received is not None and received.status == "failed":
                 panel.show_sync(
@@ -3740,12 +4693,42 @@ class MainWindow(QMainWindow):
         return True
 
     def _project_sync_payload(self) -> dict:
+        """The synced project details. Library and awaiting-video
+        projects sync metadata only -- the library template is
+        named, never copied, and no file travels. A generated
+        practical has no library home, so its full definition,
+        provenance and payload version travel with the metadata:
+        sync must never silently lose the practical the video
+        built. The video itself still never travels."""
+        data = self.current_template_data or {}
+        generated = data.get("generated_practical")
+        if isinstance(generated, dict):
+            return {
+                "title": self.current_project.title,
+                "template_id": data.get("template_id", ""),
+                "template_name": self.current_template_name,
+                "template_kind": "generated",
+                "generated_definition_version": 1,
+                "generated_provenance": generated,
+                "template_data": data,
+                "sync_note": (
+                    "GENERATED PRACTICAL DEFINITION INCLUDED — "
+                    "THE VIDEO AND FILES STAY ON THIS COMPUTER"
+                ),
+            }
         return {
             "title": self.current_project.title,
-            "template_id": (self.current_template_data or {}).get(
-                "template_id", ""
-            ),
+            "template_id": data.get("template_id", ""),
             "template_name": self.current_template_name,
+            "template_kind": (
+                "awaiting_video"
+                if _is_awaiting_video_data(data)
+                else "library"
+            ),
+            "sync_note": (
+                "METADATA ONLY — NO PRACTICAL DEFINITION, VIDEO "
+                "OR FILE IS SENT"
+            ),
         }
 
     def push_sync_metadata(self):
@@ -3765,7 +4748,21 @@ class MainWindow(QMainWindow):
             self._project_sync_payload(),
         )
         if result.status == "synced":
-            panel.show_sync(True, "SYNC: ON — PROJECT DETAILS SENT")
+            generated = isinstance(
+                (self.current_template_data or {}).get(
+                    "generated_practical"
+                ),
+                dict,
+            )
+            panel.show_sync(
+                True,
+                "SYNC: ON — PROJECT DETAILS SENT"
+                + (
+                    " WITH THE GENERATED PRACTICAL DEFINITION"
+                    if generated
+                    else " (METADATA ONLY)"
+                ),
+            )
         elif result.status == "failed":
             detail = result.detail.removeprefix("backend error: ")
             panel.show_sync(
@@ -3778,14 +4775,106 @@ class MainWindow(QMainWindow):
         return result
 
     def pull_sync_metadata(self):
-        """Receive the current project's synced details. The shell
-        reports the outcome; the local project is never overwritten
-        by a pull -- sync carries the sharing index, local records
-        stay authoritative on this computer."""
+        """Receive the current project's synced details. Local
+        records stay authoritative, with one honest exception: a
+        received generated-practical definition is applied when
+        this project is still awaiting its video (or already
+        carries that same generated practical), so the practical
+        built from a video is never silently lost between
+        computers. A received definition never overwrites a
+        different local practical."""
+        self._last_sync_pull_note = ""
         if not self._sync_on or self.current_project is None:
             return None
-        result, _payload = self._metadata_sync.pull_metadata(
+        result, payload = self._metadata_sync.pull_metadata(
             "projects", self.current_project.project_id
+        )
+        if result.status != "synced" or not isinstance(payload, dict):
+            return result
+        data = payload.get("template_data")
+        generated = (
+            data.get("generated_practical")
+            if isinstance(data, dict)
+            else None
+        )
+        if payload.get("template_kind") != "generated" or not isinstance(
+            generated, dict
+        ):
+            return result
+        local_data = self.current_template_data or {}
+        same_generated = (
+            local_data.get("template_id")
+            == data.get("template_id")
+            and isinstance(
+                local_data.get("generated_practical"), dict
+            )
+        )
+        if not (
+            _is_awaiting_video_data(local_data) or same_generated
+        ):
+            self._last_sync_pull_note = (
+                "A GENERATED PRACTICAL WAS RECEIVED BUT NOT "
+                "APPLIED — THIS PROJECT ALREADY HAS A DIFFERENT "
+                "PRACTICAL"
+            )
+            return result
+        from ..narration import Transcript
+        from ..templates import template_from_data
+
+        try:
+            template = template_from_data(data)
+        except (ValueError, KeyError, TypeError):
+            self._last_sync_pull_note = (
+                "THE RECEIVED GENERATED PRACTICAL COULD NOT BE "
+                "READ — NOTHING WAS CHANGED"
+            )
+            return result
+        name = str(
+            payload.get("template_name")
+            or f"generated:{self.current_project.project_id}"
+        )
+        self._replace_template_record(
+            name,
+            data,
+            {
+                "generated": True,
+                "generated_practical": generated,
+                "received_via_sync": True,
+                "generated_definition_version": payload.get(
+                    "generated_definition_version", 1
+                ),
+            },
+        )
+        demo = self.current_project.get_record(
+            "demonstration", "current"
+        )
+        transcript = self._transcript_from_demo(demo)
+        existing_draft = self.current_project.get_record(
+            "draft", "current"
+        )
+        if same_generated and existing_draft is not None:
+            # Same generated practical re-received: keep the
+            # teacher's draft and approvals exactly as they are.
+            from ..structuring import AuthoringDraft
+
+            draft = AuthoringDraft.from_dict(existing_draft)
+            self.current_project.save()
+            self._set_current(
+                self.current_project, template, data, name
+            )
+            self.author_panel.load_draft(draft)
+        else:
+            draft = self._rebuild_draft_and_show(
+                template, data, name, transcript
+            )
+        label = str(generated.get("label", "")).strip()
+        self._last_sync_pull_note = (
+            "GENERATED PRACTICAL RECEIVED AND APPLIED"
+            + (f" — {label}" if label else "")
+        )
+        self.author_panel.show_import_status(
+            self._last_sync_pull_note
+            + f" — {len(draft.steps)} STEPS DRAFTED"
         )
         return result
 

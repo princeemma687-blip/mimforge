@@ -32,7 +32,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from .design import PLATFORM_ID, GantryDesign, GantryParameters
+from .design import (
+    PLATFORM_ID,
+    GantryDesign,
+    GantryParameters,
+    catalogue_end_effector,
+    is_generated_template,
+    template_has_no_suspended_load,
+    template_practical_key,
+)
 from .models import MachineDesign, MotionPrimitiveType, SafetyLimits
 
 __all__ = [
@@ -89,6 +97,9 @@ BASE_PRIMITIVES: tuple[MotionPrimitiveType, ...] = (
 _END_EFFECTOR_PRIMITIVES: tuple[tuple[str, MotionPrimitiveType], ...] = (
     ("grip", MotionPrimitiveType.GRASP),
     ("clamp", MotionPrimitiveType.GRASP),
+    ("mass_hanger", MotionPrimitiveType.GRASP),
+    ("mass hanger", MotionPrimitiveType.GRASP),
+    ("electromagnet", MotionPrimitiveType.GRASP),
     ("cut", MotionPrimitiveType.CUT),
     ("blade", MotionPrimitiveType.CUT),
     ("heat", MotionPrimitiveType.HEAT),
@@ -114,6 +125,39 @@ DEFAULT_END_EFFECTOR = "spool drum and release gate"
 #: plainly instead.
 NO_END_EFFECTOR = "none fitted"
 
+#: Library-practical end-effector fallbacks, used only when
+#: neither the caller nor the template hint declares one.
+#: The density and optics hints name their working hardware
+#: in prose but carry no ``end_effector`` field (the
+#: templates are another worker's to edit), so the manifest
+#: states the effector that prose describes, principled by
+#: practical key rather than guessed per call: the density
+#: carriage carries the spring balance in a clamp (the
+#: template's own apparatus: "clamp holds the spring balance
+#: vertically over the beaker"), and the optics
+#: pin-placement carriage sets P1-P4 with the platform's
+#: two-prong gripper. Any other practical keeps the existing
+#: behaviour -- no fallback is invented for it.
+_PRACTICAL_END_EFFECTOR_FALLBACK: dict[str, str] = {
+    "density": "clamp",
+    "optics": "two_prong_gripper",
+}
+
+#: Extra primitives catalogue modules earn the body, keyed by
+#: module name. Only modules that sense or hold earn one:
+#: an optical scale / gate or a tilt sensor reads, a load
+#: hanger grasps. Structural modules (uprights, carriage,
+#: spool drum) earn nothing beyond the base set, and a
+#: module outside the catalogue earns nothing at all.
+_MODULE_PRIMITIVES: dict[str, MotionPrimitiveType] = {
+    "optical_scale": MotionPrimitiveType.READ,
+    "optical_gate": MotionPrimitiveType.READ,
+    "tilt_sensor": MotionPrimitiveType.READ,
+    "sensor_bracket": MotionPrimitiveType.READ,
+    "load_hanger": MotionPrimitiveType.GRASP,
+    "mass_carriage": MotionPrimitiveType.TRANSLATE,
+}
+
 
 def _primitives_for_end_effector(end_effector: str) -> list[MotionPrimitiveType]:
     """The primitives this body can perform, from its end effector."""
@@ -121,6 +165,35 @@ def _primitives_for_end_effector(end_effector: str) -> list[MotionPrimitiveType]
     lowered = end_effector.lower()
     for word, primitive in _END_EFFECTOR_PRIMITIVES:
         if word in lowered and primitive not in found:
+            found.append(primitive)
+    return found
+
+
+def _hint_modules(template_data: Optional[dict]) -> list[str]:
+    """The design hint's catalogue modules, normalised."""
+    hint = (template_data or {}).get("machine_design_hint") or {}
+    modules = hint.get("modules") if isinstance(hint, dict) else None
+    if not isinstance(modules, (list, tuple)):
+        return []
+    return [
+        "_".join(str(module).strip().lower().replace("-", " ").split())
+        for module in modules
+        if isinstance(module, str) and module.strip()
+    ]
+
+
+def _capability_primitives(
+    end_effector: str, template_data: Optional[dict]
+) -> list[MotionPrimitiveType]:
+    """What the fitted hardware can do: the base platform
+    set, plus what the end effector earns, plus what the
+    hint's catalogue modules earn. This is the ceiling a
+    generated practical's step primitives are intersected
+    with -- steps cannot widen it."""
+    found = _primitives_for_end_effector(end_effector)
+    for module in _hint_modules(template_data):
+        primitive = _MODULE_PRIMITIVES.get(module)
+        if primitive is not None and primitive not in found:
             found.append(primitive)
     return found
 
@@ -423,11 +496,28 @@ def manifest_from_design(
     The end effector is the fitted hardware's, never the generic
     default when the caller knows better: an explicit
     ``end_effector`` wins, then a ``machine_design_hint`` that
-    declares one, then the design's own effectors (a
-    :class:`MachineDesign`'s list, or a built gantry's spool
-    drum + release gate), and only then the default. An explicit
-    end effector must be a non-empty string -- anything else is
-    refused, not silently replaced by the default.
+    declares one, then the density / optics fallback their
+    hint prose describes (clamp / two-prong gripper -- see
+    ``_PRACTICAL_END_EFFECTOR_FALLBACK``), then the design's
+    own effectors (a :class:`MachineDesign`'s list, or a built
+    gantry's spool drum + release gate), and only then the
+    default. An explicit end effector must be a non-empty
+    string -- anything else is refused, not silently replaced
+    by the default.
+
+    A generated practical's effector must be catalogue
+    hardware: a hint (or explicit) effector outside the
+    platform catalogue is not claimed as fitted -- the
+    manifest states "none fitted" instead of inventing a
+    part -- and its allowed primitives are the fitted
+    hardware's capability (base platform + effector +
+    catalogue modules) intersected with what its steps ask
+    for, so step wording can never widen the machine beyond
+    its hardware: a generated step that says "heat" on a
+    gripper machine stays uncommandable, and a task plan
+    asking for it is refused with reasons. Library templates
+    keep the existing union: their steps are the practical's
+    own verified vocabulary.
 
     ``include_suspended_load`` is False for a machine whose
     practical hangs no suspended load: when nothing declares an
@@ -435,8 +525,13 @@ def manifest_from_design(
     states "none fitted" instead of the spool default -- a Hooke
     or moments bench has no spool drum and release gate, so
     naming them would claim hardware the machine does not
-    carry. True (the default) keeps the pendulum machine and
-    every existing caller exactly as before.
+    carry. Density, optics and generated practicals hang no
+    suspended load by their own template data, so for those
+    the template wins over a generic caller flag (a mass
+    hanger or gripper does not reintroduce a spool) unless
+    the hint explicitly states the spool hardware. True (the
+    default) keeps the pendulum machine and every existing
+    caller exactly as before.
     """
     limits = limits or SafetyLimits()
     cap = limits.max_tool_speed_mm_s
@@ -454,11 +549,34 @@ def manifest_from_design(
         end_effector = end_effector.strip()
     params, platform_id, effector_names = _design_parameters(design)
     reach_mm, reach_note = _derive_reach(params)
+    generated = is_generated_template(template_data)
+    if template_has_no_suspended_load(template_data):
+        include_suspended_load = False
+    if generated and end_effector is not None:
+        # Catalogue hardware only: a generated practical must
+        # not claim an effector the platform does not carry.
+        catalogue = catalogue_end_effector(end_effector)
+        if catalogue is not None:
+            end_effector = catalogue
+        elif end_effector.strip().lower() != NO_END_EFFECTOR:
+            end_effector = NO_END_EFFECTOR
     if end_effector is None:
         hint = (template_data or {}).get("machine_design_hint") or {}
         hinted = hint.get("end_effector") if isinstance(hint, dict) else None
         if isinstance(hinted, str) and hinted.strip():
-            end_effector = hinted.strip()
+            if generated:
+                # An invalid hinted effector is dropped, not
+                # claimed; the generated fallback below states
+                # "none fitted" plainly.
+                end_effector = catalogue_end_effector(hinted)
+            else:
+                end_effector = hinted.strip()
+    if end_effector is None and not generated:
+        end_effector = _PRACTICAL_END_EFFECTOR_FALLBACK.get(
+            template_practical_key(template_data) or ""
+        )
+    if end_effector is None and generated and not include_suspended_load:
+        end_effector = NO_END_EFFECTOR
     if end_effector is None:
         if isinstance(design, GantryDesign) and design.parts:
             part_ids = {p.part_id for p in design.parts}
@@ -476,10 +594,18 @@ def manifest_from_design(
             end_effector = NO_END_EFFECTOR
         else:
             end_effector = DEFAULT_END_EFFECTOR
-    primitives = _primitives_for_end_effector(end_effector)
-    for primitive in _template_primitives(template_data):
-        if primitive not in primitives:
-            primitives.append(primitive)
+    primitives = _capability_primitives(end_effector, template_data)
+    if generated:
+        # Intersect, never widen: allowed is exactly the
+        # fitted hardware's capability. Step primitives inside
+        # it are commandable; step primitives outside it (a
+        # "heat" step on a gripper machine) stay uncommandable
+        # and task-plan validation refuses them by name.
+        pass
+    else:
+        for primitive in _template_primitives(template_data):
+            if primitive not in primitives:
+                primitives.append(primitive)
     return CapabilityManifest(
         platform_id=platform_id,
         reach_mm=reach_mm,

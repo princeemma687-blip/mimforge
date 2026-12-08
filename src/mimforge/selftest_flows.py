@@ -821,22 +821,60 @@ def _probe_library(results) -> None:
     and nothing else would notice). Every registered template must
     load from its bundled data; every template whose data declares
     the static verification shape must verify through it, from the
-    bundled data alone. Generic by construction: the probe reads
-    the registry and the templates' own declarations -- it names
-    no practical."""
+    bundled data alone. The bundled library is the five template
+    files (pendulum, Hooke, moments, density, optics -- density
+    and optics static-fit like Hooke and moments); the seven
+    known practicals' routing (those five plus titration and
+    electrolysis, whose template data is project data) and the
+    generated-practical route must also be present in the
+    bundle, or a frozen build would silently lose the demo,
+    inspector and variations for them."""
     try:
+        from .blueprint3d import (
+            _PRACTICAL_KEYS,
+            _TEMPLATE_KEYS,
+            practical_key_for_template,
+        )
         from .templates import (
             list_templates,
             load_template,
             load_template_data,
         )
+        from .variations import _BUILDERS
         from .verification import run_verification
 
         entries = list_templates()
         names = sorted(e["name"] for e in entries)
-        ok = len(entries) >= 3
+        expected_names = {
+            "pendulum", "hooke", "moments", "density", "optics",
+        }
+        ok = expected_names <= set(names)
         detail = f"{len(entries)} templates in bundle: {', '.join(names)}"
+        if not ok:
+            detail += (
+                "; missing bundled templates: "
+                + ", ".join(sorted(expected_names - set(names)))
+            )
+        known_keys = {
+            "pendulum", "hooke", "moments", "titration",
+            "electrolysis", "density", "optics",
+        }
+        routing_ok = (
+            set(_PRACTICAL_KEYS.values()) == known_keys
+            and set(_TEMPLATE_KEYS.values()) == known_keys
+            and set(_BUILDERS) == known_keys | {"generated"}
+            and practical_key_for_template(
+                {"generated_practical": {"built_from_video": True}}
+            )
+            == "generated"
+        )
+        detail += (
+            "; seven known practicals + generated routing: "
+            + ("present" if routing_ok else "MISSING")
+        )
+        ok = ok and routing_ok
         static_passed = 0
+        static_names: list[str] = []
         for entry in entries:
             data = load_template_data(entry["name"])
             spec = data.get("observation_spec") or {}
@@ -850,14 +888,25 @@ def _probe_library(results) -> None:
                 )
                 if outcome.passed and outcome.engine == "static-fit":
                     static_passed += 1
+                    static_names.append(entry["name"])
                 else:
                     ok = False
                     detail += (
                         f"; {entry['name']} static verification failed"
                     )
         detail += f"; static-shape templates verified: {static_passed}"
-        if static_passed < 1:
+        # Hooke, moments, density and optics are the static
+        # four; a bundle that lost density or optics (or their
+        # static declaration) must fail here, not on the
+        # teacher's machine.
+        if not {"hooke", "moments", "density", "optics"} <= set(
+            static_names
+        ):
             ok = False
+            detail += (
+                "; static templates present: "
+                + (", ".join(sorted(static_names)) or "none")
+            )
         results.append(("practicals library", ok, detail))
     except Exception as exc:  # noqa: BLE001
         results.append(

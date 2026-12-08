@@ -73,3 +73,19 @@ def test_packaging_doc_records_what_was_verified_where():
 def test_spec_is_windowed_only_on_windows():
     spec = (ROOT / "mimforge.spec").read_text(encoding="utf-8")
     assert 'WINDOWED = sys.platform == "win32"' in spec
+
+
+def test_spec_bundles_generated_practical_and_all_templates():
+    """The frozen bundle must carry the generated-practical
+    builder and every bundled template file (density and optics
+    included): the templates datas glob picks up every JSON in
+    the templates folder, and generated_practical is a named
+    hiddenimport like every other mimforge module."""
+    spec = (ROOT / "mimforge.spec").read_text(encoding="utf-8")
+    assert '"mimforge.generated_practical"' in spec
+    assert '"templates" / "*.json"' in spec
+    templates = ROOT / "src" / "mimforge" / "templates"
+    for name in ("pendulum", "hooke", "moments", "density", "optics"):
+        assert (templates / f"{name}.json").is_file(), name
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"*.json"' in pyproject  # package-data ships them too

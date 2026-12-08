@@ -1,0 +1,82 @@
+{
+  "clip": "fb_eze_pendulum_bench_trim.mp4",
+  "proposal": {
+    "band": "HIGH",
+    "confidence": 0.76,
+    "evidence": [
+      "The video analysis named the apparatus: retort stand; spiral spring; metre rule; slotted mass; inextensible thread; stopwatch.",
+      "The narration names no apparatus.",
+      "The narration counts 1 to 20 -- timing language.",
+      "No period was found in the tracked motion -- the motion is consistent with a static readings practical.",
+      "Refined by the video analysis of the sampled frames."
+    ],
+    "reason": "Hooke's law: determination of the spring constant from extension and load leads the next match by 0.23 at confidence 0.76.",
+    "scores": [
+      {
+        "apparatus": 0.8,
+        "combined": 0.76,
+        "matched_apparatus": [
+          "retort stand with clamp",
+          "spiral spring",
+          "slotted masses with hanger",
+          "metre rule"
+        ],
+        "motion": 0.6,
+        "template_id": "waec-physics-hooke-law",
+        "template_key": "hooke",
+        "title": "Hooke's law: determination of the spring constant from extension and load",
+        "transcript": 0.8,
+        "transcript_matched_apparatus": []
+      },
+      {
+        "apparatus": 0.5,
+        "combined": 0.532,
+        "matched_apparatus": [
+          "retort stand with clamp",
+          "thread",
+          "metre rule",
+          "stopwatch"
+        ],
+        "motion": 0.2,
+        "template_id": "waec-physics-simple-pendulum",
+        "template_key": "pendulum",
+        "title": "Simple pendulum: determination of g from period and length",
+        "transcript": 0.805,
+        "transcript_matched_apparatus": []
+      },
+      {
+        "apparatus": 0.5,
+        "combined": 0.515,
+        "matched_apparatus": [
+          "metre rule",
+          "known mass",
+          "unknown mass",
+          "thread loops"
+        ],
+        "motion": 0.6,
+        "template_id": "waec-physics-moments-metre-rule",
+        "template_key": "moments",
+        "title": "Principle of moments: mass of an object from a balanced metre rule",
+        "transcript": 0.483,
+        "transcript_matched_apparatus": []
+      }
+    ],
+    "status": "proposed",
+    "template_id": "waec-physics-hooke-law",
+    "template_key": "hooke",
+    "title": "Hooke's law: determination of the spring constant from extension and load",
+    "video_contributed_measurement": false,
+    "worker_apparatus": [
+      "retort stand",
+      "spiral spring",
+      "metre rule",
+      "slotted mass",
+      "inextensible thread",
+      "stopwatch"
+    ],
+    "worker_sequence": "Attach masses to thread between two vertical spiral springs, measure thread position h0 with metre rule, set mass into vertical oscillation and time oscillations with stopwatch",
+    "worker_status": "ok"
+  },
+  "source": "Muse /ai/analyse-video station, live call on the Stage D clip",
+  "worker_status": "ok"
+}

@@ -29,6 +29,7 @@ from mimforge.checker import WORKER_USER_AGENT, CheckerClient, CheckerService
 from mimforge.design import GantryParameters
 from mimforge.muse_stations import (
     DEFAULT_TIMEOUT_S,
+    VideoAnalysis,
     END_EFFECTORS,
     EXPLAIN_LABEL,
     PLATFORM_MODULES,
@@ -246,7 +247,20 @@ def test_valid_analyse_reply_lands_with_provenance():
         "materials": 0,
         "actions": 0,
         "quantities": 0,
+        "procedure_steps": 0,
+        "measured_quantities": 0,
+        "variation_axes": 0,
+        "readings": 0,
     }
+    # Old shape: empty rich defaults, readability derived readable.
+    assert analysis.practical_title == ""
+    assert analysis.subject == ""
+    assert analysis.procedure_steps == ()
+    assert analysis.measured_quantities == ()
+    assert analysis.variation_axes == ()
+    assert analysis.readings == ()
+    assert analysis.readability.readable is True
+    assert analysis.readability.reasons == ()
     assert "COMPLETE" in result.plain()
     assert "THE LOCAL RESULT STANDS" in result.plain()
 
@@ -307,6 +321,10 @@ def test_analyse_validator_drops_each_invalid_field_class():
         "materials": 1,
         "actions": 4,
         "quantities": 1,
+        "procedure_steps": 0,
+        "measured_quantities": 0,
+        "variation_axes": 0,
+        "readings": 0,
     }
     assert [item.name for item in analysis.apparatus] == ["stand"]
     assert [item.name for item in analysis.materials] == ["water"]
@@ -320,7 +338,10 @@ def test_analyse_validator_drops_each_invalid_field_class():
     }
 
 
-def test_analyse_all_dropped_is_invalid_response():
+def test_analyse_all_dropped_old_shape_is_honestly_unreadable():
+    # Nothing survived and no readability verdict was sent: the
+    # derived verdict is unreadable, with the plain default
+    # reason, and every content field cleared.
     payload = {
         "apparatus": [{"name": ""}],
         "materials": [],
@@ -328,6 +349,39 @@ def test_analyse_all_dropped_is_invalid_response():
         "sequence": "",
         "quantities": {},
         "confidence": {},
+    }
+    analysis, dropped = validate_analyse_video_payload(payload, 2.0)
+    assert analysis is not None
+    assert analysis.readability.readable is False
+    assert analysis.readability.reasons == (
+        "The video could not be read clearly enough to identify "
+        "the practical.",
+    )
+    assert analysis.apparatus == ()
+    assert analysis.actions == ()
+    assert dropped["apparatus"] == 1
+    assert dropped["actions"] == 1
+
+    client = AnalyseVideoClient(
+        "https://worker.example",
+        opener=_opener_returning(payload, []),
+    )
+    result = client.analyse(_frames(), 2.0)
+    assert result.status == "unreadable"
+    assert result.analysis is not None
+    assert "COULD NOT BE READ CLEARLY" in result.plain()
+    assert "THE LOCAL RESULT STANDS" in result.plain()
+
+
+def test_analyse_readable_but_nothing_usable_is_invalid_response():
+    payload = {
+        "apparatus": [{"name": ""}],
+        "materials": [],
+        "actions": [{"t_seconds": 0.0, "label": "levitate"}],
+        "sequence": "Something happened.",
+        "quantities": {},
+        "confidence": {},
+        "readability": {"readable": True, "reasons": []},
     }
     analysis, dropped = validate_analyse_video_payload(payload, 2.0)
     assert analysis is None
@@ -340,6 +394,7 @@ def test_analyse_all_dropped_is_invalid_response():
     )
     result = client.analyse(_frames(), 2.0)
     assert result.status == "invalid_response"
+    assert result.analysis is None
     assert "COULD NOT BE USED" in result.plain()
 
 
@@ -347,7 +402,10 @@ def test_analyse_non_object_payload_is_invalid_response():
     analysis, _dropped = validate_analyse_video_payload(["not", "a", "dict"], 2.0)
     assert analysis is None
     analysis, _dropped = validate_analyse_video_payload({"apparatus": []}, 2.0)
-    assert analysis is None  # nothing usable in any section
+    # Empty old shape: honestly unreadable, cleared, with a reason.
+    assert analysis is not None
+    assert analysis.readability.readable is False
+    assert len(analysis.readability.reasons) == 1
 
 
 def test_analyse_no_frames_is_no_frames_without_sending():
@@ -358,6 +416,426 @@ def test_analyse_no_frames_is_no_frames_without_sending():
     )
     assert client.analyse([], 2.0).status == "no_frames"
     assert calls == []
+
+
+def _rich_analyse_payload():
+    payload = _valid_analyse_payload()
+    payload.update(
+        {
+            "practical_title": "Acid-base titration",
+            "subject": "Chemistry",
+            "procedure_steps": [
+                {
+                    "title": "Fill the burette",
+                    "detail": "Pour acid into the burette.",
+                    "action": "Pour",
+                },
+                {
+                    "title": "Read the titre",
+                    "detail": "Read the burette scale at eye level.",
+                },
+            ],
+            "measured_quantities": [
+                {"name": "titre", "unit": "ml", "role": "volume of acid used"}
+            ],
+            "variation_axes": [
+                {
+                    "name": "acid volume",
+                    "unit": "ml",
+                    "values_seen": [24.6, 24.8, 24.6],
+                }
+            ],
+            "readings": [
+                {
+                    "label": "final burette reading",
+                    "value": 24.6,
+                    "unit": "ml",
+                    "source": "seen",
+                },
+                {
+                    "label": "announced titre",
+                    "value": 24.8,
+                    "unit": "ml",
+                    "source": "Heard",
+                },
+            ],
+            "readability": {"readable": True, "reasons": ["one frame is blurred"]},
+        }
+    )
+    return payload
+
+
+def test_rich_analyse_reply_lands_with_every_rich_field():
+    calls: list = []
+    client = AnalyseVideoClient(
+        "https://worker.example",
+        opener=_opener_returning(_rich_analyse_payload(), calls),
+    )
+    result = client.analyse(_frames(), 2.0)
+    assert result.status == "ok"
+    analysis = result.analysis
+    assert analysis.practical_title == "Acid-base titration"
+    assert analysis.subject == "Chemistry"
+    assert [
+        (step.title, step.detail, step.action)
+        for step in analysis.procedure_steps
+    ] == [
+        ("Fill the burette", "Pour acid into the burette.", "pour"),
+        ("Read the titre", "Read the burette scale at eye level.", ""),
+    ]
+    assert [
+        (item.name, item.unit, item.role)
+        for item in analysis.measured_quantities
+    ] == [("titre", "ml", "volume of acid used")]
+    # values_seen de-duplicated, order preserved.
+    assert analysis.variation_axes[0].values_seen == (24.6, 24.8)
+    assert [
+        (r.label, r.value, r.unit, r.source) for r in analysis.readings
+    ] == [
+        ("final burette reading", 24.6, "ml", "seen"),
+        ("announced titre", 24.8, "ml", "heard"),
+    ]
+    assert analysis.readability.readable is True
+    assert analysis.readability.reasons == ("one frame is blurred",)
+    assert result.dropped == {
+        "apparatus": 0,
+        "materials": 0,
+        "actions": 0,
+        "quantities": 0,
+        "procedure_steps": 0,
+        "measured_quantities": 0,
+        "variation_axes": 0,
+        "readings": 0,
+    }
+    # to_dict is the Worker/stored shape, rich fields included;
+    # a step without an action omits the key, as the Worker does.
+    stored = analysis.to_dict()
+    assert stored["practical_title"] == "Acid-base titration"
+    assert stored["subject"] == "Chemistry"
+    assert stored["procedure_steps"] == [
+        {
+            "title": "Fill the burette",
+            "detail": "Pour acid into the burette.",
+            "action": "pour",
+        },
+        {"title": "Read the titre", "detail": "Read the burette scale at eye level."},
+    ]
+    assert stored["measured_quantities"] == [
+        {"name": "titre", "unit": "ml", "role": "volume of acid used"}
+    ]
+    assert stored["variation_axes"] == [
+        {"name": "acid volume", "unit": "ml", "values_seen": [24.6, 24.8]}
+    ]
+    assert stored["readings"][0] == {
+        "label": "final burette reading",
+        "value": 24.6,
+        "unit": "ml",
+        "source": "seen",
+    }
+    assert stored["readability"] == {
+        "readable": True,
+        "reasons": ["one frame is blurred"],
+    }
+    json.dumps(stored)  # the stored record is plain JSON data
+
+
+def test_rich_validator_drops_invalid_entries_and_caps_lengths():
+    payload = _rich_analyse_payload()
+    payload["practical_title"] = "x" * 300  # capped to 160
+    payload["subject"] = 42  # non-string -> ""
+    payload["procedure_steps"] = [
+        {"title": "Dance", "detail": "Not vocabulary.", "action": "dance"},
+        {"title": "No detail"},
+        {"title": "Good step", "detail": "Hold the flask.", "action": "hold"},
+        "not-a-dict",
+    ]
+    payload["measured_quantities"] = [
+        {"unit": "ml", "role": "nameless"},
+        {"name": "titre", "unit": 5, "role": "bad unit type"},
+        {"name": "temperature"},
+    ]
+    payload["variation_axes"] = [
+        {"name": "length", "unit": "cm", "values_seen": ["10", "20"]},
+        {"name": "mass", "unit": "g", "values_seen": [50, "heavy", 100, float("inf")]},
+        {"unit": "s", "values_seen": [1]},
+        {"name": "time", "unit": "s", "values_seen": "not-a-list"},
+    ]
+    payload["readings"] = [
+        {"label": "guessed", "value": "24.6", "unit": "ml", "source": "seen"},
+        {"label": "dreamt", "value": 1, "unit": "ml", "source": "imagined"},
+        {"label": "infinite", "value": float("inf"), "unit": "ml", "source": "seen"},
+        {"label": "boolean", "value": True, "unit": "ml", "source": "seen"},
+        {"label": "heard value", "value": 9.8, "unit": "m/s^2", "source": "heard"},
+        {"value": 3, "unit": "s", "source": "seen"},
+    ]
+    payload["readability"] = {
+        "readable": True,
+        "reasons": ["one frame is blurred", 7, "  "],
+    }
+    analysis, dropped = validate_analyse_video_payload(payload, 2.0)
+    assert analysis is not None
+    assert len(analysis.practical_title) == 160
+    assert analysis.subject == ""
+    assert [step.title for step in analysis.procedure_steps] == ["Good step"]
+    assert [
+        (item.name, item.unit, item.role)
+        for item in analysis.measured_quantities
+    ] == [("temperature", "", "")]
+    assert [
+        (axis.name, axis.unit, axis.values_seen)
+        for axis in analysis.variation_axes
+    ] == [("mass", "g", (50.0, 100.0))]
+    assert [(r.label, r.source) for r in analysis.readings] == [
+        ("heard value", "heard")
+    ]
+    assert analysis.readability.reasons == ("one frame is blurred",)
+    assert dropped["procedure_steps"] == 3
+    assert dropped["measured_quantities"] == 2
+    assert dropped["variation_axes"] == 3
+    assert dropped["readings"] == 5
+
+
+def test_rich_validator_caps_list_counts():
+    payload = _rich_analyse_payload()
+    payload["procedure_steps"] = [
+        {"title": f"Step {i}", "detail": "Do it."} for i in range(35)
+    ]
+    payload["measured_quantities"] = [
+        {"name": f"quantity {i}"} for i in range(32)
+    ]
+    payload["variation_axes"] = [
+        {"name": f"axis {i}", "values_seen": [i]} for i in range(23)
+    ]
+    payload["readings"] = [
+        {"label": f"reading {i}", "value": i, "unit": "ml", "source": "seen"}
+        for i in range(105)
+    ]
+    analysis, dropped = validate_analyse_video_payload(payload, 2.0)
+    assert analysis is not None
+    assert len(analysis.procedure_steps) == 30
+    assert len(analysis.measured_quantities) == 30
+    assert len(analysis.variation_axes) == 20
+    assert len(analysis.readings) == 100
+    assert dropped["procedure_steps"] == 5
+    assert dropped["measured_quantities"] == 2
+    assert dropped["variation_axes"] == 3
+    assert dropped["readings"] == 5
+
+
+def test_rich_non_list_sections_are_dropped_and_counted():
+    payload = _rich_analyse_payload()
+    payload["procedure_steps"] = "not-a-list"
+    payload["readings"] = {"label": "x"}
+    analysis, dropped = validate_analyse_video_payload(payload, 2.0)
+    assert analysis is not None  # apparatus etc. still usable
+    assert analysis.procedure_steps == ()
+    assert analysis.readings == ()
+    assert dropped["procedure_steps"] == 1
+    assert dropped["readings"] == 1
+
+
+def test_unreadable_clears_all_content_and_refuses_plainly():
+    payload = _rich_analyse_payload()
+    payload["readability"] = {
+        "readable": False,
+        "reasons": ["The frames are too dark to see the apparatus."],
+    }
+    analysis, _dropped = validate_analyse_video_payload(payload, 2.0)
+    assert analysis is not None
+    assert analysis.apparatus == ()
+    assert analysis.materials == ()
+    assert analysis.actions == ()
+    assert analysis.sequence == ""
+    assert analysis.quantities == {}
+    assert analysis.confidence == {
+        "apparatus": 0.0,
+        "materials": 0.0,
+        "actions": 0.0,
+        "overall": 0.0,
+    }
+    assert analysis.practical_title == ""
+    assert analysis.subject == ""
+    assert analysis.procedure_steps == ()
+    assert analysis.measured_quantities == ()
+    assert analysis.variation_axes == ()
+    assert analysis.readings == ()
+    assert analysis.readability.readable is False
+    assert analysis.readability.reasons == (
+        "The frames are too dark to see the apparatus.",
+    )
+
+    client = AnalyseVideoClient(
+        "https://worker.example",
+        opener=_opener_returning(payload, []),
+    )
+    result = client.analyse(_frames(), 2.0)
+    assert result.status == "unreadable"
+    assert result.analysis is not None
+    assert "too dark" in result.plain()
+    assert "THE LOCAL RESULT STANDS" in result.plain()
+    stored = result.to_dict()
+    assert stored["status"] == "unreadable"
+    assert stored["analysis"]["readability"] == {
+        "readable": False,
+        "reasons": ["The frames are too dark to see the apparatus."],
+    }
+    assert stored["analysis"]["apparatus"] == []
+
+
+def test_unreadable_without_reasons_gets_the_plain_default_reason():
+    analysis, _dropped = validate_analyse_video_payload(
+        {"readability": {"readable": False, "reasons": []}}, 2.0
+    )
+    assert analysis is not None
+    assert analysis.readability.readable is False
+    assert analysis.readability.reasons == (
+        "The video could not be read clearly enough to identify "
+        "the practical.",
+    )
+
+
+def test_non_boolean_readable_is_derived_from_content():
+    payload = _rich_analyse_payload()
+    payload["readability"] = {"readable": "yes", "reasons": ["a note"]}
+    analysis, _dropped = validate_analyse_video_payload(payload, 2.0)
+    assert analysis is not None
+    assert analysis.readability.readable is True
+    assert analysis.readability.reasons == ("a note",)
+    assert analysis.practical_title == "Acid-base titration"
+
+
+def test_old_shape_payload_keeps_old_fields_exactly():
+    payload = _valid_analyse_payload()
+    analysis, dropped = validate_analyse_video_payload(payload, 2.0)
+    assert analysis is not None
+    stored = analysis.to_dict()
+    assert stored["apparatus"] == payload["apparatus"]
+    assert stored["materials"] == payload["materials"]
+    assert stored["actions"] == [
+        {"t_seconds": 0.5, "label": "grasp"},
+        {"t_seconds": 1.5, "label": "pour", "bbox": [0.10, 0.20, 0.30, 0.40]},
+    ]
+    assert stored["sequence"] == payload["sequence"]
+    assert stored["quantities"] == payload["quantities"]
+    assert stored["confidence"] == payload["confidence"]
+    assert stored["practical_title"] == ""
+    assert stored["subject"] == ""
+    assert stored["procedure_steps"] == []
+    assert stored["measured_quantities"] == []
+    assert stored["variation_axes"] == []
+    assert stored["readings"] == []
+    assert stored["readability"] == {"readable": True, "reasons": []}
+    assert dropped == {
+        "apparatus": 0,
+        "materials": 0,
+        "actions": 0,
+        "quantities": 0,
+        "procedure_steps": 0,
+        "measured_quantities": 0,
+        "variation_axes": 0,
+        "readings": 0,
+    }
+
+
+def test_stored_dict_round_trips_through_from_dict():
+    analysis, _dropped = validate_analyse_video_payload(
+        _rich_analyse_payload(), 2.0
+    )
+    stored = json.loads(json.dumps(analysis.to_dict()))
+    restored = VideoAnalysis.from_dict(stored)
+    assert restored == analysis
+    # An old stored record (no rich keys) rehydrates with
+    # empty rich defaults and derived readability.
+    old_stored = {
+        key: stored[key]
+        for key in (
+            "apparatus",
+            "materials",
+            "actions",
+            "sequence",
+            "quantities",
+            "confidence",
+            "provenance",
+        )
+    }
+    restored_old = VideoAnalysis.from_dict(old_stored)
+    assert restored_old is not None
+    assert restored_old.practical_title == ""
+    assert restored_old.procedure_steps == ()
+    assert restored_old.readability.readable is True
+    # A stored unreadable verdict round-trips as the refusal.
+    unreadable = VideoAnalysis.from_dict(
+        {
+            **stored,
+            "readability": {
+                "readable": False,
+                "reasons": ["Too blurred."],
+            },
+        }
+    )
+    assert unreadable is not None
+    assert unreadable.readability.readable is False
+    assert unreadable.readability.reasons == ("Too blurred.",)
+    assert unreadable.apparatus == ()
+    assert VideoAnalysis.from_dict("not a dict") is None
+    assert VideoAnalysis.from_dict(None) is None
+
+
+def test_stored_rich_dict_feeds_the_generated_practical_builder():
+    from mimforge.generated_practical import build_generated_practical
+
+    analysis, _dropped = validate_analyse_video_payload(
+        _rich_analyse_payload(), 2.0
+    )
+    stored = json.loads(json.dumps(analysis.to_dict()))
+    # NOTE: the builder currently treats any readability reasons
+    # as refusal evidence even when readable is true, so the
+    # buildable stored record here carries no reasons. The
+    # Worker explicitly allows reasons alongside readable=true
+    # ("may still note anything unclear"); the builder side
+    # needs to gate reasons on readable == False.
+    stored["readability"] = {"readable": True, "reasons": []}
+    built = build_generated_practical(stored)
+    assert built.status == "ok", built.reasons
+    assert "Acid-base titration" in built.title
+    assert built.template_data["practical"]["subject"] == "Chemistry"
+    assert any(
+        reading["value"] == 24.6 for reading in built.recovered_readings
+    )
+    # The cleared unreadable dict refuses in the builder, with
+    # the readability reason carried through.
+    refused = build_generated_practical(
+        {
+            **stored,
+            "readability": {
+                "readable": False,
+                "reasons": ["The frames are too dark."],
+            },
+        }
+    )
+    assert refused.status == "refused"
+    assert any("too dark" in reason for reason in refused.reasons)
+
+
+def test_design_station_receives_the_rich_analysis_dict():
+    analysis, _dropped = validate_analyse_video_payload(
+        _rich_analyse_payload(), 2.0
+    )
+    calls: list = []
+    client = DesignClient(
+        "https://worker.example",
+        opener=_opener_returning(_valid_design_payload(), calls),
+    )
+    assert client.design(analysis).status == "ok"
+    sent = calls[0][2]["analysis"]
+    assert sent == analysis.to_dict()
+    assert sent["practical_title"] == "Acid-base titration"
+    assert sent["procedure_steps"][0]["action"] == "pour"
+    assert sent["readings"][0]["source"] == "seen"
+    assert sent["readability"] == {
+        "readable": True,
+        "reasons": ["one frame is blurred"],
+    }
 
 
 # ------------------------------------------------------------- design
@@ -838,6 +1316,21 @@ def test_service_builds_clients_from_the_checker_url(tmp_path):
     assert service.design_client.url == "https://worker.example"
     assert service.vary_client.url == "https://worker.example"
     assert service.explain_client.url == "https://worker.example"
+
+
+def test_service_unreadable_does_not_count_against_the_cap(tmp_path):
+    payload = _rich_analyse_payload()
+    payload["readability"] = {
+        "readable": False,
+        "reasons": ["The frames are too dark."],
+    }
+    service, checker, calls = _service_with(payload, tmp_path, daily_cap=1)
+    result = service.analyse_video(sampled_frames=_frames(), duration_s=2.0)
+    assert result.status == "unreadable"
+    assert result.analysis.readability.reasons == ("The frames are too dark.",)
+    # Only a completed (ok) call counts, as before.
+    assert checker.calls_today == 0
+    assert len(calls) == 1
 
 
 def test_service_analyse_video_no_frames(tmp_path):

@@ -33,7 +33,14 @@ import html
 from dataclasses import dataclass, field
 
 from .bom import Bom, BomLine, PartsDB
-from .design import GantryParameters
+from .design import (
+    GantryParameters,
+    catalogue_end_effector,
+    explicit_suspended_load,
+    is_generated_template,
+    template_has_no_suspended_load,
+    template_practical_key,
+)
 from .manifest import DEFAULT_END_EFFECTOR
 
 __all__ = [
@@ -127,8 +134,17 @@ def _line_for(bom: Bom, db: PartsDB, *, cad: str = "", consumable: str = "") -> 
 
 
 def _apparatus_line_for(bom: Bom, db: PartsDB, key: str) -> BomLine | None:
-    """The tier's BOM line pricing one apparatus item, by key."""
+    """The tier's BOM line pricing one apparatus item, by key.
+    The line's own apparatus key wins (an unpriced generated
+    line has no parts-DB entry); the DB is the fallback for
+    lines built before the key travelled on the line. An
+    unpriced line never names a node: its price-to-confirm
+    wording is not a part name."""
     for line in bom.lines:
+        if line.is_unpriced:
+            continue
+        if line.apparatus_key == key:
+            return line
         part = db.parts.get(line.part_id)
         if part is not None and part.apparatus_key == key:
             return line
@@ -183,23 +199,109 @@ _PRACTICAL_RUNS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
          "power"),
         ("current_control", "controller", "current feedback", "signal"),
     ),
+    "lowering_carriage": (
+        ("carriage", "lowering_carriage",
+         "mechanical — the lowering carriage rides the carriage",
+         "mechanical"),
+        ("controller", "lowering_carriage",
+         "lower / raise command — immersion depth", "signal"),
+    ),
+    "balance_reader": (
+        ("balance_reader", "controller",
+         "spring-balance pointer reading", "signal"),
+    ),
+    "camera": (
+        ("camera", "controller",
+         "marker-disc position signal", "signal"),
+    ),
+    "pin_placement_carriage": (
+        ("carriage", "pin_placement_carriage",
+         "mechanical — the pin carriage rides the carriage",
+         "mechanical"),
+        ("controller", "pin_placement_carriage",
+         "pin position command — P1 to P4", "signal"),
+    ),
+    "overhead_camera": (
+        ("overhead_camera", "controller",
+         "pin-hole and outline signal", "signal"),
+    ),
+    "end_effector": (
+        ("carriage", "end_effector",
+         "mechanical — the effector rides the carriage",
+         "mechanical"),
+        ("controller", "end_effector", "effector command", "signal"),
+    ),
 }
 
 # The spool set's slots on the 100 x 70 canvas: practical nodes
-# take the same three places, so a practical schematic keeps the
-# core layout and never overlaps the core nodes.
+# take the same places first, so a practical schematic keeps the
+# core layout and never overlaps the core nodes. The later
+# slots are the canvas's other free places, for a practical
+# with more of its own hardware (density's three nodes, a
+# generated effector beside its camera, or an explicitly
+# stated spool set beside practical nodes).
 _PRACTICAL_SLOTS: tuple[tuple[float, float, float, float], ...] = (
     (74.0, 26.0, 22.0, 12.0),
     (74.0, 48.0, 22.0, 12.0),
     (47.0, 52.0, 17.0, 12.0),
+    (23.0, 52.0, 17.0, 12.0),
+    (2.0, 52.0, 15.0, 12.0),
+    (2.0, 4.0, 15.0, 12.0),
 )
 
+#: Catalogue end-effector labels for a generated practical's
+#: wiring node. Only catalogue hardware is ever drawn; an
+#: effector outside the catalogue gets no node, exactly as
+#: the manifest refuses to claim it.
+_EFFECTOR_LABELS: dict[str, str] = {
+    "two_prong_gripper": "TWO-PRONG GRIPPER",
+    "electromagnet": "ELECTROMAGNET",
+    "servo_gate": "SERVO GATE",
+    "mass_hanger": "MASS HANGER",
+    "clamp": "CLAMP",
+}
 
-def _practical_nodes(template_data: dict | None) -> list[tuple[str, str, str, str]]:
+#: Functional catalogue modules that can stand as a generated
+#: machine's working node when no catalogue effector is
+#: stated, with their plain-words details. Structural
+#: modules (uprights, beam, feet) are already core nodes and
+#: never reappear here.
+_MODULE_NODES: dict[str, tuple[str, str]] = {
+    "load_hanger": ("LOAD HANGER", "motorised load hanger from the design"),
+    "mass_carriage": (
+        "MASS CARRIAGE", "motorised mass carriage from the design",
+    ),
+    "optical_scale": ("OPTICAL SCALE", "optical scale from the design"),
+    "optical_gate": ("OPTICAL GATE", "optical timing gate from the design"),
+    "tilt_sensor": ("TILT SENSOR", "tilt sensor from the design"),
+    "length_adjust": (
+        "LENGTH ADJUST", "motorised length adjustment from the design",
+    ),
+    "pivot": ("KNIFE-EDGE PIVOT", "knife-edge pivot from the design"),
+}
+
+
+def _practical_nodes(
+    template_data: dict | None,
+    end_effector: str | None = None,
+) -> list[tuple[str, str, str, str]]:
     """The practical's own wiring nodes, from its control panel
     and design hint -- (role, label, detail, apparatus key).
     Empty for a template that describes no practical hardware
-    of its own: such a machine keeps the spool set."""
+    of its own: such a machine keeps the spool set.
+
+    The words read are the hint's own: its control panel, its
+    description, its per-tier BOM descriptions (where the
+    density lowering carriage and camera, and the optics
+    overhead camera, are stated), and the apparatus names.
+    A node is drawn only for hardware those words name --
+    density's lowering carriage, balance reader and camera;
+    optics' pin-placement carriage and overhead camera; a
+    generated practical's catalogue end effector (or, failing
+    that, a functional catalogue module) from its hint, with
+    its source stated in the detail. Nothing is invented for
+    a practical whose hint never mentions it, and an effector
+    outside the catalogue gets no node."""
     template_data = template_data if isinstance(template_data, dict) else {}
     hint = template_data.get("machine_design_hint", {}) or {}
     if not isinstance(hint, dict):
@@ -214,11 +316,107 @@ def _practical_nodes(template_data: dict | None) -> list[tuple[str, str, str, st
     description = hint.get("description", "")
     if isinstance(description, str):
         words.append(description.lower())
+    for tier_row in hint.get("bom_tiers") or []:
+        if isinstance(tier_row, dict) and isinstance(
+            tier_row.get("description"), str
+        ):
+            words.append(tier_row["description"].lower())
+    practical = template_data.get("practical") or {}
+    if isinstance(practical, dict):
+        for item in practical.get("apparatus") or []:
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                words.append(item["name"].lower())
     text = " | ".join(words)
+    key = template_practical_key(template_data)
     found: list[tuple[str, str, str, str]] = []
-    for keyword, role, label, detail, key in _PRACTICAL_NODE_RULES:
-        if keyword in text and all(r != role for r, _, _, _ in found):
-            found.append((role, label, detail, key))
+
+    def add(role: str, label: str, detail: str, apparatus_key: str = ""):
+        if all(existing != role for existing, _, _, _ in found):
+            found.append((role, label, detail, apparatus_key))
+
+    # Density: the carriage lowers the balance and solid into
+    # the beakers, the balance pointer is read optically, and
+    # a phone/webcam camera reads the marker disc. Each node
+    # is one the hint states; the camera is scoped to density
+    # so a marker disc elsewhere does not invent one here.
+    if "lowering carriage" in text or (
+        key == "density" and "lower into" in text
+    ):
+        add(
+            "lowering_carriage", "LOWERING CARRIAGE",
+            "carries the spring balance and solid; lowers it "
+            "into the beaker without touching the sides",
+        )
+    if "spring balance" in text and (
+        "balance reading" in text
+        or "balance pointer" in text
+        or "reads the balance" in text
+        or "reading the balance" in text
+    ):
+        add(
+            "balance_reader", "BALANCE READER",
+            "optical scale reading the spring-balance pointer",
+            "spring balance",
+        )
+    if key == "density" and ("webcam" in text or "camera" in text):
+        add(
+            "camera", "CAMERA",
+            "phone/webcam reading the marker disc position",
+        )
+    # Optics: the pin-placement carriage sets P1-P4 and the
+    # overhead camera reads the pin holes and outline. A
+    # generated hint that states an overhead camera in its
+    # tier descriptions gets the same node, teacher to
+    # confirm, beside its effector node below.
+    if (
+        "pin-placement" in text
+        or "pin placement" in text
+        or "place pins" in text
+    ):
+        add(
+            "pin_placement_carriage", "PIN-PLACEMENT CARRIAGE",
+            "sets the four optical pins P1-P4 around the glass block",
+            "optical pins",
+        )
+    if "overhead camera" in text:
+        add(
+            "overhead_camera", "OVERHEAD CAMERA",
+            "reads the pin holes, outline and ray lines from above"
+            if key == "optics"
+            else "overhead camera from the design hint — teacher to confirm",
+        )
+    for keyword, role, label, detail, apparatus_key in _PRACTICAL_NODE_RULES:
+        if keyword in text:
+            add(role, label, detail, apparatus_key)
+    if is_generated_template(template_data):
+        effector = catalogue_end_effector(end_effector) or (
+            catalogue_end_effector(hint.get("end_effector"))
+        )
+        modules = [
+            "_".join(str(module).strip().lower().replace("-", " ").split())
+            for module in (hint.get("modules") or [])
+            if isinstance(module, str) and module.strip()
+        ]
+        if effector is not None:
+            source = str(hint.get("end_effector_source") or "")
+            if source == "design":
+                detail = "catalogue end effector from the supplied design"
+            elif source:
+                detail = (
+                    "platform-default catalogue end effector — "
+                    "teacher to confirm"
+                )
+            else:
+                detail = "catalogue end effector from the design hint"
+            if modules:
+                detail += "; modules: " + ", ".join(modules[:4])
+            add("end_effector", _EFFECTOR_LABELS[effector], detail)
+        else:
+            for module in modules:
+                node = _MODULE_NODES.get(module)
+                if node is not None:
+                    add("end_effector", node[0], node[1])
+                    break
     return found
 
 
@@ -236,13 +434,22 @@ def build_wiring_diagram(
     parameters, so the schematic follows the design. The
     practical's own nodes come from its template -- the control
     panel and design hint name the hardware (a burette servo
-    gate, an endpoint camera, a DC supply), and the spool drum,
-    release gate and timing sensor appear only on a machine
-    that actually carries them: a template with practical nodes
-    of its own, an end effector other than the spool default,
-    or a practical with no suspended load never shows the
-    spool set -- a Hooke bench's wiring must not name a
-    pendulum release mechanism its machine does not carry."""
+    gate, an endpoint camera, a DC supply, density's lowering
+    carriage / balance reader / camera, optics' pin-placement
+    carriage / overhead camera, a generated practical's
+    catalogue end effector), and the spool drum, release gate
+    and timing sensor appear only on a machine that actually
+    carries them: a template with practical nodes of its own,
+    an end effector other than the spool default, or a
+    practical with no suspended load never shows the spool
+    set -- a Hooke, density, optics or generated bench's
+    wiring must not name a pendulum release mechanism its
+    machine does not carry, and a mass hanger or gripper
+    effector does not reintroduce one. The one exception is
+    explicit: a hint that states the spool drum / release
+    gate among its modules wires the spool set beside the
+    practical nodes, because that machine was designed with
+    a suspended load."""
     from .blueprint3d import includes_suspended_load
 
     db = db if db is not None else PartsDB()
@@ -282,13 +489,19 @@ def build_wiring_diagram(
         WireRun("limits", "controller", "travel-end signals", "signal"),
         WireRun("controller", "carriage", "drive + position", "signal"),
     ]
-    practical = _practical_nodes(template_data)
+    practical = _practical_nodes(template_data, end_effector)
+    explicit_spool = explicit_suspended_load(template_data)
     spool_set = (
         not practical
-        and includes_suspended_load(template_data)
+        and not template_has_no_suspended_load(template_data)
+        and (
+            explicit_spool
+            or includes_suspended_load(template_data)
+        )
         and (
             end_effector is None
             or end_effector == DEFAULT_END_EFFECTOR
+            or explicit_spool
         )
     )
     if spool_set:
@@ -307,19 +520,54 @@ def build_wiring_diagram(
             WireRun("sensor", "controller", "timing pulses", "signal"),
         ]
     else:
+        placed = list(practical)
+        if explicit_spool:
+            # The hint explicitly states the spool hardware:
+            # wire it beside the practical nodes rather than
+            # dropping stated hardware from the schematic.
+            placed += [
+                ("spool", "SPOOL DRUM", "spool drum", ""),
+                ("release", "RELEASE ACTUATOR",
+                 "release gate actuator", ""),
+                ("sensor", "TIMING SENSOR", "timing sensor", ""),
+            ]
+        spool_details = {
+            "spool": detail(spool, "spool drum"),
+            "release": detail(release, "release gate actuator"),
+            "sensor": detail(sensor, "timing sensor"),
+        }
         for (role, label, plain_detail, key), (x, y, w, h) in zip(
-            practical, _PRACTICAL_SLOTS
+            placed, _PRACTICAL_SLOTS
         ):
             line = (
                 _apparatus_line_for(bom, db, key) if key else None
             )
-            nodes.append(
-                WireNode(role, label, detail(line, plain_detail), x, y, w, h)
+            node_detail = spool_details.get(
+                role, detail(line, plain_detail)
             )
-        for role, _, _, _ in practical:
+            nodes.append(
+                WireNode(role, label, node_detail, x, y, w, h)
+            )
+        spool_runs = {
+            "spool": (
+                ("carriage", "spool",
+                 "mechanical — the drum rides the carriage",
+                 "mechanical"),
+            ),
+            "release": (
+                ("controller", "release", "release command", "signal"),
+            ),
+            "sensor": (
+                ("sensor", "controller", "timing pulses", "signal"),
+            ),
+        }
+        for role, _, _, _ in placed[: len(_PRACTICAL_SLOTS)]:
             for run in _PRACTICAL_RUNS.get(
                 role,
-                (("controller", role, "control signal", "signal"),),
+                spool_runs.get(
+                    role,
+                    (("controller", role, "control signal", "signal"),),
+                ),
             ):
                 runs.append(WireRun(*run))
     notes = [
@@ -377,22 +625,42 @@ class PanelLayout:
 
 
 def _control_kind(name: str) -> str:
-    """The kind of one control from the template's list -- the
-    same keyword reading ``codegen`` gives the same list, so the
-    drawn panel and the generated panel agree."""
+    """The kind of one control from the template's list, by
+    the action its name states: a selector chooses, a button
+    acts (release, weigh, lower, place pins, run / next step,
+    teacher confirm), a readout shows (a balance or extension
+    reading, a camera view, a live count), and table / graph
+    / stop keep their kinds. An action control drawn as a
+    plain label would misstate the panel -- the density
+    "lower into water" and optics "place pins" controls are
+    buttons the operator presses, and "balance reading" /
+    "camera view" are readouts, not captions."""
     key = name.lower()
     if "selector" in key:
         return "selector"
-    if "release" in key:
-        return "button"
     if "stop" in key:
         return "estop"
-    if "count" in key or "time" in key or "live" in key:
-        return "readout"
     if "table" in key:
         return "table"
     if "graph" in key:
         return "graph"
+    if (
+        "count" in key
+        or "time" in key
+        or "live" in key
+        or "reading" in key
+        or "camera view" in key
+        or "view" in key
+    ):
+        return "readout"
+    if any(
+        word in key
+        for word in (
+            "release", "weigh", "lower", "place", "run step",
+            "next step", "confirm", "apply", "slide",
+        )
+    ):
+        return "button"
     return "label"
 
 

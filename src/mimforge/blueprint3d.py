@@ -61,6 +61,8 @@ __all__ = [
     "inspector_compute",
     "inspector_spec_for_template",
     "INSPECTOR_SCRIPT",
+    "is_generated_template",
+    "practical_key_for_template",
     "robot_base_footprint_mm",
     "robot_face_azimuth_rad",
     "scene_spec_from_params",
@@ -367,6 +369,8 @@ _PRACTICAL_KEYS = {
     "waec-physics-pendulum-g": "pendulum",
     "titration-acid-base": "titration",
     "electrolysis-copper-sulfate": "electrolysis",
+    "waec-physics-density-upthrust": "density",
+    "waec-physics-optics-glass-block": "optics",
 }
 _TEMPLATE_KEYS = {
     "waec-physics-hooke-law": "hooke",
@@ -374,6 +378,8 @@ _TEMPLATE_KEYS = {
     "waec-physics-simple-pendulum": "pendulum",
     "proof-chemistry-titration": "titration",
     "proof-chemistry-electrolysis": "electrolysis",
+    "waec-physics-density-upthrust": "density",
+    "waec-physics-optics-glass-block": "optics",
 }
 
 #: The working extension limit for a Hooke demo/inspector, in
@@ -387,14 +393,74 @@ _FARADAY_C_PER_MOL = 96485.0
 _COPPER_MOLAR_MASS_G = 63.5
 _COPPER_ELECTRONS = 2
 
+#: The density inspector's held weight in air, in N: the
+#: worked S3 (slotted mass) row -- the solid the scene itself
+#: hangs in the beaker. The solid/liquid relative-density
+#: axes vary around that row, so the defaults reproduce it
+#: exactly (Wa 3.90, Ww 3.40, WL 3.50 N).
+_DENSITY_WORKED_WEIGHT_AIR_N = 3.90
+_DENSITY_WORKED_SOLID_RD = 7.8
+_DENSITY_WORKED_LIQUID_RD = 0.8
+
+#: The optics inspector's worked refractive index (the
+#: template's worked result) and the incidence angle the
+#: scene's pins are placed for.
+_OPTICS_WORKED_N = 1.50
+_OPTICS_WORKED_I_DEG = 60.0
+
+#: The generated inspector's machine-only limits: the
+#: controller speed cap (``SafetyLimits`` default, mm/s --
+#: the inspector never offers a speed above it) and the
+#: nominal carriage travel allowance per generated step, in
+#: mm, that the cycle estimate is built from. The estimate
+#: is a machine plan, stated as such, never a practical
+#: result.
+_GENERATED_SPEED_CAP_MM_S = 250.0
+_GENERATED_STEP_TRAVEL_MM = 200.0
+
+
+def is_generated_template(template_data) -> bool:
+    """Whether this template was generated from a video.
+
+    The generated builder stamps ``generated_practical``
+    metadata with ``built_from_video`` and gives both the
+    template and practical ``generated-*`` ids. Any one of
+    those marks is enough: a generated practical must never
+    fall through to a library practical's machinery (above
+    all, never to the pendulum's spool, release gate and
+    suspension) just because one mark was lost in transit.
+    """
+    if not isinstance(template_data, dict):
+        return False
+    metadata = template_data.get("generated_practical")
+    if isinstance(metadata, dict) and metadata.get("built_from_video"):
+        return True
+    if str(template_data.get("template_id", "") or "").startswith(
+        "generated-"
+    ):
+        return True
+    practical = template_data.get("practical")
+    if isinstance(practical, dict) and str(
+        practical.get("id", "") or ""
+    ).startswith("generated-"):
+        return True
+    return False
+
 
 def practical_key_for_template(template_data) -> str | None:
-    """The demo/inspector key for one template's data, or None
-    when the template is not one of the five known practicals
-    (an unknown template gets no demo and no inspector --
-    nothing is invented for it)."""
+    """The demo/inspector key for one template's data.
+
+    One of the seven known library practicals, ``"generated"``
+    for a practical generated from a video, or None for a
+    template that is neither (an unknown non-generated
+    template gets no demo and no inspector -- nothing is
+    invented for it). Generated wins over any library id the
+    data might also carry: its machinery is the generic
+    generated machinery, never a library practical's."""
     if not isinstance(template_data, dict):
         return None
+    if is_generated_template(template_data):
+        return "generated"
     practical = template_data.get("practical", {}) or {}
     if isinstance(practical, dict):
         key = _PRACTICAL_KEYS.get(str(practical.get("id", "") or ""))
@@ -405,21 +471,53 @@ def practical_key_for_template(template_data) -> str | None:
     )
 
 
+def _explicit_suspended_load_flag(template_data) -> bool | None:
+    """An explicit suspended-load flag in the template data,
+    or None when the template does not state one. Checked on
+    the template itself, its machine hint and its generated
+    metadata, under the spellings those blocks use."""
+    if not isinstance(template_data, dict):
+        return None
+    blocks = [
+        template_data,
+        template_data.get("machine_design_hint"),
+        template_data.get("generated_practical"),
+    ]
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        for name in (
+            "includes_suspended_load",
+            "suspended_load",
+            "has_suspended_load",
+        ):
+            value = block.get(name)
+            if isinstance(value, bool):
+                return value
+    return None
+
+
 def includes_suspended_load(template_data) -> bool:
     """Whether this template's machine hangs a suspended
     load: True for the pendulum and for any template that is
-    not one of the five known practicals -- the generic
-    gantry IS a pendulum-style machine, and an unknown caller
-    keeps exactly what it had. False for Hooke, moments,
-    titration and electrolysis, whose own apparatus is the
-    load at the working point: a Hooke bench must not carry a
-    pendulum bob on a string beside its spring, and a
-    titration bench must not carry a spool drum and release
-    gate. The pendulum keeps all four parts; the other four
-    lose the suspension line, the suspended mass, the spool
-    drum and the release gate -- in the scene, the CAD, the
-    BOM, the build steps, the wiring and the pictures alike,
-    because every one of those derives from this one answer."""
+    not one of the seven known practicals and not generated
+    -- the generic gantry IS a pendulum-style machine, and an
+    unknown legacy caller keeps exactly what it had. False
+    for Hooke, moments, titration, electrolysis, density and
+    optics, whose own apparatus is the load at the working
+    point, and False for a generated practical, which must
+    never inherit the pendulum's spool drum, release gate or
+    suspension. The one override is an explicit template
+    flag stating a suspended load (or stating none): the
+    template's own declaration wins. The pendulum keeps all
+    four parts; the others lose the suspension line, the
+    suspended mass, the spool drum and the release gate --
+    in the scene, the CAD, the BOM, the build steps, the
+    wiring and the pictures alike, because every one of
+    those derives from this one answer."""
+    explicit = _explicit_suspended_load_flag(template_data)
+    if explicit is not None:
+        return explicit
     key = practical_key_for_template(template_data)
     return key is None or key == "pendulum"
 
@@ -922,12 +1020,521 @@ def _demo_pendulum(template_data: dict, spec: dict) -> dict | None:
     }
 
 
+def _worked_row(template_data: dict, *required: str) -> dict | None:
+    """The first observation row carrying every required
+    numeric field, or None."""
+    rows = ((template_data.get("observation_spec") or {}).get("rows") or [])
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if all(
+            isinstance(row.get(name), (int, float))
+            and not isinstance(row.get(name), bool)
+            for name in required
+        ):
+            return row
+    return None
+
+
+def _demo_density(template_data: dict, spec: dict) -> dict | None:
+    # The scene hangs solid S3 (the slotted mass) in the water
+    # beaker, so the demo runs that worked row when the
+    # template carries it, else the first complete row. Every
+    # readout is that row's own numbers.
+    rows = ((template_data.get("observation_spec") or {}).get("rows") or [])
+    row = next(
+        (
+            r for r in rows
+            if isinstance(r, dict)
+            and "S3" in str(r.get("solid", ""))
+            and isinstance(r.get("weight_air_N"), (int, float))
+        ),
+        None,
+    ) or _worked_row(
+        template_data,
+        "weight_air_N", "weight_water_N", "weight_liquid_N",
+    )
+    if row is None:
+        return None
+    balance = _spec_part(spec, "Spring balance")
+    thread = _spec_part(spec, "Thread")
+    marker = _spec_part(spec, "Marker disc")
+    solid = next(
+        (
+            p for p in spec.get("apparatus_parts", [])
+            if "solid" in str(p.get("name", "")).lower()
+            or "slotted mass" in str(p.get("name", "")).lower()
+        ),
+        None,
+    )
+    beaker_water = _spec_part(spec, "Beaker of water")
+    water = _spec_part(spec, "Water")
+    beaker_liquid = _spec_part(spec, "Beaker of liquid L")
+    liquid = _spec_part(spec, "Liquid L")
+    if None in (
+        balance, thread, marker, solid,
+        beaker_water, water, beaker_liquid, liquid,
+    ):
+        return None
+    wa = float(row["weight_air_N"])
+    ww = float(row["weight_water_N"])
+    wl = float(row["weight_liquid_N"])
+    u_w = float(row.get("upthrust_water_N", wa - ww))
+    u_l = float(row.get("upthrust_liquid_N", wa - wl))
+    rd_solid = float(
+        row.get("relative_density_solid", wa / u_w if u_w else 0.0)
+    )
+    rd_liquid = float(
+        row.get(
+            "relative_density_liquid_row",
+            u_l / u_w if u_w else 0.0,
+        )
+    )
+    solid_name = str(row.get("solid", "solid"))
+    working = [float(v) for v in spec["robot_pose"]["target_mm"]]
+    assembly = [balance, thread, marker, solid]
+    base = {
+        p["name"]: [float(v) for v in p["position_mm"]]
+        for p in assembly + [beaker_water, water, beaker_liquid, liquid]
+    }
+    # The hanging assembly -- balance, thread, marker disc and
+    # solid -- rises and lowers as one piece, so the thread
+    # length and the marker's place on it never change; the
+    # beakers slide on the bench to swap which liquid sits
+    # under the solid. The lift clears the beaker rim from
+    # the immersed rest state the scene opens in.
+    lift_mm = 140.0
+
+    def state(dz: float, swapped: bool):
+        moves = {}
+        for part in assembly:
+            pos = base[part["name"]]
+            moves[part["name"]] = {
+                "position_mm": [pos[0], pos[1], pos[2] + dz]
+            }
+        water_x = base[beaker_liquid["name"]][0] if swapped else (
+            base[beaker_water["name"]][0]
+        )
+        liquid_x = base[beaker_water["name"]][0] if swapped else (
+            base[beaker_liquid["name"]][0]
+        )
+        for part, x in (
+            (beaker_water, water_x), (water, water_x),
+            (beaker_liquid, liquid_x), (liquid, liquid_x),
+        ):
+            pos = base[part["name"]]
+            moves[part["name"]] = {
+                "position_mm": [x, pos[1], pos[2]]
+            }
+        hand = [working[0], working[1], working[2] + dz]
+        return moves, hand
+
+    def readouts(state_name: str, **extra: str) -> dict:
+        out = {"RUN STATE": state_name, "Wa": f"{wa:.2f} N"}
+        out.update(extra)
+        return out
+
+    steps = []
+    moves, hand = state(lift_mm, False)
+    steps.append(_step(
+        f"WEIGH {solid_name.upper()} IN AIR — BALANCE AT REST",
+        1800, readouts("WEIGHING IN AIR"), moves, hand,
+    ))
+    moves, hand = state(0.0, False)
+    steps.append(_step(
+        "LOWERING THE SOLID INTO THE WATER — FULLY IMMERSED, "
+        "TOUCHING NEITHER SIDE NOR BOTTOM",
+        1800,
+        readouts("LOWERING INTO WATER", Ww=f"{ww:.2f} N"),
+        moves, hand,
+    ))
+    steps.append(_step(
+        "HOLD STILL — READ THE BALANCE IN WATER",
+        2000,
+        readouts(
+            "READING IN WATER",
+            Ww=f"{ww:.2f} N",
+            U_w=f"{u_w:.2f} N",
+            **{"RD SOLID": f"{rd_solid:.2f}"},
+        ),
+        moves, hand,
+    ))
+    moves, hand = state(lift_mm, False)
+    steps.append(_step(
+        "LIFTING THE SOLID CLEAR OF THE WATER",
+        1600,
+        readouts("LIFTING CLEAR", Ww=f"{ww:.2f} N"),
+        moves, hand,
+    ))
+    moves, hand = state(lift_mm, True)
+    steps.append(_step(
+        "SLIDING LIQUID L UNDER THE SOLID — WATER BEAKER ASIDE",
+        1600, readouts("CHANGING BEAKER"), moves, hand,
+    ))
+    moves, hand = state(0.0, True)
+    steps.append(_step(
+        "LOWERING THE SOLID INTO LIQUID L — FULLY IMMERSED",
+        1800,
+        readouts("LOWERING INTO LIQUID L", WL=f"{wl:.2f} N"),
+        moves, hand,
+    ))
+    steps.append(_step(
+        "HOLD STILL — READ THE BALANCE IN LIQUID L",
+        2000,
+        readouts(
+            "READING IN LIQUID L",
+            WL=f"{wl:.2f} N",
+            U_L=f"{u_l:.2f} N",
+            **{"RD LIQUID L": f"{rd_liquid:.2f}"},
+        ),
+        moves, hand,
+    ))
+    moves, hand = state(lift_mm, True)
+    steps.append(_step(
+        "LIFTING CLEAR — RELATIVE DENSITIES FROM THE THREE "
+        "WEIGHINGS",
+        2000,
+        readouts(
+            "COMPLETE",
+            Ww=f"{ww:.2f} N",
+            WL=f"{wl:.2f} N",
+            U_w=f"{u_w:.2f} N",
+            U_L=f"{u_l:.2f} N",
+            **{
+                "RD SOLID": f"{rd_solid:.2f}",
+                "RD LIQUID L": f"{rd_liquid:.2f}",
+            },
+        ),
+        moves, hand,
+    ))
+    return {
+        "key": "density",
+        "title": "PLAY DEMO — DENSITY AND UPTHRUST",
+        "steps": steps,
+    }
+
+
+def _demo_optics(template_data: dict, spec: dict) -> dict | None:
+    # The scene's pins stand for the largest incidence angle
+    # in the worked table (i = 60 degrees in the template),
+    # so the demo runs that row; every readout is the row's
+    # own i, r and n. No ray-line props are invented: the
+    # ruler and pencil do the drawing, the protractor the
+    # measuring, exactly as on the bench.
+    rows = [
+        r for r in (
+            (template_data.get("observation_spec") or {}).get("rows")
+            or []
+        )
+        if isinstance(r, dict)
+        and isinstance(r.get("i_deg"), (int, float))
+        and isinstance(r.get("r_deg"), (int, float))
+    ]
+    if not rows:
+        return None
+    row = max(rows, key=lambda r: float(r["i_deg"]))
+    i_deg = float(row["i_deg"])
+    r_deg = float(row["r_deg"])
+    sin_i = float(row.get("sin_i", math.sin(math.radians(i_deg))))
+    sin_r = float(row.get("sin_r", math.sin(math.radians(r_deg))))
+    n_row = float(row.get("n_row", sin_i / sin_r if sin_r else 0.0))
+    names = (
+        "White paper", "Glass block",
+        "Optical pin P1", "Optical pin P2",
+        "Optical pin P3", "Optical pin P4",
+        "Protractor", "Ruler", "Pencil",
+    )
+    parts = {name: _spec_part(spec, name) for name in names}
+    if any(part is None for part in parts.values()):
+        return None
+    base = {
+        name: [float(v) for v in parts[name]["position_mm"]]
+        for name in names
+    }
+    working = [float(v) for v in spec["robot_pose"]["target_mm"]]
+    pin_names = [f"Optical pin P{n}" for n in (1, 2, 3, 4)]
+    # The incident/emergent pin lines' direction on the paper,
+    # from the pins' own placed positions: the ruler turns to
+    # lie along the line it is drawing.
+    p1, p2 = base["Optical pin P1"], base["Optical pin P2"]
+    line_angle = math.atan2(p2[1] - p1[1], p2[0] - p1[0])
+    incident_mid = [(p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0]
+    p3, p4 = base["Optical pin P3"], base["Optical pin P4"]
+    emergent_mid = [(p3[0] + p4[0]) / 2.0, (p3[1] + p4[1]) / 2.0]
+    block = base["Glass block"]
+
+    def state(
+        *,
+        pins_up: tuple = (),
+        block_up: float = 0.0,
+        ruler_at=None,
+        ruler_angle: float = 0.0,
+        pencil_at=None,
+        protractor_at=None,
+    ):
+        moves = {}
+        for name in names:
+            pos = list(base[name])
+            rotation = [0.0, 0.0, 0.0]
+            if name in pins_up:
+                pos[2] += 70.0
+            if name == "Glass block":
+                pos[2] += block_up
+            if name == "Ruler" and ruler_at is not None:
+                pos = [ruler_at[0], ruler_at[1], pos[2] + 6.0]
+                rotation = [0.0, 0.0, ruler_angle]
+            if name == "Pencil" and pencil_at is not None:
+                pos = [pencil_at[0], pencil_at[1], pos[2] + 10.0]
+                rotation = [0.0, 0.0, ruler_angle]
+            if name == "Protractor" and protractor_at is not None:
+                pos = [
+                    protractor_at[0], protractor_at[1], pos[2] + 8.0,
+                ]
+            moves[name] = {
+                "position_mm": pos, "rotation": rotation,
+            }
+        return moves
+
+    def readouts(state_name: str, i="—", r="—", n="—", **extra):
+        out = {
+            "RUN STATE": state_name,
+            "i": i, "r": r, "n": n,
+        }
+        out.update(extra)
+        return out
+
+    i_text = f"{i_deg:.0f}°"
+    steps = [
+        _step(
+            "GLASS BLOCK ON THE PAPER — TRACE ITS OUTLINE",
+            1800,
+            readouts("TRACING OUTLINE"),
+            state(
+                pins_up=tuple(pin_names),
+                pencil_at=[block[0] + 55.0, block[1]],
+            ),
+            working,
+        ),
+        _step(
+            f"DRAW THE NORMAL AND INCIDENT LINE AT i = {i_text}",
+            1800,
+            readouts("DRAWING", i=i_text),
+            state(
+                pins_up=tuple(pin_names),
+                ruler_at=incident_mid,
+                ruler_angle=line_angle,
+                pencil_at=p2[:2],
+            ),
+            working,
+        ),
+        _step(
+            "STICK PINS P1 AND P2 ON THE INCIDENT LINE, WELL "
+            "SEPARATED",
+            1800,
+            readouts("PLACING P1 P2", i=i_text),
+            state(pins_up=("Optical pin P3", "Optical pin P4")),
+            working,
+        ),
+        _step(
+            "SIGHT THROUGH THE BLOCK — P3 AND P4 COVER THE "
+            "IMAGES OF P1 AND P2",
+            2200,
+            readouts("SIGHTING", i=i_text),
+            state(),
+            working,
+        ),
+        _step(
+            "REMOVE THE BLOCK AND PINS — PIN HOLES STAY IN THE "
+            "PAPER",
+            1800,
+            readouts("REMOVING", i=i_text),
+            state(pins_up=tuple(pin_names), block_up=90.0),
+            working,
+        ),
+        _step(
+            "JOIN THE PIN HOLES — INCIDENT, REFRACTED AND "
+            "EMERGENT LINES",
+            2000,
+            readouts("DRAWING RAYS", i=i_text),
+            state(
+                pins_up=tuple(pin_names),
+                block_up=90.0,
+                ruler_at=emergent_mid,
+                ruler_angle=line_angle,
+                pencil_at=p3[:2],
+            ),
+            working,
+        ),
+        _step(
+            "MEASURE r FROM THE NORMAL WITH THE PROTRACTOR",
+            2200,
+            readouts(
+                "MEASURING",
+                i=i_text,
+                r=f"{r_deg:.0f}°",
+                n=f"{n_row:.2f}",
+                **{
+                    "sin i": f"{sin_i:.3f}",
+                    "sin r": f"{sin_r:.3f}",
+                },
+            ),
+            state(
+                pins_up=tuple(pin_names),
+                block_up=90.0,
+                protractor_at=[block[0], block[1]],
+            ),
+            working,
+        ),
+    ]
+    return {
+        "key": "optics",
+        "title": "PLAY DEMO — REFRACTION THROUGH A GLASS BLOCK",
+        "steps": steps,
+    }
+
+
+def _normalised_name(value) -> str:
+    return " ".join(
+        "".join(
+            ch if ch.isalnum() else " "
+            for ch in str(value or "").lower()
+        ).split()
+    )
+
+
+def _demo_generated(template_data: dict, spec: dict) -> dict:
+    """The generic generated demo: the robot hand visits the
+    schematic apparatus props in the generated steps' own
+    order, captioned with the steps' own titles. Nothing is
+    measured and no reading is shown -- the readouts say
+    which step, which action and which apparatus, and that
+    a teacher must confirm the method. A step that names no
+    apparatus the scene carries leaves the hand at the
+    working point rather than visiting a guessed prop."""
+    apparatus = list(spec.get("apparatus_parts", []) or [])
+    working = [float(v) for v in spec["robot_pose"]["target_mm"]]
+    raw_steps = [
+        s for s in (template_data.get("steps") or [])
+        if isinstance(s, dict) and str(s.get("title", "")).strip()
+    ]
+    raw_steps.sort(
+        key=lambda s: s.get("order", 0)
+        if isinstance(s.get("order"), (int, float)) else 0
+    )
+
+    def match_prop(refs, text: str):
+        wanted = [_normalised_name(ref) for ref in refs]
+        wanted = [w for w in wanted if w]
+        for w in wanted:
+            for prop in apparatus:
+                name = _normalised_name(prop.get("name"))
+                if name and (name == w or name in w or w in name):
+                    return prop
+        normalised_text = _normalised_name(text)
+        for prop in apparatus:
+            name = _normalised_name(prop.get("name"))
+            if name and name in normalised_text:
+                return prop
+        return None
+
+    steps = []
+    total = len(raw_steps)
+    for index, raw in enumerate(raw_steps):
+        title = str(raw.get("title", "")).strip()
+        refs = [
+            str(ref) for ref in (raw.get("apparatus_refs") or [])
+            if str(ref).strip()
+        ]
+        actions = []
+        for primitive in raw.get("motion_primitives") or []:
+            if isinstance(primitive, dict) and primitive.get("type"):
+                actions.append(str(primitive["type"]))
+            elif isinstance(primitive, str) and primitive.strip():
+                actions.append(primitive.strip())
+        if not actions and raw.get("action"):
+            actions = [str(raw["action"])]
+        prop = match_prop(
+            refs, f"{title} {raw.get('narration', '')}"
+        )
+        if prop is not None:
+            pos = [float(v) for v in prop["position_mm"]]
+            top = pos[2] + float(prop["size_mm"][2]) / 2.0
+            hand = [
+                pos[0], pos[1],
+                max(working[2], top + 60.0),
+            ]
+            apparatus_text = str(prop["name"])
+        else:
+            hand = list(working)
+            apparatus_text = (
+                ", ".join(refs) if refs else "not recovered"
+            )
+        steps.append(_step(
+            title,
+            1600,
+            {
+                "STEP": f"{index + 1} of {total}",
+                "ACTION": (
+                    ", ".join(actions)
+                    if actions else "teacher to confirm"
+                ),
+                "APPARATUS": apparatus_text,
+                "STATUS": "GENERATED — TEACHER TO CONFIRM",
+            },
+            {},
+            hand,
+        ))
+    if not steps:
+        # No generated steps survived: the machine still runs
+        # its schematic apparatus in order, captioned as what
+        # it is -- a visit, not a recovered method.
+        for index, prop in enumerate(apparatus):
+            pos = [float(v) for v in prop["position_mm"]]
+            top = pos[2] + float(prop["size_mm"][2]) / 2.0
+            steps.append(_step(
+                f"Visit schematic apparatus: {prop['name']} "
+                "(teacher to confirm)",
+                1600,
+                {
+                    "STEP": f"{index + 1} of {len(apparatus)}",
+                    "ACTION": "teacher to confirm",
+                    "APPARATUS": str(prop["name"]),
+                    "STATUS": "GENERATED — TEACHER TO CONFIRM",
+                },
+                {},
+                [pos[0], pos[1], max(working[2], top + 60.0)],
+            ))
+    if not steps:
+        steps.append(_step(
+            "Generated practical — teacher to confirm the "
+            "apparatus and steps",
+            1600,
+            {
+                "STEP": "1 of 1",
+                "ACTION": "teacher to confirm",
+                "APPARATUS": "not recovered",
+                "STATUS": "GENERATED — TEACHER TO CONFIRM",
+            },
+            {},
+            working,
+        ))
+    return {
+        "key": "generated",
+        "title": "PLAY DEMO — GENERATED PRACTICAL "
+        "(TEACHER TO CONFIRM)",
+        "steps": steps,
+    }
+
+
 _DEMO_BUILDERS = {
     "hooke": _demo_hooke,
     "moments": _demo_moments,
     "titration": _demo_titration,
     "electrolysis": _demo_electrolysis,
     "pendulum": _demo_pendulum,
+    "density": _demo_density,
+    "optics": _demo_optics,
+    "generated": _demo_generated,
 }
 
 
@@ -935,9 +1542,12 @@ def demo_spec_for_template(template_data, spec: dict) -> dict | None:
     """The demo animation for one template, as data for the
     scene script: the key, the PLAY DEMO title and the
     keyframe steps (absolute end states, durations, readouts,
-    hand target). None when the template is unknown or its
-    data/parts cannot support a demo -- the scene then has no
-    demo, exactly as before, rather than a guessed one."""
+    hand target). None when the template is unknown (and not
+    generated) or its data/parts cannot support a demo --
+    the scene then has no demo, exactly as before, rather
+    than a guessed one. A generated practical always gets
+    its generic demo: the hand visits the schematic props
+    in the generated steps' order."""
     key = practical_key_for_template(template_data)
     if key is None:
         return None
@@ -958,13 +1568,401 @@ def demo_spec_for_template(template_data, spec: dict) -> dict | None:
 # run the JavaScript against for every control combination.
 
 
+def _is_number(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value == value
+        and value not in (float("inf"), float("-inf"))
+    )
+
+
+def _option_value(value: float) -> str:
+    number = float(value)
+    if number == int(number):
+        return str(int(number))
+    return f"{number:.6g}"
+
+
+def _density_inspector_spec(template_data: dict) -> dict:
+    rows = [
+        r for r in (
+            (template_data.get("observation_spec") or {}).get("rows")
+            or []
+        )
+        if isinstance(r, dict)
+        and _is_number(r.get("relative_density_solid"))
+    ]
+    solid_options = []
+    seen = set()
+    for row in rows:
+        rd = float(row["relative_density_solid"])
+        if rd in seen:
+            continue
+        seen.add(rd)
+        solid = str(row.get("solid", "")).strip()
+        label = f"{rd:.2f}" + (f" ({solid})" if solid else "")
+        solid_options.append(
+            {"value": _option_value(rd), "label": label}
+        )
+    if not solid_options:
+        solid_options = [
+            {
+                "value": _option_value(_DENSITY_WORKED_SOLID_RD),
+                "label": f"{_DENSITY_WORKED_SOLID_RD:.2f}",
+            }
+        ]
+    worked = (
+        (template_data.get("observation_spec") or {}).get(
+            "worked_result"
+        )
+        or {}
+    )
+    liquid_default = worked.get("relative_density_liquid")
+    if not _is_number(liquid_default):
+        liquid_default = _DENSITY_WORKED_LIQUID_RD
+    liquid_values = [0.6, 0.8, 1.0, 1.2]
+    if float(liquid_default) not in liquid_values:
+        liquid_values.append(float(liquid_default))
+        liquid_values.sort()
+    return {
+        "key": "density",
+        "title": "INSPECTOR — DENSITY AND UPTHRUST",
+        "controls": [
+            {
+                "id": "sel-solid-rd",
+                "label": "Solid relative density",
+                "options": solid_options,
+                "default": _option_value(
+                    _DENSITY_WORKED_SOLID_RD
+                    if _DENSITY_WORKED_SOLID_RD in seen
+                    else float(solid_options[0]["value"])
+                ),
+            },
+            {
+                "id": "sel-liquid-rd",
+                "label": "Liquid L relative density",
+                "options": [
+                    {
+                        "value": _option_value(v),
+                        "label": f"{v:.2f}",
+                    }
+                    for v in liquid_values
+                ],
+                "default": _option_value(float(liquid_default)),
+            },
+        ],
+    }
+
+
+def _optics_inspector_spec(template_data: dict) -> dict:
+    rows = [
+        r for r in (
+            (template_data.get("observation_spec") or {}).get("rows")
+            or []
+        )
+        if isinstance(r, dict) and _is_number(r.get("i_deg"))
+    ]
+    angles = []
+    for row in rows:
+        angle = float(row["i_deg"])
+        if angle not in angles:
+            angles.append(angle)
+    if not angles:
+        angles = [20.0, 30.0, 40.0, 50.0, 60.0]
+    worked = (
+        (template_data.get("observation_spec") or {}).get(
+            "worked_result"
+        )
+        or {}
+    )
+    n_default = worked.get("derived_constant")
+    if not _is_number(n_default):
+        n_default = _OPTICS_WORKED_N
+    n_values = [1.33, 1.40, 1.50, 1.60]
+    if float(n_default) not in n_values:
+        n_values.append(float(n_default))
+        n_values.sort()
+    return {
+        "key": "optics",
+        "title": "INSPECTOR — REFRACTION THROUGH A GLASS BLOCK",
+        "controls": [
+            {
+                "id": "sel-incidence",
+                "label": "Angle of incidence i",
+                "options": [
+                    {
+                        "value": _option_value(a),
+                        "label": f"{a:.0f}°",
+                    }
+                    for a in angles
+                ],
+                "default": _option_value(
+                    _OPTICS_WORKED_I_DEG
+                    if _OPTICS_WORKED_I_DEG in angles
+                    else max(angles)
+                ),
+            },
+            {
+                "id": "sel-refractive-index",
+                "label": "Refractive index n",
+                "options": [
+                    {
+                        "value": _option_value(v),
+                        "label": f"{v:.2f}",
+                    }
+                    for v in n_values
+                ],
+                "default": _option_value(float(n_default)),
+            },
+        ],
+    }
+
+
+def _axis_numeric_options(axis: dict) -> list[float]:
+    """The numeric settings one variation axis offers, from
+    its stated values/options or its stated range. Empty
+    when the axis states no numbers -- none are invented."""
+    for field in ("values", "options"):
+        raw = axis.get(field)
+        if isinstance(raw, (list, tuple)):
+            values = []
+            for item in raw:
+                if _is_number(item) and float(item) not in values:
+                    values.append(float(item))
+            if values:
+                return values[:8]
+    low = high = step = None
+    raw_range = axis.get("range")
+    if isinstance(raw_range, (list, tuple)) and len(raw_range) >= 2:
+        if _is_number(raw_range[0]) and _is_number(raw_range[1]):
+            low, high = float(raw_range[0]), float(raw_range[1])
+            if len(raw_range) >= 3 and _is_number(raw_range[2]):
+                step = float(raw_range[2])
+    elif isinstance(raw_range, dict):
+        if _is_number(raw_range.get("min")) and _is_number(
+            raw_range.get("max")
+        ):
+            low = float(raw_range["min"])
+            high = float(raw_range["max"])
+            if _is_number(raw_range.get("step")):
+                step = float(raw_range["step"])
+    if low is None and _is_number(axis.get("min")) and _is_number(
+        axis.get("max")
+    ):
+        low, high = float(axis["min"]), float(axis["max"])
+        if _is_number(axis.get("step")):
+            step = float(axis["step"])
+    if low is None or high is None or high < low:
+        return []
+    if high == low:
+        return [low]
+    if step and step > 0:
+        values = []
+        value = low
+        while value <= high + 1e-9 and len(values) < 9:
+            values.append(round(value, 6))
+            value += step
+        if values[-1] != high:
+            values.append(high)
+        return values[:9]
+    return [
+        round(low + (high - low) * index / 4.0, 6)
+        for index in range(5)
+    ]
+
+
+def _generated_axis_controls(template_data: dict) -> list[dict]:
+    """Numeric controls from the generated practical's own
+    variation axes, topped up from its measured quantities'
+    recovered values. At most three: the panel stays a
+    machine plan, and every setting is labelled
+    teacher-to-confirm or machine-only, as its source says.
+    """
+    metadata = template_data.get("generated_practical") or {}
+    axes = []
+    for source in (
+        metadata.get("variation_axes")
+        if isinstance(metadata, dict) else None,
+        template_data.get("variation_axes"),
+    ):
+        if isinstance(source, (list, tuple)) and source:
+            axes = [a for a in source if isinstance(a, dict)]
+            break
+    controls = []
+    covered = set()
+    for axis in axes:
+        if len(controls) >= 3:
+            break
+        name = str(
+            axis.get("name") or axis.get("axis")
+            or axis.get("parameter") or ""
+        ).strip()
+        values = _axis_numeric_options(axis)
+        if not name or not values:
+            continue
+        unit = str(axis.get("unit", "") or "").strip()
+        machine_only = axis.get("source") == "machine_only"
+        suffix = (
+            " (machine-only)" if machine_only
+            else " (teacher to confirm)"
+        )
+        default = axis.get("value", axis.get("default"))
+        default_value = (
+            float(default)
+            if _is_number(default) and float(default) in values
+            else values[len(values) // 2]
+            if len(values) > 2 and axis.get("range") is not None
+            else values[0]
+        )
+        controls.append({
+            "id": f"sel-axis-{len(controls)}",
+            "label": name + suffix,
+            "options": [
+                {
+                    "value": _option_value(v),
+                    "label": (
+                        f"{v:g} {unit}".strip()
+                    ),
+                }
+                for v in values
+            ],
+            "default": _option_value(default_value),
+        })
+        covered.add(_normalised_name(name))
+    if len(controls) < 3:
+        spec = template_data.get("observation_spec") or {}
+        columns = [
+            c for c in (spec.get("columns") or [])
+            if isinstance(c, dict)
+        ]
+        rows = [
+            r for r in (spec.get("rows") or [])
+            if isinstance(r, dict)
+        ]
+        for column in columns:
+            if len(controls) >= 3:
+                break
+            key = column.get("key")
+            label = str(column.get("label", key or "")).strip()
+            if not key or not label:
+                continue
+            if _normalised_name(label) in covered or (
+                _normalised_name(key) in covered
+            ):
+                continue
+            values = []
+            for row in rows:
+                if _is_number(row.get(key)) and float(
+                    row[key]
+                ) not in values:
+                    values.append(float(row[key]))
+            if not values:
+                continue
+            unit = str(column.get("unit", "") or "").strip()
+            controls.append({
+                "id": f"sel-axis-{len(controls)}",
+                "label": (
+                    f"{label} (recovered values — "
+                    "teacher to confirm)"
+                ),
+                "options": [
+                    {
+                        "value": _option_value(v),
+                        "label": f"{v:g} {unit}".strip(),
+                    }
+                    for v in values[:8]
+                ],
+                "default": _option_value(values[0]),
+            })
+            covered.add(_normalised_name(label))
+    return controls
+
+
+def _generated_inspector_spec(template_data: dict) -> dict:
+    """The generated inspector: numeric axis settings when
+    the generated data states them, and always the live
+    machine-only plan -- step repeat count and carriage
+    speed within the safety cap, with a cycle estimate.
+    When no numeric axis was recovered, a carriage-position
+    control stands in, labelled machine-only. No control
+    here computes a practical result, because none was
+    recovered."""
+    axis_controls = _generated_axis_controls(template_data)
+    step_count = len([
+        s for s in (template_data.get("steps") or [])
+        if isinstance(s, dict)
+    ]) or 1
+    controls = list(axis_controls)
+    if not axis_controls:
+        controls.append({
+            "id": "sel-carriage",
+            "label": "Carriage position (machine-only)",
+            "options": [
+                {"value": str(v), "label": f"{v:+d} mm"}
+                for v in (-200, -100, 0, 100, 200)
+            ],
+            "default": "0",
+        })
+    controls += [
+        {
+            "id": "sel-repeat",
+            "label": "Step repeat count (machine-only)",
+            "options": [
+                {"value": str(v), "label": f"{v}×"}
+                for v in (1, 2, 3, 5)
+            ],
+            "default": "1",
+        },
+        {
+            "id": "sel-speed",
+            "label": "Carriage speed (machine-only)",
+            "options": [
+                {
+                    "value": str(v),
+                    "label": f"{v} mm/s",
+                }
+                for v in (50, 100, 150, 200, 250)
+            ],
+            "default": "100",
+        },
+        {
+            "id": "sel-step-count",
+            "label": "Generated steps in one pass",
+            "options": [
+                {
+                    "value": str(step_count),
+                    "label": f"{step_count} steps",
+                }
+            ],
+            "default": str(step_count),
+        },
+    ]
+    return {
+        "key": "generated",
+        "title": "INSPECTOR — GENERATED PRACTICAL "
+        "(TEACHER TO CONFIRM)",
+        "controls": controls,
+    }
+
+
 def inspector_spec_for_template(template_data) -> dict | None:
     """The inspector panel for one template: its key, title and
     controls (id, label, options with value + label, default).
-    None for an unknown template."""
+    None for an unknown non-generated template. Density and
+    optics controls come from the template's own rows; the
+    generated panel comes from its variation axes / measured
+    quantities when they state numbers, and always carries
+    the machine-only repeat/speed plan."""
     key = practical_key_for_template(template_data)
     if key is None:
         return None
+    if key == "density":
+        return _density_inspector_spec(template_data)
+    if key == "optics":
+        return _optics_inspector_spec(template_data)
+    if key == "generated":
+        return _generated_inspector_spec(template_data)
     specs = {
         "hooke": {
             "title": "INSPECTOR — HOOKE'S LAW",
@@ -1243,6 +2241,119 @@ def inspector_compute(key: str, inputs: dict) -> dict | None:
             "period_s": period,
             "period2_s2": period * period,
         }
+    if key == "density":
+        try:
+            solid_rd = float(
+                inputs.get("sel-solid-rd", _DENSITY_WORKED_SOLID_RD)
+            )
+            liquid_rd = float(
+                inputs.get("sel-liquid-rd", _DENSITY_WORKED_LIQUID_RD)
+            )
+        except (TypeError, ValueError):
+            return None
+        if solid_rd <= 0 or liquid_rd < 0:
+            return None
+        # Wa is held at the worked S3 row; the upthrust in
+        # water follows from the solid's relative density
+        # (RD = Wa / Uw), and liquid L's upthrust is the
+        # liquid's relative density times the water upthrust
+        # for the same immersed volume.
+        weight_air = _DENSITY_WORKED_WEIGHT_AIR_N
+        upthrust_water = weight_air / solid_rd
+        upthrust_liquid = liquid_rd * upthrust_water
+        return {
+            "key": "density",
+            "solid_rd": solid_rd,
+            "liquid_rd": liquid_rd,
+            "weight_air_n": weight_air,
+            "upthrust_water_n": upthrust_water,
+            "weight_water_n": weight_air - upthrust_water,
+            "upthrust_liquid_n": upthrust_liquid,
+            "weight_liquid_n": weight_air - upthrust_liquid,
+            "relative_density_solid": solid_rd,
+            "relative_density_liquid": liquid_rd,
+        }
+    if key == "optics":
+        try:
+            i_deg = float(
+                inputs.get("sel-incidence", _OPTICS_WORKED_I_DEG)
+            )
+            n = float(
+                inputs.get("sel-refractive-index", _OPTICS_WORKED_N)
+            )
+        except (TypeError, ValueError):
+            return None
+        if not (0.0 <= i_deg <= 90.0) or n <= 0:
+            return None
+        sin_i = math.sin(math.radians(i_deg))
+        sin_r = sin_i / n
+        if sin_r > 1.0:
+            return None
+        return {
+            "key": "optics",
+            "i_deg": i_deg,
+            "n": n,
+            "sin_i": sin_i,
+            "sin_r": sin_r,
+            "r_deg": math.degrees(math.asin(sin_r)),
+            "n_check": sin_i / sin_r if sin_r else n,
+        }
+    if key == "generated":
+        try:
+            repeat = int(float(inputs.get("sel-repeat", 1)))
+            speed = float(inputs.get("sel-speed", 100))
+            step_count = int(float(inputs.get("sel-step-count", 1)))
+        except (TypeError, ValueError):
+            return None
+        if speed <= 0:
+            return None
+        # The speed is clamped to the controller cap, never
+        # offered above it; repeat and step count are bounded
+        # to the plan the panel can state.
+        speed = min(speed, _GENERATED_SPEED_CAP_MM_S)
+        repeat = max(1, min(repeat, 20))
+        step_count = max(1, min(step_count, 100))
+        carriage = None
+        if inputs.get("sel-carriage") is not None:
+            try:
+                carriage = float(inputs["sel-carriage"])
+            except (TypeError, ValueError):
+                return None
+        selected_axes = []
+        axis_ids = sorted(
+            (
+                name for name in inputs
+                if isinstance(name, str)
+                and name.startswith("sel-axis-")
+            ),
+            key=lambda name: (
+                int(name.rsplit("-", 1)[-1])
+                if name.rsplit("-", 1)[-1].isdigit() else 999
+            ),
+        )
+        for axis_id in axis_ids:
+            try:
+                value = float(inputs[axis_id])
+            except (TypeError, ValueError):
+                return None
+            selected_axes.append({"id": axis_id, "value": value})
+        return {
+            "key": "generated",
+            "repeat_count": repeat,
+            "speed_mm_s": speed,
+            "speed_cap_mm_s": _GENERATED_SPEED_CAP_MM_S,
+            "step_count": step_count,
+            "carriage_position_mm": carriage,
+            "cycle_estimate_s": (
+                repeat * step_count
+                * _GENERATED_STEP_TRAVEL_MM / speed
+            ),
+            "selected_axes": selected_axes,
+            "axis_count": len(selected_axes),
+            "machine_only": True,
+            "practical_result": None,
+            "result_status": "not_stated_teacher_to_confirm",
+        }
     return None
 
 
@@ -1265,7 +2376,11 @@ var MimforgeInspector = (function () {
     moments: ['sel-known', 'sel-unknown', 'sel-a'],
     titration: ['sel-indicator', 'sel-acid', 'sel-alkali', 'sel-alkali-vol'],
     electrolysis: ['sel-current', 'sel-time'],
-    pendulum: ['sel-length']
+    pendulum: ['sel-length'],
+    density: ['sel-solid-rd', 'sel-liquid-rd'],
+    optics: ['sel-incidence', 'sel-refractive-index'],
+    generated: ['sel-carriage', 'sel-repeat', 'sel-speed',
+                'sel-step-count']
   };
   function num(value, fallback) {
     var n = parseFloat(value);
@@ -1331,11 +2446,88 @@ var MimforgeInspector = (function () {
       return { key: 'pendulum', length_m: length, period_s: period,
                period2_s2: period * period };
     }
+    if (key === 'density') {
+      var solidRd = num(inputs['sel-solid-rd'], 7.8);
+      var liquidRd = num(inputs['sel-liquid-rd'], 0.8);
+      if (!(solidRd > 0) || liquidRd < 0) { return null; }
+      var weightAir = 3.90;
+      var upthrustWater = weightAir / solidRd;
+      var upthrustLiquid = liquidRd * upthrustWater;
+      return { key: 'density', solid_rd: solidRd,
+               liquid_rd: liquidRd, weight_air_n: weightAir,
+               upthrust_water_n: upthrustWater,
+               weight_water_n: weightAir - upthrustWater,
+               upthrust_liquid_n: upthrustLiquid,
+               weight_liquid_n: weightAir - upthrustLiquid,
+               relative_density_solid: solidRd,
+               relative_density_liquid: liquidRd };
+    }
+    if (key === 'optics') {
+      var iDeg = num(inputs['sel-incidence'], 60);
+      var n = num(inputs['sel-refractive-index'], 1.50);
+      if (!(iDeg >= 0 && iDeg <= 90) || !(n > 0)) { return null; }
+      var sinI = Math.sin(iDeg * Math.PI / 180);
+      var sinR = sinI / n;
+      if (sinR > 1) { return null; }
+      return { key: 'optics', i_deg: iDeg, n: n, sin_i: sinI,
+               sin_r: sinR,
+               r_deg: Math.asin(sinR) * 180 / Math.PI,
+               n_check: sinR ? sinI / sinR : n };
+    }
+    if (key === 'generated') {
+      var repeat = Math.floor(num(inputs['sel-repeat'], 1));
+      var speed = num(inputs['sel-speed'], 100);
+      var stepCount = Math.floor(num(inputs['sel-step-count'], 1));
+      if (!(speed > 0)) { return null; }
+      speed = Math.min(speed, 250);
+      repeat = Math.max(1, Math.min(repeat, 20));
+      stepCount = Math.max(1, Math.min(stepCount, 100));
+      var carriage = null;
+      if (inputs['sel-carriage'] !== undefined
+          && inputs['sel-carriage'] !== null) {
+        carriage = parseFloat(inputs['sel-carriage']);
+        if (!isFinite(carriage)) { return null; }
+      }
+      var axisIds = Object.keys(inputs).filter(function (id) {
+        return id.indexOf('sel-axis-') === 0;
+      }).sort(function (a, b) {
+        var na = parseInt(a.split('-').pop(), 10);
+        var nb = parseInt(b.split('-').pop(), 10);
+        return (isFinite(na) ? na : 999) - (isFinite(nb) ? nb : 999);
+      });
+      var selectedAxes = [];
+      for (var ai = 0; ai < axisIds.length; ai++) {
+        var axisValue = parseFloat(inputs[axisIds[ai]]);
+        if (!isFinite(axisValue)) { return null; }
+        selectedAxes.push({ id: axisIds[ai], value: axisValue });
+      }
+      return { key: 'generated', repeat_count: repeat,
+               speed_mm_s: speed, speed_cap_mm_s: 250,
+               step_count: stepCount,
+               carriage_position_mm: carriage,
+               cycle_estimate_s: repeat * stepCount * 200 / speed,
+               selected_axes: selectedAxes,
+               axis_count: selectedAxes.length,
+               machine_only: true, practical_result: null,
+               result_status: 'not_stated_teacher_to_confirm' };
+    }
     return null;
+  }
+  function controlIds(key, doc) {
+    var ids = (CONTROLS[key] || []).slice();
+    if (doc && doc.querySelectorAll) {
+      var found = doc.querySelectorAll('select[id^="sel-"]');
+      for (var i = 0; i < found.length; i++) {
+        if (found[i].id && ids.indexOf(found[i].id) < 0) {
+          ids.push(found[i].id);
+        }
+      }
+    }
+    return ids;
   }
   function readControls(key, doc) {
     var inputs = {};
-    (CONTROLS[key] || []).forEach(function (id) {
+    controlIds(key, doc).forEach(function (id) {
       var el = doc.getElementById(id);
       if (el) { inputs[id] = el.value; }
     });
@@ -1437,6 +2629,92 @@ var MimforgeInspector = (function () {
           + '<table><tr><th>L</th><th class="num">T (s)</th>'
           + '<th class="num">T2 (s2)</th></tr>' + prows + '</table>';
       }
+    } else if (key === 'density') {
+      html = '<dt>Solid relative density</dt><dd>'
+        + result.solid_rd.toFixed(2) + '</dd>'
+        + '<dt>Liquid L relative density</dt><dd>'
+        + result.liquid_rd.toFixed(2) + '</dd>'
+        + '<dt>Weight in air Wa (worked S3 row, held)</dt><dd>'
+        + result.weight_air_n.toFixed(2) + ' N</dd>'
+        + '<dt>Upthrust in water U_w = Wa / RD solid</dt><dd>'
+        + result.upthrust_water_n.toFixed(2) + ' N</dd>'
+        + '<dt>Weight in water Ww</dt><dd>'
+        + result.weight_water_n.toFixed(2) + ' N</dd>'
+        + '<dt>Upthrust in liquid L U_L</dt><dd>'
+        + result.upthrust_liquid_n.toFixed(2) + ' N</dd>'
+        + '<dt>Weight in liquid L WL</dt><dd>'
+        + result.weight_liquid_n.toFixed(2) + ' N</dd>';
+      if (table) {
+        table.innerHTML = '<h3>Expected weighings</h3>'
+          + '<table><tr><th>Weighing</th>'
+          + '<th class="num">Reading (N)</th></tr>'
+          + '<tr><td>In air, Wa</td><td class="num">'
+          + result.weight_air_n.toFixed(2) + '</td></tr>'
+          + '<tr><td>In water, Ww</td><td class="num">'
+          + result.weight_water_n.toFixed(2) + '</td></tr>'
+          + '<tr><td>In liquid L, WL</td><td class="num">'
+          + result.weight_liquid_n.toFixed(2) + '</td></tr></table>';
+      }
+    } else if (key === 'optics') {
+      html = '<dt>Angle of incidence i</dt><dd>'
+        + result.i_deg.toFixed(0) + ' deg</dd>'
+        + '<dt>Refractive index n</dt><dd>'
+        + result.n.toFixed(2) + '</dd>'
+        + '<dt>sin i</dt><dd>' + result.sin_i.toFixed(3) + '</dd>'
+        + '<dt>sin r = sin i / n</dt><dd>'
+        + result.sin_r.toFixed(3) + '</dd>'
+        + '<dt>Angle of refraction r</dt><dd>'
+        + result.r_deg.toFixed(1) + ' deg</dd>'
+        + '<dt>n check, sin i / sin r</dt><dd>'
+        + result.n_check.toFixed(2) + '</dd>';
+      if (table) {
+        var orows = [20, 30, 40, 50, 60].map(function (iDeg) {
+          var sinI = Math.sin(iDeg * Math.PI / 180);
+          var sinR = sinI / result.n;
+          var rDeg = Math.asin(sinR) * 180 / Math.PI;
+          return '<tr><td>' + iDeg + ' deg</td><td class="num">'
+            + sinI.toFixed(3) + '</td><td class="num">'
+            + sinR.toFixed(3) + '</td><td class="num">'
+            + rDeg.toFixed(1) + '</td></tr>';
+        }).join('');
+        table.innerHTML = '<h3>Expected refraction at n = '
+          + result.n.toFixed(2) + '</h3>'
+          + '<table><tr><th>i</th><th class="num">sin i</th>'
+          + '<th class="num">sin r</th><th class="num">r (deg)</th>'
+          + '</tr>' + orows + '</table>';
+      }
+    } else if (key === 'generated') {
+      html = '<dt>Machine plan (machine-only)</dt><dd>'
+        + result.step_count + ' generated steps, repeated '
+        + result.repeat_count + 'x</dd>'
+        + '<dt>Carriage speed</dt><dd>'
+        + result.speed_mm_s.toFixed(0) + ' mm/s (cap '
+        + result.speed_cap_mm_s.toFixed(0) + ' mm/s)</dd>'
+        + (result.carriage_position_mm === null ? ''
+          : '<dt>Carriage position (machine-only)</dt><dd>'
+            + result.carriage_position_mm.toFixed(0) + ' mm</dd>')
+        + '<dt>Cycle estimate (machine-only)</dt><dd>'
+        + result.cycle_estimate_s.toFixed(1)
+        + ' s at a nominal 200 mm of carriage travel per step</dd>'
+        + '<dt>Practical result</dt><dd>Not stated — no worked '
+        + 'result was recovered; a teacher must confirm the '
+        + 'readings and the method. This panel plans the '
+        + 'machine only.</dd>';
+      if (table) {
+        var grows = result.selected_axes.map(function (axis) {
+          return '<tr><td>' + axis.id + '</td><td class="num">'
+            + axis.value + '</td></tr>';
+        }).join('');
+        table.innerHTML = '<h3>Axis settings (teacher to '
+          + 'confirm)</h3>'
+          + (grows
+            ? '<table><tr><th>Axis control</th>'
+              + '<th class="num">Setting</th></tr>' + grows
+              + '</table>'
+            : '<p>No numeric variation axis was recovered; '
+              + 'the machine-only controls above are the whole '
+              + 'plan.</p>');
+      }
     }
     out.innerHTML = html;
   }
@@ -1445,7 +2723,7 @@ var MimforgeInspector = (function () {
     var recompute = function () {
       render(key, compute(key, readControls(key, doc)), doc);
     };
-    CONTROLS[key].forEach(function (id) {
+    controlIds(key, doc).forEach(function (id) {
       var el = doc.getElementById(id);
       if (el && el.addEventListener) {
         el.addEventListener('change', recompute);
@@ -1514,15 +2792,18 @@ def scene_spec_from_params(
     gate or a clamp leaves the spool drum and release gate out
     of ``parts`` (see :func:`mimforge.design.uses_spool_drum`).
     ``template_data`` is the practical's template: when it is
-    one of the five known practicals the spec also gains a
-    ``demo`` key (see :func:`demo_spec_for_template`) -- the
-    demo animation for the scene script, built from the
-    template's worked data and this spec's own geometry.
+    one of the seven known practicals, or a generated
+    practical, the spec also gains a ``demo`` key (see
+    :func:`demo_spec_for_template`) -- the demo animation
+    for the scene script, built from the template's worked
+    data (or, for a generated practical, its generated
+    steps and schematic props) and this spec's own geometry.
     It also decides whether the machine hangs a suspended
     load (see :func:`includes_suspended_load`): the pendulum
     keeps the suspension line, the suspended mass, the spool
-    drum and the release gate; the other four practicals lose
-    all four -- their own apparatus is the load at the
+    drum and the release gate; the other six practicals and
+    every generated practical lose all four -- their own
+    apparatus is the load at the
     working point. The robot's wrist target never moves with
     that decision: it is the design's working point, not the
     mass part, so ``robot_pose`` still records the same
@@ -1595,7 +2876,8 @@ def scene_spec_from_params(
     # ``design.uses_spool_drum``) -- and so does a practical
     # with no suspended load: the drum and gate are the
     # pendulum release mechanism, and a Hooke / moments /
-    # titration / electrolysis machine carries neither.
+    # titration / electrolysis / density / optics / generated
+    # machine carries neither.
     if uses_spool_drum(end_effector) and suspended:
         parts += [
             _part(
@@ -1677,9 +2959,10 @@ def scene_spec_from_params(
     if apparatus:
         spec["apparatus_parts"] = apparatus
     # The demo animation for this practical, when the template
-    # is one of the known five: keyframe steps built from the
-    # template's own worked data and this spec's real geometry.
-    # With no template, or an unknown one, there is NO "demo"
+    # is one of the known seven or a generated practical:
+    # keyframe steps built from the template's own data and
+    # this spec's real geometry. With no template, or an
+    # unknown non-generated one, there is NO "demo"
     # key at all, so a demo-free design's spec is exactly what
     # it was before demos existed.
     demo = demo_spec_for_template(template_data, spec)

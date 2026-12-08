@@ -32,7 +32,13 @@ from typing import Any
 
 from . import risk, signing
 from .allowlist import AllowlistReport, check_source
-from .bom import TIERS, PartsDB, bom_to_dict, generate_bom
+from .bom import (
+    TIERS,
+    PartsDB,
+    bom_to_dict,
+    generate_bom,
+    generate_bom_for_template,
+)
 from .codegen import (
     QNX_REFERENCE_FILES,
     generate_control_panel,
@@ -73,6 +79,24 @@ PUBLIC_KEY_NAME = "author_key.pub.pem"
 
 class DeliveryError(Exception):
     """A delivery step failed in a way the user can act on."""
+
+
+def _suspended_load(template_data: Any, caller_flag: bool = True) -> bool:
+    """Whether this template's machine hangs a suspended load.
+
+    The template's own answer (blueprint3d, the one derivation
+    the scene, CAD, BOM and wiring all share) AND the caller's
+    flag: a generic ``include_suspended_load=True`` from an
+    older caller must not put a pendulum spool drum and release
+    gate on a Hooke / moments / titration / electrolysis /
+    density / optics / generated bench, and a caller stating
+    False still wins for the pendulum. With no template data
+    the caller's flag stands exactly as before."""
+    if not isinstance(template_data, dict) or not template_data:
+        return caller_flag
+    from .blueprint3d import includes_suspended_load
+
+    return bool(caller_flag and includes_suspended_load(template_data))
 
 
 # ------------------------------------------------------------ assessment
@@ -264,12 +288,17 @@ def generate_checked_code(
     embedded parameter dump then carries no spool dimensions,
     exactly as the document's design-parameters table carries
     none -- the dump describes the fitted machine, not the
-    generic gantry. True (the default) keeps every existing
-    caller exactly as before.
+    generic gantry. The template's own answer is ANDed with the
+    flag (see :func:`_suspended_load`), so a density, optics or
+    generated practical's code carries no spool dimensions even
+    when a caller passes the generic default; the pendulum and
+    unknown templates keep every existing caller exactly as
+    before.
     """
+    suspended = _suspended_load(template_data, include_suspended_load)
     controller = generate_controller(
         template_data,
-        design_parameters(params, include_suspended_load=include_suspended_load),
+        design_parameters(params, include_suspended_load=suspended),
     )
     panel = generate_control_panel(template_data)
     bundle = CodeBundle(
@@ -280,7 +309,7 @@ def generate_checked_code(
         qnx_files=generate_qnx_control_package(
             template_data,
             design_parameters(
-                params, include_suspended_load=include_suspended_load
+                params, include_suspended_load=suspended
             ),
         ),
     )
@@ -299,6 +328,8 @@ def bom_payload(
     params: GantryParameters,
     db: PartsDB | None = None,
     end_effector: str | None = None,
+    template_data: dict | None = None,
+    include_robot: bool | None = None,
 ) -> dict[str, Any]:
     """The itemised bill of materials for every tier, priced from
     the parts database: each tier's lines (part, quantity, unit
@@ -310,11 +341,52 @@ def bom_payload(
     edited) parts database the panel used. ``end_effector`` is
     the fitted hardware's own: a servo gate or a clamp drops the
     spool drum and release gate lines, exactly as
-    :func:`mimforge.design.build_gantry` drops the parts."""
-    part_ids = build_gantry(params, end_effector=end_effector).part_ids
+    :func:`mimforge.design.build_gantry` drops the parts.
+
+    With ``template_data`` the BOM is the whole machine the
+    blueprint prices -- gantry (no spool drum or release gate
+    for a practical that hangs no suspended load: Hooke,
+    moments, titration, electrolysis, density, optics and
+    generated practicals), the template's own apparatus at its
+    stated quantities and the robot teacher -- built through
+    :func:`mimforge.bom.generate_bom_for_template`, so a
+    generated practical's unpriced apparatus becomes
+    price-to-confirm lines with a provisional total
+    (``is_provisional`` / ``unpriced_apparatus`` / ``total_note``
+    in every tier) instead of a refusal or an invented price,
+    while a library template's missing price is still refused.
+    ``include_robot`` defaults to True with a template (the
+    machine in the picture, priced whole) and False without
+    one; with no template the payload is the gantry alone,
+    exactly the historical call."""
     db = db if db is not None else PartsDB()
+    if template_data is None:
+        part_ids = build_gantry(
+            params, end_effector=end_effector
+        ).part_ids
+        return {
+            tier: bom_to_dict(
+                generate_bom(
+                    db, tier, part_ids,
+                    include_robot=bool(include_robot),
+                )
+            )
+            for tier in TIERS
+        }
+    suspended = _suspended_load(template_data)
+    part_ids = build_gantry(
+        params, end_effector=end_effector,
+        include_suspended_load=suspended,
+    ).part_ids
     return {
-        tier: bom_to_dict(generate_bom(db, tier, part_ids))
+        tier: bom_to_dict(
+            generate_bom_for_template(
+                db, tier, part_ids, template_data,
+                include_robot=(
+                    True if include_robot is None else include_robot
+                ),
+            )
+        )
         for tier in TIERS
     }
 
@@ -337,7 +409,10 @@ def package_manifest(
         return CapabilityManifest.from_dict(manifest)
     if manifest is not None:
         return manifest
-    return manifest_from_design(params, limits, template_data)
+    return manifest_from_design(
+        params, limits, template_data,
+        include_suspended_load=_suspended_load(template_data),
+    )
 
 
 def build_task_plan(
@@ -438,6 +513,19 @@ def build_task_plan(
             or template_data.get("template_id", "")
             or "Task plan"
         )
+    from .design import is_generated_template
+
+    if is_generated_template(template_data):
+        # The plan schema has no label field, so the exact
+        # generated label travels in the title: a generated
+        # practical's task plan never reads as a verified
+        # library plan.
+        label = (
+            "BUILT FROM THIS VIDEO — GENERATED PRACTICAL, "
+            "TEACHER TO CONFIRM"
+        )
+        if label not in title:
+            title = f"{title} — {label}"
     if task_id is None:
         template_id = str(template_data.get("template_id", "") or "")
         task_id = f"{template_id}-run-1" if template_id else "task-plan-1"
@@ -496,25 +584,38 @@ def package_files(
     anything is signed, with the specification gate right after it.
     """
     manifest = package_manifest(params, template_data, limits, manifest)
+    suspended = _suspended_load(template_data)
     bom_data = bom_payload(
-        params, parts_db, end_effector=manifest.end_effector
+        params, parts_db, end_effector=manifest.end_effector,
+        template_data=template_data,
     )
 
     def as_json(payload: Any) -> bytes:
         return json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
 
+    project_data: dict[str, Any] = {
+        "project_id": project_id,
+        "title": project_title,
+        "template_name": template_name,
+        "template_id": template_data.get("template_id", ""),
+    }
+    from .design import is_generated_template
+
+    if is_generated_template(template_data):
+        project_data["generated_label"] = (
+            "BUILT FROM THIS VIDEO — GENERATED PRACTICAL, "
+            "TEACHER TO CONFIRM"
+        )
+        project_data["verification_mode"] = "teacher_confirm"
     files = {
-        "project.json": as_json(
-            {
-                "project_id": project_id,
-                "title": project_title,
-                "template_name": template_name,
-                "template_id": template_data.get("template_id", ""),
-            }
-        ),
+        "project.json": as_json(project_data),
         "template.json": as_json(template_data),
         "risk_assessment.json": as_json(assessment_to_dict(assessment)),
-        "design.json": as_json(design_parameters(params)),
+        "design.json": as_json(
+            design_parameters(
+                params, include_suspended_load=suspended
+            )
+        ),
         "bom.json": as_json(bom_data),
         "controller.py": code.controller.encode("utf-8"),
         "control_panel.py": code.control_panel.encode("utf-8"),
@@ -529,7 +630,10 @@ def package_files(
     qnx_files = code.qnx_files
     if qnx_files is None:
         qnx_files = generate_qnx_control_package(
-            template_data, design_parameters(params)
+            template_data,
+            design_parameters(
+                params, include_suspended_load=suspended
+            ),
         )
     for name, text in qnx_files.items():
         files[name] = text.encode("utf-8")

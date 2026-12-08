@@ -74,6 +74,29 @@ anti-pendulum checklist that enforces this separation, and the test suite,
 which scans the core for demo-specific terms and fails the build if any are
 found.
 
+## The library, and any other video
+
+The known practicals are **seven**: five bundled templates
+(pendulum, Hooke's law, moments, density and upthrust, and
+refraction through a glass block) plus titration and
+electrolysis as project data — each with its own apparatus in
+the 3D scene, demo, inspector, variations, panel, wiring and
+priced BOM (density ₦259,500 / ₦424,000 / ₦772,500 and optics
+₦220,100 / ₦384,600 / ₦733,100 across the three tiers, no
+spool drum on either bench). Identification scores a video
+against the registered templates and only *proposes* a match
+at high confidence; it never applies one itself.
+
+Any other practical video takes the **generated** path: a
+practical built from the video analysis, labelled
+**BUILT FROM THIS VIDEO — GENERATED PRACTICAL, TEACHER TO
+CONFIRM** in every blueprint section, the panel, the task plan
+and the signed package. Unseen readings are never fabricated,
+verification is teacher-confirm (never PASS), and apparatus
+with no price in the parts database is listed
+price-to-confirm with a provisional BOM total. See
+`docs/PRACTICALS_LIBRARY.md`.
+
 ## Design constraints
 
 - **$0 services.** Every dependency is open source or genuinely free
@@ -214,12 +237,12 @@ gated at the export (and shipped inside the exported
 blueprint document); a capability manifest
 with validated, digest-bound task plans. Every Worker call
 carries the signed-in user's Firebase ID token. The
-dedicated `mimforge-ai` Cloudflare Worker is written
-(`~/workspace/mimforge-worker/`) but **not yet deployed** —
-until Prince deploys it and sets its secret himself, every
-Muse feature honestly reports NOT SET UP and every step
-works fully offline; the local result is always the
-official one.
+dedicated `mimforge-ai` Cloudflare Worker is **deployed and
+live** (health 200; Prince set its secret himself on
+2026-12-05, and the stations have been exercised live).
+Signed out or offline, every Muse feature honestly reports
+its state and every step works fully offline; the local
+result is always the official one.
 
 **Blueprint export wave (2026-12-04, done).** The Deliver flow
 now ends in exactly one export: **Export blueprint document
@@ -242,12 +265,23 @@ every changed figure flagged, and the teacher approves or
 disapproves — nothing is applied without that approval, and
 the local document is always complete without it.
 
+**Wave 5 — density, optics and generated practicals
+(2026-12-08).** Density and optics joined the bundled library
+(static-fit verification, clamp / two-prong gripper, no spool),
+and the any-video generated path above was integrated through
+blueprint, dossier, delivery package, specification, manifest
+and task plans, with the proof generator extended to nine
+blueprints (seven known + generated density and optics with
+the library templates withheld). The scope-freeze amendment
+for this wave is recorded in `docs/SCOPE_FREEZE.md` with
+Prince's confirmation still pending. QNX is unchanged:
+host-verified, on-target pending.
+
 Next: Phase 5 unblocks on Prince's sign-in (SDP install → `qcc`
 compile → QEMU run → timing log), then the Windows installer
 test + demo-video recording on his laptop, then submission
 (Prince registers from 10 Dec; internal submit-by 14 Dec).
-The test suite is the acceptance gate for every phase: `pytest` —
-currently 828 tests passing.
+The test suite is the acceptance gate for every phase: `pytest`.
 
 ## Build / run
 

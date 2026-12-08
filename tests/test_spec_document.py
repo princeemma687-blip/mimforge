@@ -285,7 +285,9 @@ def test_export_signed_package_builds_a_spec_from_its_files(tmp_path):
     payload = signing.load_verified_package(out, public_pem)
     stored = json.loads(payload["specification.json"])
     assert stored["what_it_is"]["project_title"] == "Demo"
-    assert stored["materials"]["tiers"]["prototype"]["total_ngn"] == 69500
+    # Whole-machine BOM (gantry + apparatus + robot), the same
+    # total the blueprint prices for the pendulum bench.
+    assert stored["materials"]["tiers"]["prototype"]["total_ngn"] == 238500
     assert stored["limits"]["reach_mm"] == 200.0
 
 
@@ -381,3 +383,119 @@ def test_dossier_html_states_missing_sections_plainly():
     assert "SPECIFICATION — WHAT THIS MACHINE IS" in doc
     assert "NOT STATED" in doc
     assert "capability_manifest" in doc
+
+
+def test_generated_specification_carries_label_and_provisional_bom():
+    from mimforge.bom import generate_bom_for_template
+    from mimforge.blueprint3d import includes_suspended_load
+    from mimforge.generated_practical import build_generated_practical
+
+    result = build_generated_practical(
+        {
+            "apparatus": [
+                {"name": "spring balance", "quantity": 1},
+                {"name": "beaker", "quantity": 2},
+                {"name": "mystery widget", "quantity": 1},
+            ],
+            "sequence": (
+                "Hang the solid from the spring balance and read "
+                "its weight in air. Lower it into the beaker of "
+                "water and read the balance again."
+            ),
+            "confidence": {"apparatus": 0.9, "overall": 0.86},
+        },
+        source_name="density-demo.mp4",
+        withheld_library_keys=("density",),
+    )
+    assert result.status == "ok", result.reasons
+    data = result.template_data
+    suspended = includes_suspended_load(data)
+    manifest = manifest_from_design(
+        PARAMS, template_data=data, include_suspended_load=suspended
+    )
+    part_ids = build_gantry(
+        PARAMS, end_effector=manifest.end_effector,
+        include_suspended_load=suspended,
+    ).part_ids
+    tier_boms = {
+        tier: generate_bom_for_template(
+            PartsDB(), tier, part_ids, data, include_robot=True
+        )
+        for tier in TIERS
+    }
+    spec = dossier.build_specification(
+        project_title="Generated Bench",
+        template_data=data,
+        params=PARAMS,
+        tier_boms=tier_boms,
+        assessment=_signed_assessment(),
+        code=generate_checked_code(
+            data, PARAMS, include_suspended_load=suspended
+        ),
+        manifest=manifest,
+    )
+    assert spec["missing"] == []
+    identity = spec["what_it_is"]
+    assert identity["generated_label"] == (
+        "BUILT FROM THIS VIDEO — GENERATED PRACTICAL, "
+        "TEACHER TO CONFIRM"
+    )
+    assert identity["verification_mode"] == "teacher_confirm"
+    assert identity["not_recovered"]
+    for tier in TIERS:
+        tier_data = spec["materials"]["tiers"][tier]
+        assert tier_data["is_provisional"] is True
+        assert "mystery widget" in tier_data["unpriced_apparatus"]
+        assert "price to confirm" in tier_data["total_note"]
+    html = dossier.specification_section_html(spec)
+    assert identity["generated_label"] in html
+    assert "PROVISIONAL — PRICED ITEMS ONLY" in html
+    json.dumps(spec)
+
+
+def test_density_optics_specification_totals_and_effectors():
+    from mimforge.bom import generate_bom_for_template
+    from mimforge.blueprint3d import includes_suspended_load
+
+    expected = {
+        "density": ("clamp", [259500, 424000, 772500]),
+        "optics": ("two_prong_gripper", [220100, 384600, 733100]),
+    }
+    for name, (effector, totals) in expected.items():
+        data = load_template_data(name)
+        suspended = includes_suspended_load(data)
+        assert suspended is False
+        manifest = manifest_from_design(
+            PARAMS, template_data=data,
+            include_suspended_load=suspended,
+        )
+        assert manifest.end_effector == effector
+        assert "grasp" in manifest.allowed_primitives
+        assert "read" in manifest.allowed_primitives
+        part_ids = build_gantry(
+            PARAMS, end_effector=effector,
+            include_suspended_load=suspended,
+        ).part_ids
+        assert "spool_drum" not in part_ids
+        assert "release_gate" not in part_ids
+        tier_boms = {
+            tier: generate_bom_for_template(
+                PartsDB(), tier, part_ids, data, include_robot=True
+            )
+            for tier in TIERS
+        }
+        assert [tier_boms[t].total_ngn for t in TIERS] == totals
+        spec = dossier.build_specification(
+            project_title="Bench",
+            template_data=data,
+            params=PARAMS,
+            tier_boms=tier_boms,
+            assessment=_signed_assessment(),
+            code=generate_checked_code(
+                data, PARAMS, include_suspended_load=suspended
+            ),
+            manifest=manifest,
+        )
+        assert spec["missing"] == []
+        assert spec["what_it_is"]["end_effector"] == effector
+        assert "generated_label" not in spec["what_it_is"]

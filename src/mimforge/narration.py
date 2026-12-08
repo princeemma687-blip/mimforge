@@ -25,6 +25,88 @@ class TranscriptionError(Exception):
     """Transcription could not run or produced no usable output."""
 
 
+#: Pinned faster-whisper decoding settings for
+#: :meth:`WhisperTranscriber.transcribe` (Stage D, 2026-12-07).
+#:
+#: WHY: the old call passed only ``beam_size=5`` and left everything
+#: else at faster-whisper 1.2.1 defaults. The default ``temperature``
+#: is the LIST ``[0.0, 0.2, 0.4, 0.6, 0.8, 1.0]``: any 30 s window
+#: whose temperature-0 decode has gzip compression ratio > 2.4 or
+#: average logprob < -1.0 is re-decoded at higher temperatures, and
+#: for temperature > 0 faster-whisper samples (``beam_size=1``,
+#: ``num_hypotheses=best_of``) with NO seed -- so the same audio
+#: decodes differently run to run. On the Stage D audio (Yoruba
+#: speech the model renders as fragments, i.e. exactly the
+#: low-logprob / repetitive output that trips the fallback) two
+#: identical calls gave 18 segments in 519 s, then 10 in 218 s,
+#: and ``condition_on_previous_text`` carried each sampled window's
+#: differing text into the next window's prompt, so the split
+#: cascaded. Pinning ``temperature`` to the single float ``0.0``
+#: removes the fallback list entirely: every window is one greedy
+#: beam-search decode, no sampling anywhere. The fallback thresholds
+#: are still pinned (they are inert with a single temperature, but a
+#: future change must not silently reintroduce drift), as is every
+#: other option that affects segmentation. ``vad_filter`` stays
+#: ``False`` -- the app has never used Silero VAD, segmentation is
+#: Whisper's own timestamps, and that is pinned rather than left to
+#: a default. Language is NOT in this dict: it is detected once
+#: (see :meth:`WhisperTranscriber._detect_language`) or supplied by
+#: the caller, and passed explicitly.
+DETERMINISTIC_TRANSCRIBE_OPTIONS: dict = {
+    "beam_size": 5,
+    "best_of": 5,  # inert at temperature 0 (only used when sampling)
+    "patience": 1.0,
+    "length_penalty": 1.0,
+    # 1.1, not the library default 1.0: greedy (temperature-0)
+    # decoding loops on repetitive speech -- counting "1, 2, 3..."
+    # is repetitive by nature -- and the old fallback's sampling
+    # was the escape hatch that broke those loops. With sampling
+    # gone, the deterministic replacement is a fixed penalty on
+    # already-generated tokens. Verified on the Stage D audio: with
+    # 1.0 the 0-60 s windows loop ("A 100" x52, compression ratio
+    # 14.85); with 1.1 the loops break, the counting is recovered
+    # ("1, 2, 3 ... 20", "16.2", second count to 13), and every
+    # segment's compression ratio is 0.91-1.31 (healthy, under the
+    # 2.4 threshold). A hard no_repeat_ngram_size block was tried
+    # and also works, but the soft penalty disturbs legitimate
+    # repeats less ("We take the second one. We take the second
+    # one." survives intact).
+    "repetition_penalty": 1.1,
+    "no_repeat_ngram_size": 0,
+    # THE determinism pin: a single float, never a list. A list
+    # means "retry at higher temperatures", and any temperature
+    # above 0 means unseeded sampling.
+    "temperature": 0.0,
+    "compression_ratio_threshold": 2.4,
+    "log_prob_threshold": -1.0,
+    "no_speech_threshold": 0.6,
+    "condition_on_previous_text": True,
+    "prompt_reset_on_temperature": 0.5,  # inert at temperature 0
+    "initial_prompt": None,
+    "prefix": None,
+    "suppress_blank": True,
+    "suppress_tokens": [-1],
+    "without_timestamps": False,
+    "max_initial_timestamp": 1.0,
+    "word_timestamps": False,
+    "prepend_punctuations": "\"'“¿([{",
+    "append_punctuations": "\"'.。,，!！?？:：”)]}、",
+    "multilingual": False,
+    "vad_filter": False,
+    "vad_parameters": None,
+    "max_new_tokens": None,
+    "chunk_length": None,
+    "clip_timestamps": "0",
+    "hallucination_silence_threshold": None,
+    "hotwords": None,
+    "task": "transcribe",
+    "log_progress": False,
+    # Used by _detect_language, not by the decode call itself.
+    "language_detection_threshold": 0.5,
+    "language_detection_segments": 1,
+}
+
+
 @dataclass
 class TranscriptSegment:
     start_s: float
@@ -120,7 +202,42 @@ class WhisperTranscriber:
             return False
         return True
 
-    def transcribe(self, audio_path: str | Path) -> Transcript:
+    def _detect_language(self, model, audio_path: Path) -> str:
+        """Detect the audio's language ONCE, deterministically, and
+        return it for reuse by the decode call below.
+
+        faster-whisper's language detection is a deterministic argmax
+        over the language-token probabilities of the first 30 s, but
+        leaving ``language=None`` lets the decode call re-run it
+        inside ``transcribe()`` with whatever defaults that version
+        ships. Detecting here, with the thresholds pinned, makes the
+        language an explicit, logged input to the decode instead of
+        a hidden step inside it.
+        """
+        from faster_whisper.audio import decode_audio
+
+        audio = decode_audio(str(audio_path), sampling_rate=16000)
+        language, probability, _all_probs = model.detect_language(
+            audio=audio,
+            language_detection_segments=DETERMINISTIC_TRANSCRIBE_OPTIONS[
+                "language_detection_segments"
+            ],
+            language_detection_threshold=DETERMINISTIC_TRANSCRIBE_OPTIONS[
+                "language_detection_threshold"
+            ],
+        )
+        return language
+
+    def transcribe(
+        self, audio_path: str | Path, language: str | None = None
+    ) -> Transcript:
+        """Transcribe ``audio_path`` with fully pinned decoding.
+
+        ``language`` pins the decode language when the caller knows
+        it; otherwise the language is detected once (see
+        :meth:`_detect_language`) and reused. Either way the decode
+        never re-detects and never samples.
+        """
         if not self.available():
             raise EngineUnavailable(
                 "faster-whisper is not installed; "
@@ -154,7 +271,13 @@ class WhisperTranscriber:
                 f"({exc}); use a manual/SRT transcript instead"
             ) from None
         try:
-            segments, info = model.transcribe(str(audio_path), beam_size=5)
+            if language is None:
+                language = self._detect_language(model, audio_path)
+            segments, info = model.transcribe(
+                str(audio_path),
+                language=language,
+                **DETERMINISTIC_TRANSCRIBE_OPTIONS,
+            )
             transcript = Transcript(
                 segments=[
                     TranscriptSegment(

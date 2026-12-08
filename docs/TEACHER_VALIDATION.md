@@ -107,6 +107,60 @@ and by a **serving WAEC Physics teacher / examiner**.
 24. Are there NECO differences for this practical that we must know before
     the template carries a NECO reference?
 
+## G. Density and upthrust (template `density`, unverified)
+
+The density template was authored from the WAEC density/upthrust
+pattern; its syllabus reference is marked unverified in its data.
+Please confirm or correct:
+
+25. Is the standard form weighing a solid in air, in water and in
+    liquid L with a spring balance, with relative density of the
+    solid = weight in air / (weight in air − weight in water)?
+26. Is liquid L's relative density found from the slope of
+    upthrust in liquid L against upthrust in water (our worked
+    slope 0.80), and what tolerance earns accuracy credit?
+27. How many solids are candidates given (our template uses five,
+    S1–S5, as an authored extension so the graph has points to
+    fit) — is that extension acceptable teaching, or should the
+    template carry the exact WAEC set?
+28. Spring balance range/graduation candidates are given (ours:
+    0–5 N in 0.05 N), and the precautions credited (solid fully
+    immersed, not touching the beaker, same thread length
+    immersed, eye level with the pointer, zero checked)?
+29. Our machine lowers the solid on a carriage and reads the
+    balance pointer optically while the candidate reads the
+    scale by eye — is that difference stated honestly enough
+    for the lesson?
+
+## H. Refraction through a glass block (template `optics`, unverified)
+
+30. Is the standard form pin sighting through a rectangular
+    glass block (P1–P4), angles i = 20°–60°, sin i against
+    sin r, slope = refractive index n (our worked n = 1.50)?
+31. What tolerance on n earns accuracy credit, and is the
+    large-triangle slope rule the same as section C?
+32. Precautions credited (pins vertical and well spaced, block
+    outline traced and not moved, eye at bench level sighting
+    the pin images, angles measured from the normal)?
+33. Our machine places pins by carriage and reads pin holes by
+    overhead camera while the candidate sights by eye — honest
+    wording for that difference?
+
+## I. Generated practicals (any other video)
+
+34. When a video is not one of the known practicals, the app
+    builds a generated practical labelled "BUILT FROM THIS
+    VIDEO — GENERATED PRACTICAL, TEACHER TO CONFIRM", with
+    verification teacher-confirm and no PASS, unseen readings
+    never filled in, and unpriced apparatus listed
+    price-to-confirm. As the confirming teacher, what would you
+    need to see before trusting its apparatus list, steps and
+    any recovered readings — and what would make you refuse it?
+35. Identification proposes a library template only at high
+    confidence (≥ 0.70, with margin and apparatus bars) and
+    never applies one itself. Is that the right bar, or should
+    a medium-confidence match also be offered for you to pick?
+
 **Sign-off:** facts above confirmed/corrected by (teacher):
 ______________________  Date: ______________
 Corrections have been applied to `src/mimforge/templates/pendulum.json`

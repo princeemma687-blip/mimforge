@@ -39,6 +39,8 @@ from .drawings import PanelLayoutView, WiringView
 from .icons import make_icon
 from .main_window import (
     ACCENT,
+    FROM_VIDEO_PICKER_LABEL,
+    FROM_VIDEO_TEMPLATE_NAME,
     MUTED,
     PANEL_BG,
     PANEL_BORDER,
@@ -115,12 +117,14 @@ class ProjectsPanel(QWidget):
         guide_layout.setContentsMargins(0, 0, 0, 0)
         guide_layout.addWidget(_caption("FIRST RUN — HOW MIMFORGE WORKS"))
         self.first_run_guide_text = QLabel(
-            "1  DEMONSTRATE — Record a teacher doing the practical, "
-            "or load a recording of one.\n"
-            "2  DESIGN — The app designs the machine for it and "
-            "lists the materials it needs.\n"
-            "3  BUILD — Couple the machine together, step by step, "
-            "following the app.\n"
+            "1  START — Create a project from a video of ANY "
+            "practical, or pick one from the library.\n"
+            "2  DEMONSTRATE — Add the project video; the app "
+            "identifies the practical, or builds one from the "
+            "video for the teacher to confirm.\n"
+            "3  DESIGN + BUILD — The app designs the machine for "
+            "it, lists the materials, and couples it together "
+            "step by step with you.\n"
             "4  TEACH — Play the lesson back and check the "
             "learner's readings against the machine."
         )
@@ -128,13 +132,18 @@ class ProjectsPanel(QWidget):
         self.first_run_guide_text.setStyleSheet(f"color: {TEXT};")
         self.first_run_guide_text.setWordWrap(True)
         guide_layout.addWidget(self.first_run_guide_text)
-        self.start_button = QPushButton("START FROM THE LIBRARY  →")
+        self.start_button = QPushButton("START — CHOOSE HOW TO BEGIN  →")
         self.start_button.setFont(mono_font(10, bold=True))
         self.start_button.clicked.connect(self._on_start_from_library)
         guide_layout.addWidget(self.start_button)
         layout.addWidget(self.first_run_guide)
 
-        layout.addWidget(_caption("NEW PROJECT — FROM THE PRACTICAL LIBRARY"))
+        layout.addWidget(
+            _caption(
+                "NEW PROJECT — FROM VIDEO (ANY PRACTICAL) OR "
+                "THE PRACTICAL LIBRARY"
+            )
+        )
         self.template_combo = QComboBox()
         self.template_combo.setFont(mono_font(10))
         self.template_combo.currentIndexChanged.connect(
@@ -257,11 +266,17 @@ class ProjectsPanel(QWidget):
         current = self.template_combo.currentData()
         self.template_combo.blockSignals(True)
         self.template_combo.clear()
-        # The library is a set of equals: the picker opens on a
-        # neutral prompt, never on one practical pre-selected as
-        # the app's face (Prince's no-single-practical-preview
-        # rule). A project is created only from an explicit choice.
+        # The choices are a set of equals: the picker opens on a
+        # neutral prompt, never on one practical -- or on the
+        # from-video route -- pre-selected as the app's face
+        # (Prince's no-single-practical-preview rule). A project
+        # is created only from an explicit choice: from a video
+        # of any practical (online analysis), or from a library
+        # practical.
         self.template_combo.addItem("— CHOOSE A PRACTICAL —", None)
+        self.template_combo.addItem(
+            FROM_VIDEO_PICKER_LABEL, FROM_VIDEO_TEMPLATE_NAME
+        )
         for entry in self.host.available_templates():
             label = entry["title"]
             if entry["subject"]:
@@ -291,12 +306,13 @@ class ProjectsPanel(QWidget):
         self.first_run_guide.setVisible(show)
 
     def _on_start_from_library(self) -> None:
-        """Start cleanly from the library: put the cursor on the
-        template picker and say so -- no practical is chosen by
-        the app, the teacher picks one."""
+        """Start cleanly: put the cursor on the picker and say so
+        -- no practical and no route is chosen by the app, the
+        teacher picks one."""
         self.template_combo.setFocus()
         self.status_label.setText(
-            "STATUS: CHOOSE A PRACTICAL FROM THE LIBRARY, "
+            "STATUS: CHOOSE A PRACTICAL — FROM VIDEO (ANY "
+            "PRACTICAL, ONLINE ANALYSIS) OR FROM THE LIBRARY — "
             "THEN CREATE THE PROJECT"
         )
 
@@ -338,11 +354,20 @@ class ProjectsPanel(QWidget):
 
     def _on_template_changed(self) -> None:
         name = self.template_combo.currentData()
-        if name is None:
-            # The neutral prompt is showing: no practical chosen,
-            # so no practical's title fills the title box either.
+        if name is None or name == FROM_VIDEO_TEMPLATE_NAME:
+            # The neutral prompt, or the from-video route: no
+            # practical is known yet, so no practical's title
+            # fills the title box either -- the teacher names
+            # the project.
             self.title_edit.setText("")
+            self.title_edit.setPlaceholderText(
+                "Project title"
+                if name is None
+                else "Project title — the practical comes from "
+                "the video you add next"
+            )
             return
+        self.title_edit.setPlaceholderText("Project title")
         for entry in self.host.available_templates():
             if entry["name"] == name:
                 self.title_edit.setText(entry["title"])
@@ -352,7 +377,8 @@ class ProjectsPanel(QWidget):
         name = self.template_combo.currentData()
         if name is None:
             self.status_label.setText(
-                "STATUS: CHOOSE A PRACTICAL FROM THE LIBRARY FIRST"
+                "STATUS: CHOOSE A PRACTICAL FIRST — FROM VIDEO "
+                "(ANY PRACTICAL) OR FROM THE LIBRARY"
             )
             return
         title = self.title_edit.text().strip()
@@ -730,6 +756,12 @@ class DesignPanel(QWidget):
             f"border-bottom: 1px solid {PANEL_BORDER}; padding: 4px; }}"
         )
         layout.addWidget(self.materials_table, stretch=1)
+        # The provisional-total note: a generated practical's
+        # unpriced apparatus is excluded from the total, and the
+        # exclusion is stated beside the table -- never silently
+        # free, never an invented price.
+        self.bom_note_label = _status("")
+        layout.addWidget(self.bom_note_label)
         export_row = QHBoxLayout()
         self.export_step_button = QPushButton("⬆  EXPORT STEP")
         self.export_step_button.setFont(mono_font(10, bold=True))
@@ -822,6 +854,11 @@ class DesignPanel(QWidget):
         ]
         for tier, bom in tier_boms:
             lines.append(f"{tier.upper():<18} {_money(bom.total_ngn)}")
+            if getattr(bom, "is_provisional", False):
+                lines.append(
+                    f"{'':<18} PROVISIONAL TOTAL — "
+                    f"{bom.total_note.upper()}"
+                )
         lines += [
             "",
             "Every material is itemised in the table below; "
@@ -850,6 +887,7 @@ class DesignPanel(QWidget):
         table = self.materials_table
         table.setRowCount(0)
         if bom is None:
+            self.bom_note_label.setText("")
             return
         right = Qt.AlignRight | Qt.AlignVCenter
         for line in bom.lines:
@@ -859,15 +897,23 @@ class DesignPanel(QWidget):
             qty = QTableWidgetItem(str(line.quantity))
             qty.setTextAlignment(right)
             table.setItem(row, 1, qty)
-            unit = QTableWidgetItem(_money(line.unit_price_ngn))
+            if getattr(line, "is_unpriced", False):
+                unit = QTableWidgetItem("PRICE TO CONFIRM")
+                total = QTableWidgetItem("EXCLUDED")
+            else:
+                unit = QTableWidgetItem(_money(line.unit_price_ngn))
+                total = QTableWidgetItem(_money(line.line_total_ngn))
             unit.setTextAlignment(right)
             table.setItem(row, 2, unit)
-            total = QTableWidgetItem(_money(line.line_total_ngn))
             total.setTextAlignment(right)
             table.setItem(row, 3, total)
         foot = table.rowCount()
         table.insertRow(foot)
-        label = QTableWidgetItem(f"TIER TOTAL — {bom.tier.upper()}")
+        provisional = getattr(bom, "is_provisional", False)
+        label = QTableWidgetItem(
+            f"TIER TOTAL — {bom.tier.upper()}"
+            + (" — PROVISIONAL" if provisional else "")
+        )
         label.setFont(mono_font(10, bold=True))
         table.setItem(foot, 0, label)
         table.setSpan(foot, 0, 1, 3)
@@ -875,6 +921,11 @@ class DesignPanel(QWidget):
         total.setFont(mono_font(10, bold=True))
         total.setTextAlignment(right)
         table.setItem(foot, 3, total)
+        self.bom_note_label.setText(
+            f"PROVISIONAL TOTAL — {bom.total_note.upper()}"
+            if provisional
+            else ""
+        )
         # The wiring schematic names the tier's own parts, so a
         # tier switch re-draws it too.
         self._refresh_drawings()

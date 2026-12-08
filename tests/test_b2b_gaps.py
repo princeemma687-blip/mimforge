@@ -285,6 +285,17 @@ def test_payload_for_template_per_practical():
     assert payload_for_template(ALL_TEMPLATES["pendulum"][0]) == 0.0
     assert payload_for_template(ALL_TEMPLATES["titration"][0]) == 0.0
     assert payload_for_template({}) == 0.0
+    # Density: the heaviest solid S4, Wa 4.50 N / 9.81.
+    assert payload_for_template(
+        load_template_data("density")
+    ) == pytest.approx(4.50 / 9.81)
+    # Optics: no block/pin mass is stated, none is invented.
+    assert payload_for_template(load_template_data("optics")) == 0.0
+    # A declared carrier mass is used when the template
+    # states one.
+    optics = load_template_data("optics")
+    optics["machine_design_hint"]["carrier_mass_kg"] = 0.25
+    assert payload_for_template(optics) == pytest.approx(0.25)
 
 
 def test_stability_budget_is_hand_computed_for_hooke():
@@ -648,3 +659,175 @@ def test_dossier_manifest_follows_the_end_effector():
     )
     assert default is not None
     assert "spool" in str(default["end_effector"]).lower()
+
+
+# ------------------------------------------- density / optics / generated
+
+
+def test_density_variations_are_hand_computed():
+    # Wa held at the worked S3 row (3.90 N): U_w = Wa / RD
+    # solid, U_L = RD liquid x U_w, Ww/WL = Wa - U.
+    variations = build_variations(load_template_data("density"))
+    assert variations is not None and variations["key"] == "density"
+    rows = {tuple(r["cells"]): r for r in variations["rows"]}
+    assert len(rows) == 20  # five solids x four liquids
+    assert rows[("7.80", "0.80", "3.90", "0.50", "3.40",
+                 "0.40", "3.50")]
+    assert rows[("2.60", "0.80", "3.90", "1.50", "2.40",
+                 "1.20", "2.70")]
+    assert rows[("7.80", "1.20", "3.90", "0.50", "3.40",
+                 "0.60", "3.30")]
+    assert [r["cells"] for r in variations["rows"] if r["worked"]] == [
+        ["7.80", "0.80", "3.90", "0.50", "3.40", "0.40", "3.50"]
+    ]
+    for row in variations["rows"]:
+        solid_rd, liquid_rd = row["cells"][0], row["cells"][1]
+        result = inspector_compute(
+            "density",
+            {"sel-solid-rd": solid_rd, "sel-liquid-rd": liquid_rd},
+        )
+        assert result["weight_water_n"] == pytest.approx(
+            float(row["cells"][4]), abs=0.005
+        )
+        assert result["weight_liquid_n"] == pytest.approx(
+            float(row["cells"][6]), abs=0.005
+        )
+
+
+def test_optics_variations_are_hand_computed():
+    # Snell: sin r = sin i / n. i = 60, n = 1.50 -> sin r
+    # 0.577, r 35.3 degrees (worked table: 35, n_row 1.51).
+    variations = build_variations(load_template_data("optics"))
+    assert variations is not None and variations["key"] == "optics"
+    rows = {tuple(r["cells"]): r for r in variations["rows"]}
+    assert len(rows) == 20  # five angles x four indices
+    assert rows[("60", "1.50", "0.866", "0.577", "35.3")]
+    assert rows[("20", "1.50", "0.342", "0.228", "13.2")]
+    assert rows[("60", "1.33", "0.866", "0.651", "40.6")]
+    assert [r["cells"] for r in variations["rows"] if r["worked"]] == [
+        ["60", "1.50", "0.866", "0.577", "35.3"]
+    ]
+    assert any(
+        "no optics mass is invented" in note
+        for note in variations["notes"]
+    )
+    for row in variations["rows"]:
+        result = inspector_compute(
+            "optics",
+            {
+                "sel-incidence": row["cells"][0],
+                "sel-refractive-index": row["cells"][1],
+            },
+        )
+        assert result["r_deg"] == pytest.approx(
+            float(row["cells"][4]), abs=0.05
+        )
+        assert result["n_check"] == pytest.approx(
+            float(row["cells"][1])
+        )
+
+
+def _generated_template(*, with_axes=True):
+    from mimforge.generated_practical import (
+        build_generated_practical,
+    )
+
+    payload = {
+        "practical_title": "Heating water",
+        "subject": "Physics",
+        "apparatus": [
+            {"name": "beaker"}, {"name": "thermometer"},
+            {"name": "heater"},
+        ],
+        "procedure_steps": [
+            {
+                "title": "Fill the beaker",
+                "narration": "Fill the beaker with water.",
+                "apparatus_refs": ["beaker"],
+            },
+            {
+                "title": "Heat and read",
+                "narration": "Heat the water and read the "
+                             "thermometer.",
+                "apparatus_refs": ["heater", "thermometer"],
+            },
+        ],
+        "confidence": {"overall": 0.9},
+    }
+    if with_axes:
+        payload["measured_quantities"] = [
+            {"name": "temperature", "unit": "degC"}
+        ]
+        payload["readings"] = [
+            {"temperature": 20}, {"temperature": 40},
+        ]
+        payload["variation_axes"] = [
+            {"name": "temperature", "unit": "degC",
+             "values": [20, 40, 60]},
+        ]
+    result = build_generated_practical(payload)
+    assert result.status == "ok", result.reasons
+    return result.template_data
+
+
+def test_generated_variations_state_axes_not_results():
+    variations = build_variations(_generated_template())
+    assert variations is not None
+    assert variations["key"] == "generated"
+    assert [r["cells"][1] for r in variations["rows"]] == [
+        "20 degC", "40 degC", "60 degC",
+    ]
+    assert not any(r["worked"] for r in variations["rows"])
+    for row in variations["rows"]:
+        assert "teacher to confirm" in row["cells"][0]
+        assert "no practical result" in row["cells"][5]
+    assert any(
+        "machine-only" in note for note in variations["notes"]
+    )
+
+
+def test_generated_variations_machine_only_without_axes():
+    variations = build_variations(_generated_template(with_axes=False))
+    assert variations is not None
+    assert variations["key"] == "generated"
+    assert len(variations["rows"]) == 12  # 4 repeats x 3 positions
+    for row in variations["rows"]:
+        assert "machine-only" in row["cells"][0]
+        assert "not a practical variation" in row["cells"][5]
+    assert not any(r["worked"] for r in variations["rows"])
+    assert any(
+        "No numeric variation axis was recovered" in note
+        for note in variations["notes"]
+    )
+
+
+def test_generated_payload_from_declared_carrier_and_rows():
+    template = _generated_template()
+    assert payload_for_template(template) == 0.0
+    template["generated_practical"]["carrier_mass_kg"] = 0.4
+    assert payload_for_template(template) == pytest.approx(0.4)
+    template = _generated_template()
+    template["observation_spec"]["columns"].append(
+        {"key": "mass_g", "label": "mass", "unit": "g",
+         "precision": 0}
+    )
+    for row, mass in zip(
+        template["observation_spec"]["rows"], (250, 500)
+    ):
+        row["mass_g"] = mass
+    assert payload_for_template(template) == pytest.approx(0.5)
+
+
+def test_density_optics_worked_examples_carry_the_whole_practical():
+    density = build_worked_example(load_template_data("density"))
+    assert density is not None
+    assert len(density["method"]) == 10
+    assert len(density["precautions"]) >= 2
+    assert len(density["discrepancy_checks"]) >= 3
+    joined = " ".join(density["steps"])
+    assert "Relative density of liquid L" in joined
+    optics = build_worked_example(load_template_data("optics"))
+    assert optics is not None
+    assert len(optics["method"]) == 11
+    joined = " ".join(optics["steps"])
+    assert "Refractive index n" in joined

@@ -296,3 +296,26 @@ def test_self_test_subprocess_exits_with_verdict_and_writes_report(tmp_path):
     report = tmp_path / "self-test-report.txt"
     assert report.is_file(), "self-test did not write its report file"
     assert "SELF-TEST OK" in report.read_text(encoding="utf-8")
+
+
+def test_spec_hiddenimports_cover_every_mimforge_module():
+    """Every mimforge module in the source tree is a named
+    hiddenimport in mimforge.spec -- generated_practical
+    included -- so a lazily-imported module cannot go missing
+    from the frozen bundle while the dev venv stays green."""
+    hidden = _spec_hiddenimports()
+    expected = set()
+    for path in (SRC / "mimforge").rglob("*.py"):
+        if path.name == "__main__.py":
+            continue
+        parts = list(path.relative_to(SRC).parts)
+        if parts[-1] == "__init__.py":
+            parts = parts[:-1]
+        else:
+            parts[-1] = parts[-1][:-3]
+        expected.add(".".join(parts))
+    missing = sorted(expected - hidden)
+    assert not missing, (
+        f"mimforge.spec hiddenimports missing {missing}"
+    )
+    assert "mimforge.generated_practical" in hidden

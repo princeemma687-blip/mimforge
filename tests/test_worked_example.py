@@ -96,3 +96,102 @@ def test_electrolysis_charge_and_mass_working():
 def test_template_without_a_table_has_no_worked_example():
     assert build_worked_example({}) is None
     assert build_worked_example({"observation_spec": {}}) is None
+
+
+def test_density_worked_example_labels_liquid_relative_density():
+    example = _steps(load_template_data("density"))
+    assert len(example["table"]["rows"]) == 5
+    joined = " ".join(example["steps"])
+    assert "Relative density of liquid L" in joined
+    assert "relative_density_liquid = 0.8 = 0.8" in joined
+
+
+def test_optics_worked_example_labels_refractive_index():
+    example = _steps(load_template_data("optics"))
+    assert len(example["table"]["rows"]) == 5
+    joined = " ".join(example["steps"])
+    assert "Refractive index n" in joined
+    assert "n = 1.50401 = 1.504" in joined
+    # The slope-of wording is rendered as the number, not
+    # pasted into the equation.
+    assert "of sin i against sin r = " not in joined
+
+
+def _generated_template(*, with_readings=True):
+    from mimforge.generated_practical import (
+        build_generated_practical,
+    )
+
+    payload = {
+        "practical_title": "Heating water",
+        "subject": "Physics",
+        "apparatus": [
+            {"name": "beaker"}, {"name": "thermometer"},
+            {"name": "heater"},
+        ],
+        "procedure_steps": [
+            {
+                "title": "Fill the beaker",
+                "narration": "Fill the beaker with water.",
+                "apparatus_refs": ["beaker"],
+            },
+            {
+                "title": "Heat and read",
+                "narration": "Heat the water and read the "
+                             "thermometer.",
+                "apparatus_refs": ["heater", "thermometer"],
+            },
+        ],
+        "confidence": {"overall": 0.9},
+    }
+    if with_readings:
+        payload["measured_quantities"] = [
+            {"name": "temperature", "unit": "degC"}
+        ]
+        payload["readings"] = [
+            {"temperature": 20}, {"temperature": 40},
+        ]
+    result = build_generated_practical(payload)
+    assert result.status == "ok", result.reasons
+    return result.template_data
+
+
+def test_generated_worked_example_only_recovered_rows():
+    example = build_worked_example(_generated_template())
+    assert example is not None
+    assert example["teacher_confirm"] is True
+    assert example["worked_result_status"] == "not_recovered"
+    assert example["table"]["headers"] == ["temperature (degC)"]
+    assert example["table"]["rows"] == [["20"], ["40"]]
+    joined = " ".join(example["steps"] + example["notes"])
+    assert "No worked result is stated" in joined
+    assert "teacher" in joined.lower()
+    assert "PASS" not in joined
+    assert example["method"] == [
+        "Fill the beaker", "Heat and read",
+    ]
+    assert example["precautions"]
+    assert example["discrepancy_checks"]
+
+
+def test_generated_worked_example_nothing_recovered():
+    example = build_worked_example(
+        _generated_template(with_readings=False)
+    )
+    assert example is not None
+    assert example["table"] == {"headers": [], "rows": []}
+    joined = " ".join(example["steps"])
+    assert "No measured quantities or readings were recovered" in joined
+    assert "No worked result is stated" in joined
+    assert "PASS" not in joined
+
+
+def test_generated_worked_example_columns_without_rows():
+    template = _generated_template()
+    template["observation_spec"]["rows"] = []
+    example = build_worked_example(template)
+    assert example["table"]["headers"] == ["temperature (degC)"]
+    assert example["table"]["rows"] == []
+    assert "no readings were recovered" in " ".join(
+        example["steps"]
+    )

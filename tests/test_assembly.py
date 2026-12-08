@@ -277,3 +277,90 @@ def test_plan_without_template_data_is_the_gantry_alone():
     plan = build_assembly_plan(PARAMS, "prototype")
     assert len(plan.steps) == 9
     assert plan.total_ngn == 69500
+
+
+# ------------------------------------- density / optics / generated
+
+
+def test_density_steps_fit_apparatus_not_consumables():
+    # Water and liquid L are priced but not fitted; the
+    # spring balance, both beakers (one step, quantity 2 on
+    # its line), the solids set and the slotted mass fit.
+    # No spool step appears even on the default flag: the
+    # density template hangs no suspended load.
+    plan = build_assembly_plan(
+        PARAMS, "prototype",
+        template_data=load_template_data("density"),
+        end_effector="clamp",
+    )
+    part_ids = [s.part_id for s in plan.steps]
+    assert "spool_drum" not in part_ids
+    assert "release_gate" not in part_ids
+    apparatus = [s.part_name for s in plan.steps if s.part_id.startswith("apparatus:")]
+    assert apparatus == [
+        "retort stand with clamp", "spring balance", "beaker",
+        "thread", "marker disc", "solid S", "slotted mass",
+    ]
+    assert "water" not in apparatus
+    assert "liquid L" not in apparatus
+    beaker = plan.step_for_part("apparatus:beaker")
+    assert beaker.bom_lines[0].quantity == 2
+    assert plan.total_ngn == 259500
+    assert not plan.is_provisional and plan.total_note == ""
+
+
+def test_optics_steps_fit_block_and_pins_not_paper_or_pencil():
+    plan = build_assembly_plan(
+        PARAMS, "prototype",
+        template_data=load_template_data("optics"),
+        end_effector="two_prong_gripper",
+    )
+    part_ids = [s.part_id for s in plan.steps]
+    assert "spool_drum" not in part_ids
+    assert "release_gate" not in part_ids
+    apparatus = [s.part_name for s in plan.steps if s.part_id.startswith("apparatus:")]
+    assert set(apparatus) == {
+        "glass block", "optical pins", "ruler", "protractor",
+    }
+    assert "white paper" not in apparatus
+    assert "pencil" not in apparatus
+    pins = plan.step_for_part("apparatus:optical pins")
+    assert pins.bom_lines[0].apparatus_quantity == 4
+    assert plan.total_ngn == 220100
+
+
+def test_generated_assembly_survives_unpriced_and_consumables():
+    # Unpriced generated apparatus still takes its fitting
+    # step with a price-to-confirm line (never a ₦0 price);
+    # a consumable-marked item takes no step; no spool step
+    # appears for a gripper generated machine.
+    data = {
+        "template_id": "generated-widget-1",
+        "generated_practical": {"label": "generated"},
+        "practical": {
+            "title": "Widget practical",
+            "apparatus": [
+                {"name": "mystery widget", "quantity": 2},
+                {"name": "cleaning fluid", "quantity": 1,
+                 "consumable": True},
+                {"name": "beaker", "quantity": 2},
+            ],
+        },
+        "steps": [
+            {"order": 1, "narration": "Fit the mystery widget.",
+             "apparatus_refs": ["mystery widget"]},
+        ],
+    }
+    plan = build_assembly_plan(
+        PARAMS, "prototype", template_data=data,
+        end_effector="two_prong_gripper",
+    )
+    part_ids = [s.part_id for s in plan.steps]
+    assert "spool_drum" not in part_ids
+    assert "apparatus:cleaning fluid" not in part_ids
+    widget = plan.step_for_part("apparatus:mystery widget")
+    assert widget.bom_lines[0].is_unpriced
+    assert "price to confirm" in widget.need_text
+    assert "₦0" not in widget.need_text
+    assert plan.is_provisional
+    assert "mystery widget" in plan.total_note

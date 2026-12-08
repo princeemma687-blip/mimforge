@@ -24,7 +24,11 @@ values:
   calculation from the apparatus' own concentrations and volumes;
 - a charge-and-mass practical (quantity/value rows): the charge
   from current and time, the predicted mass from the constants
-  the derived-quantities strings state, and the measured gain.
+  the derived-quantities strings state, and the measured gain;
+- a generated practical (built from a video, teacher-confirm):
+  only the columns and rows actually recovered, with a plain
+  statement that no worked result was recovered -- never a
+  fitted constant, a formula, or a PASS.
 
 A step whose data is missing or does not parse is left out,
 never invented: the table still renders, and the export never
@@ -60,7 +64,10 @@ def _show(value: float, precision: int | None = None) -> str:
 
 def _cell(value: Any, precision: int | None) -> str:
     """One table cell: numbers at the column's precision, text
-    as written."""
+    as written, a missing value as a dash (a sparse recovered
+    row states what it has and no more)."""
+    if value is None:
+        return "—"
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return str(value)
     if precision is None:
@@ -75,17 +82,24 @@ def _table(spec: dict) -> dict | None:
     rows = spec.get("rows") or []
     if not columns or not rows:
         return None
+    normalised = [
+        column if isinstance(column, dict)
+        else {"key": str(column), "label": str(column)}
+        for column in columns
+    ]
     headers = []
-    for column in columns:
+    for column in normalised:
         label = str(column.get("label", column.get("key", "")))
         unit = str(column.get("unit", "") or "")
         headers.append(f"{label} ({unit})" if unit else label)
     formatted = []
     for row in rows:
+        if not isinstance(row, dict):
+            continue
         formatted.append(
             [
                 _cell(row.get(column.get("key")), column.get("precision"))
-                for column in columns
+                for column in normalised
             ]
         )
     return {"headers": headers, "rows": formatted}
@@ -101,6 +115,8 @@ _RESULT_LABELS = {
     "k": "Spring constant k",
     "unknown_mass_g": "Unknown mass",
     "g": "Acceleration due to gravity g",
+    "relative_density_liquid": "Relative density of liquid L",
+    "n": "Refractive index n",
 }
 
 
@@ -157,7 +173,12 @@ def _graph_steps(spec: dict, rows: list[dict]) -> list[str]:
         )
     name, expression = _split_formula(derived[-1])
     label = _RESULT_LABELS.get(name, name or "Recovered value")
-    shown = expression.replace("slope", _sig(slope, 6))
+    if expression.strip().lower().startswith("slope"):
+        # "n = slope of sin i against sin r": the slope IS
+        # the recovered value, stated as the number.
+        shown = _sig(slope, 6)
+    else:
+        shown = expression.replace("slope", _sig(slope, 6))
     unit = str(worked.get("derived_constant_unit", "") or "")
     steps.append(
         f"{label}: {name} = {shown} = {_sig(recovered, 4)}"
@@ -372,53 +393,34 @@ def _charge_steps(spec: dict, rows: list[dict]) -> list[str]:
     return steps
 
 
-def build_worked_example(template_data: dict) -> dict | None:
-    """The worked example for one template, as data: the
-    readings ``table`` (headers + formatted rows) and the
-    ``steps`` of working that follow from it. None when the
-    template carries no readings table to work from.
+def _is_generated(template_data: dict) -> bool:
+    """A generated (built-from-video, teacher-confirm)
+    template, by any of its marks: the generated metadata,
+    a ``generated-*`` id, or a teacher-confirm verification
+    mode. Mirrors blueprint3d.is_generated_template without
+    importing the scene machinery into this module."""
+    if not isinstance(template_data, dict):
+        return False
+    metadata = template_data.get("generated_practical")
+    if isinstance(metadata, dict) and metadata.get("built_from_video"):
+        return True
+    if str(template_data.get("template_id", "") or "").startswith(
+        "generated-"
+    ):
+        return True
+    practical = template_data.get("practical")
+    if isinstance(practical, dict) and str(
+        practical.get("id", "") or ""
+    ).startswith("generated-"):
+        return True
+    spec = template_data.get("observation_spec") or {}
+    return spec.get("verification_mode") == "teacher_confirm"
 
-    The return also carries the template's own ``method``
-    (its step titles, in order), ``precautions`` and
-    ``discrepancy_checks`` (each ``{"detects", "diagnosis"}``)
-    -- the same standard the titration and electrolysis
-    templates set, so the worked-example section of the
-    blueprint shows the whole practical, not just its
-    arithmetic. A template that states none of a list gives
-    an empty list for it, never an invented entry."""
-    spec = (template_data or {}).get("observation_spec") or {}
-    table = _table(spec)
-    if table is None:
-        return None
-    rows = [dict(r) for r in (spec.get("rows") or [])]
-    graph = spec.get("graph_spec") or {}
-    form = str(graph.get("form", "") or "")
-    steps: list[str] = []
-    try:
-        if graph.get("x_quantity") and graph.get("y_quantity"):
-            steps = _graph_steps(spec, rows)
-        elif any(
-            isinstance(c.get("key"), str) and "titre" in c["key"]
-            for c in (spec.get("columns") or [])
-        ):
-            steps = _titre_steps(spec, rows, template_data)
-        elif form.startswith("none"):
-            steps = _charge_steps(spec, rows)
-    except Exception:
-        steps = []
-    if not steps:
-        # The table alone is still worth showing; the working
-        # could not be computed from this template's data.
-        steps = [
-            "The readings above are the template's worked table; "
-            "the step-by-step working could not be computed from "
-            "this template's data, so none is stated rather than "
-            "guessed."
-        ]
-    notes: list[str] = []
-    precision_notes = spec.get("precision_notes")
-    if isinstance(precision_notes, str) and precision_notes.strip():
-        notes.append(precision_notes.strip())
+
+def _method_lists(template_data: dict) -> dict:
+    """The template's own method titles, precautions and
+    discrepancy checks -- empty lists when it states none,
+    never invented entries."""
     method = [
         str(s.get("title", "")).strip()
         for s in sorted(
@@ -444,10 +446,170 @@ def build_worked_example(template_data: dict) -> dict | None:
                 {"detects": detects, "diagnosis": diagnosis}
             )
     return {
-        "table": table,
-        "steps": steps,
-        "notes": notes,
         "method": method,
         "precautions": precautions,
         "discrepancy_checks": discrepancy_checks,
+    }
+
+
+def _generated_worked_example(template_data: dict) -> dict:
+    """The worked-example structure for a generated practical,
+    in the same shape the blueprint renders for a library
+    practical -- table, steps, notes, method, precautions,
+    discrepancy checks -- with the honesty the generated
+    path requires: the table holds only the columns and
+    rows actually recovered (empty when none were), and the
+    steps state plainly that no worked result was recovered.
+    No constant is fitted, no formula is stated, and there
+    is no PASS: a teacher confirms the readings and the
+    method first."""
+    spec = template_data.get("observation_spec") or {}
+    columns = list(spec.get("columns") or [])
+    rows = [
+        dict(r) for r in (spec.get("rows") or [])
+        if isinstance(r, dict)
+    ]
+    if not columns and rows:
+        # Recovered rows without stated columns: the columns
+        # are the rows' own keys, in first-seen order.
+        keys: list[str] = []
+        for row in rows:
+            for key in row:
+                if key not in keys:
+                    keys.append(key)
+        columns = [{"key": key, "label": key} for key in keys]
+    table = _table({**spec, "columns": columns, "rows": rows})
+    if table is None:
+        # Columns recovered but no rows (or neither): keep
+        # the recovered headers, with honestly empty rows.
+        headers = []
+        for column in columns:
+            if isinstance(column, dict):
+                label = str(
+                    column.get("label", column.get("key", ""))
+                )
+                unit = str(column.get("unit", "") or "")
+            else:
+                label, unit = str(column), ""
+            headers.append(f"{label} ({unit})" if unit else label)
+        table = {"headers": headers, "rows": []}
+    steps = [
+        "This practical was generated from a video and is "
+        "teacher-confirm: the apparatus, steps and any "
+        "readings below were recovered from the video "
+        "analysis, not taken from a verified method.",
+    ]
+    if table["rows"]:
+        steps.append(
+            "The table above holds only the readings actually "
+            "recovered from the video. No reading has been "
+            "invented, averaged or completed, and a teacher "
+            "must confirm every value before it is used."
+        )
+    elif table["headers"]:
+        steps.append(
+            "The quantities above were named in the video "
+            "analysis, but no readings were recovered from "
+            "the video, so the rows are empty. A teacher "
+            "supplies the readings; none have been invented."
+        )
+    else:
+        steps.append(
+            "No measured quantities or readings were recovered "
+            "from the video, so there is no readings table. A "
+            "teacher supplies the quantities and readings; "
+            "none have been invented."
+        )
+    steps.append(
+        "No worked result is stated: no derived constant, "
+        "formula or expected value was recovered or verified "
+        "for this generated practical, so none is claimed "
+        "here. A teacher confirms the readings and the "
+        "method, and only then is a result worked."
+    )
+    notes: list[str] = []
+    precision_notes = spec.get("precision_notes")
+    if isinstance(precision_notes, str) and precision_notes.strip():
+        notes.append(precision_notes.strip())
+    metadata = template_data.get("generated_practical") or {}
+    if isinstance(metadata, dict):
+        for item in metadata.get("not_recovered") or []:
+            text = str(item).strip()
+            if text:
+                notes.append(f"Not recovered: {text}")
+    return {
+        "table": table,
+        "steps": steps,
+        "notes": notes,
+        **_method_lists(template_data),
+        "teacher_confirm": True,
+        "worked_result_status": "not_recovered",
+    }
+
+
+def build_worked_example(template_data: dict) -> dict | None:
+    """The worked example for one template, as data: the
+    readings ``table`` (headers + formatted rows) and the
+    ``steps`` of working that follow from it. None when a
+    library template carries no readings table to work
+    from. A generated practical always returns its
+    teacher-confirm structure (see
+    :func:`_generated_worked_example`), even when nothing
+    was recovered, so the section states that plainly
+    instead of vanishing.
+
+    The return also carries the template's own ``method``
+    (its step titles, in order), ``precautions`` and
+    ``discrepancy_checks`` (each ``{"detects", "diagnosis"}``)
+    -- the same standard the titration and electrolysis
+    templates set, so the worked-example section of the
+    blueprint shows the whole practical, not just its
+    arithmetic. A template that states none of a list gives
+    an empty list for it, never an invented entry."""
+    template_data = template_data or {}
+    if _is_generated(template_data):
+        return _generated_worked_example(template_data)
+    spec = template_data.get("observation_spec") or {}
+    table = _table(spec)
+    if table is None:
+        return None
+    rows = [
+        dict(r) for r in (spec.get("rows") or [])
+        if isinstance(r, dict)
+    ]
+    graph = spec.get("graph_spec") or {}
+    form = str(graph.get("form", "") or "")
+    steps: list[str] = []
+    try:
+        if graph.get("x_quantity") and graph.get("y_quantity"):
+            steps = _graph_steps(spec, rows)
+        elif any(
+            isinstance(c, dict)
+            and isinstance(c.get("key"), str)
+            and "titre" in c["key"]
+            for c in (spec.get("columns") or [])
+        ):
+            steps = _titre_steps(spec, rows, template_data)
+        elif form.startswith("none"):
+            steps = _charge_steps(spec, rows)
+    except Exception:
+        steps = []
+    if not steps:
+        # The table alone is still worth showing; the working
+        # could not be computed from this template's data.
+        steps = [
+            "The readings above are the template's worked table; "
+            "the step-by-step working could not be computed from "
+            "this template's data, so none is stated rather than "
+            "guessed."
+        ]
+    notes: list[str] = []
+    precision_notes = spec.get("precision_notes")
+    if isinstance(precision_notes, str) and precision_notes.strip():
+        notes.append(precision_notes.strip())
+    return {
+        "table": table,
+        "steps": steps,
+        "notes": notes,
+        **_method_lists(template_data),
     }

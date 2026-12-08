@@ -393,9 +393,9 @@ def _finish_enumeration(window, tmp_path, monkeypatch, backend, fake):
     dp.tier_combo.setCurrentIndex(dp.tier_combo.findData("industrial"))
     industrial = _table_text()
     check("Design · tier switch (materials table reprices)",
-          industrial != proto and "₦359,500" in dp.readout.toPlainText(),
+          industrial != proto and "₦402,500" in dp.readout.toPlainText(),
           "itemised table changed with the tier; readout lists the "
-          "industrial total ₦359,500")
+          "industrial total ₦402,500")
     dp.tier_combo.setCurrentIndex(dp.tier_combo.findData("prototype"))
 
     # ---- Design: CAD exports are risk-gated ----------------------------

@@ -126,6 +126,75 @@ def test_periodic_analysis_accepts_three_crossings():
     assert analysis.n_crossings == 3
 
 
+def test_halves_agreement_tolerance():
+    """The 25% halves rule, on the Stage D numbers and the
+    boundary: the red track's halves (2.06 vs 3.98 s, 63%
+    apart) and the grey track's (18.08 vs 2.78 s, 147% apart)
+    both refuse; halves 22% apart agree; identical halves
+    agree with zero difference."""
+    from mimforge.perception import halves_agreement
+
+    agrees, rel = halves_agreement(2.06, 3.98)
+    assert not agrees
+    assert rel == pytest.approx(0.63, abs=0.02)
+    agrees, rel = halves_agreement(18.08, 2.78)
+    assert not agrees
+    assert rel == pytest.approx(1.47, abs=0.02)
+    agrees, rel = halves_agreement(2.0, 2.5)
+    assert agrees
+    assert rel == pytest.approx(0.22, abs=0.02)
+    agrees, rel = halves_agreement(2.5, 2.5)
+    assert agrees
+    assert rel == 0.0
+
+
+def _varying_period_track() -> TrackResult:
+    """A track whose upward crossings sit at 2.0, 20.08, 38.16,
+    40.94 and 43.72 s: intervals 18.08, 18.08, 2.78, 2.78 --
+    the grey Stage D track's shape (first half 18.08 s, second
+    half 2.78 s). Built as brief +1 blips on a -1 baseline so
+    each blip's leading edge is one upward crossing."""
+    times = np.arange(0.0, 45.0, 0.05)
+    values = np.full_like(times, -1.0)
+    for c in (2.0, 20.08, 38.16, 40.94, 43.72):
+        values[(times >= c) & (times < c + 0.15)] = 1.0
+    return TrackResult(
+        times=times, xs=values, ys=np.zeros_like(values),
+        fps=20.0, frames_total=values.size, frames_tracked=values.size,
+    )
+
+
+def test_periodic_analysis_refuses_disagreeing_halves():
+    """Stage D open case: 10.43 s from 7 crossings, halves 18.08
+    vs 2.78 s. The halves disagree far beyond the 25% tolerance,
+    so the analysis refuses instead of carrying the mean forward
+    as if it were a period -- drift, not oscillation."""
+    with pytest.raises(ValueError) as caught:
+        analyse_periodic(_varying_period_track(), axis="x")
+    # The first half measures 18.10 s, not 18.08 s: the crossing
+    # is interpolated between samples, so it lands a fraction of
+    # a sample past each blip's leading edge. The refusal, and
+    # the 147% disagreement, are what the test pins.
+    assert "18.10" in str(caught.value)
+    assert "2.78" in str(caught.value)
+
+
+def test_periodic_analysis_accepts_agreeing_halves():
+    """The same construction with steady intervals yields the
+    period: the halves rule refuses drift, not real periods."""
+    times = np.arange(0.0, 25.0, 0.05)
+    values = np.full_like(times, -1.0)
+    for c in (2.0, 6.5, 11.0, 15.5, 20.0):
+        values[(times >= c) & (times < c + 0.15)] = 1.0
+    track = TrackResult(
+        times=times, xs=values, ys=np.zeros_like(values),
+        fps=20.0, frames_total=values.size, frames_tracked=values.size,
+    )
+    analysis = analyse_periodic(track, axis="x")
+    assert analysis.mean_period_s == pytest.approx(4.5)
+    assert analysis.n_crossings == 5
+
+
 # ------------------------------------------- full spec audit (2026-11-26)
 
 

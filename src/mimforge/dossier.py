@@ -146,6 +146,43 @@ def _money(value: float) -> str:
     return f"₦{value:,.0f}"
 
 
+#: The exact label every generated (built-from-video) practical
+#: carries, in every section that describes it. The same words
+#: :data:`mimforge.generated_practical.GENERATED_LABEL` stamps on
+#: the template data; stated here so the document builders do not
+#: import the station clients to render a heading.
+GENERATED_LABEL = (
+    "BUILT FROM THIS VIDEO — GENERATED PRACTICAL, TEACHER TO CONFIRM"
+)
+
+
+def is_generated_template(template_data: Any) -> bool:
+    """Whether this template data is a generated practical: the
+    generated metadata / ``generated-*`` id
+    (:func:`mimforge.design.is_generated_template`), or a
+    teacher-confirm verification mode -- the same marks the
+    worked-example builder reads, so a generated practical can
+    never render as a verified library one because one mark was
+    lost in transit."""
+    if not isinstance(template_data, dict):
+        return False
+    from .design import is_generated_template as _is_generated
+
+    if _is_generated(template_data):
+        return True
+    spec = template_data.get("observation_spec") or {}
+    return (
+        isinstance(spec, dict)
+        and spec.get("verification_mode") == "teacher_confirm"
+    )
+
+
+def generated_label(template_data: Any) -> str:
+    """The exact generated-practical label for this template, or
+    "" for a library practical."""
+    return GENERATED_LABEL if is_generated_template(template_data) else ""
+
+
 # ------------------------------------------------------------ machine views
 
 _PART_COLOURS = [
@@ -674,18 +711,49 @@ footer { border-top:1px solid #343A42; padding:10px 22px; color:#7A838D; font-si
 
 
 def _bom_table(bom: Bom) -> str:
-    rows = "".join(
-        "<tr>"
-        f"<td>{_esc(line.name)}</td>"
-        f'<td class="num">{line.quantity}</td>'
-        f'<td class="num">{_money(line.unit_price_ngn)}</td>'
-        f'<td class="num">{_money(line.line_total_ngn)}</td>'
-        "</tr>"
-        for line in bom.lines
+    """One tier's materials table. A provisional BOM (generated
+    apparatus nobody has priced) says so in its heading and in
+    the total's own note: the figure is the priced items only,
+    the unpriced lines are named price-to-confirm in the table,
+    and no ₦0 pretends an unpriced item is free."""
+    def _row(line: BomLine) -> str:
+        note = (
+            f'<div class="meta">{_esc(line.note)}</div>'
+            if line.note
+            else ""
+        )
+        if line.is_unpriced:
+            unit = "price to confirm"
+            total = "excluded — price to confirm"
+        else:
+            unit = _money(line.unit_price_ngn)
+            total = _money(line.line_total_ngn)
+        return (
+            "<tr>"
+            f"<td>{_esc(line.name)}{note}</td>"
+            f'<td class="num">{line.quantity}</td>'
+            f'<td class="num">{_esc(unit)}</td>'
+            f'<td class="num">{_esc(total)}</td>'
+            "</tr>"
+        )
+
+    rows = "".join(_row(line) for line in bom.lines)
+    heading = (
+        f"<h3>TIER — {_esc(bom.tier.upper())} · "
+        f"TOTAL {_money(bom.total_ngn)}"
     )
+    note_html = ""
+    if bom.is_provisional:
+        heading += " (PROVISIONAL — PRICED ITEMS ONLY)"
+        note_html = (
+            f'<p class="meta"><b>Provisional total:</b> '
+            f"{_esc(bom.total_note)}</p>"
+        )
+    heading += "</h3>"
     return (
-        f"<h3>TIER — {_esc(bom.tier.upper())} · TOTAL {_money(bom.total_ngn)}</h3>"
-        "<table><thead><tr><th>MATERIAL</th><th class='num'>QTY</th>"
+        heading
+        + note_html
+        + "<table><thead><tr><th>MATERIAL</th><th class='num'>QTY</th>"
         "<th class='num'>UNIT PRICE</th><th class='num'>LINE TOTAL</th>"
         f"</tr></thead><tbody>{rows}</tbody></table>"
     )
@@ -770,7 +838,13 @@ def _spec_step_rows(template_data: dict, lesson) -> list[dict[str, Any]]:
 
 def _as_bom(value: Any) -> Bom | None:
     """A tier BOM as a Bom object, whether it arrived as one or as
-    bom_to_dict output (the form a stored package carries)."""
+    bom_to_dict output (the form a stored package carries). Every
+    line field bom_to_dict writes is preserved -- apparatus key
+    and quantity, price status and note included -- so a stored
+    provisional BOM (generated apparatus, price to confirm)
+    round-trips with its unpriced lines, ``is_provisional`` and
+    ``total_note`` intact instead of silently becoming a fully
+    priced BOM at ₦0 a line."""
     if isinstance(value, Bom):
         return value
     if isinstance(value, dict):
@@ -789,11 +863,22 @@ def _as_bom(value: Any) -> Bom | None:
                             line.get("line_total_ngn", 0.0)
                         ),
                         trace=str(line.get("trace", "")),
+                        apparatus_key=str(
+                            line.get("apparatus_key", "") or ""
+                        ),
+                        apparatus_quantity=int(
+                            line.get("apparatus_quantity", 0) or 0
+                        ),
+                        price_status=str(
+                            line.get("price_status", "priced")
+                            or "priced"
+                        ),
+                        note=str(line.get("note", "") or ""),
                     )
                     for line in value.get("lines", []) or []
                 ],
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, AttributeError):
             return None
     return None
 
@@ -925,6 +1010,22 @@ def build_specification(
                 section["outcome_spec"] = str(practical["outcome_spec"])
         if template_data.get("template_id"):
             section["template_id"] = str(template_data["template_id"])
+        if is_generated_template(template_data):
+            # A generated practical's specification carries its
+            # label and its verification mode in the data itself,
+            # so specification.json in a signed package states
+            # teacher-confirm exactly as the document does.
+            section["generated_label"] = GENERATED_LABEL
+            section["verification_mode"] = "teacher_confirm"
+            metadata = template_data.get("generated_practical")
+            if isinstance(metadata, dict) and metadata.get(
+                "not_recovered"
+            ):
+                section["not_recovered"] = [
+                    str(item)
+                    for item in metadata["not_recovered"]
+                    if str(item).strip()
+                ]
         section["platform_id"] = str(
             template_data.get("platform_id") or PLATFORM_ID
         )
@@ -1100,8 +1201,27 @@ def _specification_section_html_inner(spec: dict) -> str:
         "Anything not stated here is not known, not guessed.</p>",
     ]
     identity = spec.get("what_it_is")
+    if isinstance(identity, dict) and identity.get("generated_label"):
+        out.append(
+            f"<p><b>{_esc(identity['generated_label'])}</b></p>"
+            "<p>This practical was generated from a video, not "
+            "taken from the verified library. Its apparatus, "
+            "steps and any readings are teacher to confirm; "
+            "verification is teacher-confirm and no worked "
+            "result is claimed until a teacher confirms them.</p>"
+        )
     if isinstance(identity, dict):
         rows = [("PROJECT", str(identity.get("project_title", "")))]
+        if identity.get("generated_label"):
+            rows.append(
+                ("GENERATED PRACTICAL",
+                 str(identity["generated_label"]))
+            )
+            rows.append(
+                ("VERIFICATION",
+                 "teacher-confirm — not verified; a teacher "
+                 "confirms the apparatus, steps and readings")
+            )
         if identity.get("practical_title"):
             rows.append(("PRACTICAL", str(identity["practical_title"])))
         if identity.get("subject"):
@@ -1133,6 +1253,16 @@ def _specification_section_html_inner(spec: dict) -> str:
             )
         out.append("<h3>WHAT IT IS</h3>")
         out.append(_spec_table(rows))
+        not_recovered = identity.get("not_recovered") or []
+        if not_recovered:
+            items = "".join(
+                f"<li>{_esc(item)}</li>" for item in not_recovered
+            )
+            out.append(
+                "<p><b>Not recovered from the video</b> — stated "
+                "plainly, never filled in:</p>"
+                f"<ul>{items}</ul>"
+            )
     task = spec.get("what_it_does")
     if isinstance(task, dict):
         out.append("<h3>WHAT IT DOES</h3>")
@@ -1458,7 +1588,11 @@ def build_dossier_html(
 
     # -- materials: every tier, itemised, with its total.
     materials_html = "".join(
-        _bom_table(tier_boms[tier]) for tier in TIERS if tier in tier_boms
+        _bom_table(bom)
+        for tier in TIERS
+        if tier in tier_boms
+        for bom in [_as_bom(tier_boms[tier])]
+        if bom is not None
     )
 
     # -- safety: the assessment itself + its sign-off.
@@ -1529,6 +1663,16 @@ def build_dossier_html(
         except Exception:
             specification = None
     spec_html = specification_section_html(specification)
+    label = generated_label(template_data)
+    if label and label not in spec_html:
+        # A caller-supplied specification built elsewhere may
+        # predate the generated label; the document states it
+        # regardless -- a generated practical never loses its
+        # label because its specification arrived without one.
+        spec_html = f"<p><b>{_esc(label)}</b></p>" + spec_html
+    label_html = (
+        f'<div class="dim"><b>{_esc(label)}</b></div>' if label else ""
+    )
 
     views_html = "".join(
         f'<figure><img src="{images[key]}" alt="{key} view">'
@@ -1554,6 +1698,7 @@ def build_dossier_html(
 <body>
 <header>
 <h1>PRODUCTION DOCUMENT — {_esc(project_title)}</h1>
+{label_html}
 <div class="dim">{_esc(title)} · {_esc(subject)} · PLATFORM {_esc(platform)} · GENERATED {_esc(generated_at)}</div>
 <div class="dim">SIGN-OFF: {_esc(signoff)}</div>
 </header>

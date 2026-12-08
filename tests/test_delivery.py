@@ -145,7 +145,11 @@ def test_exported_package_carries_the_itemised_bom(
     """The exported package must carry the necessary materials in
     full: every tier's itemised lines inside bom.json, surviving
     the signing + verification path unchanged."""
-    from mimforge.bom import TIERS, PartsDB, generate_bom
+    from mimforge.bom import (
+        TIERS,
+        PartsDB,
+        generate_bom_for_template,
+    )
     from mimforge.design import build_gantry
 
     assessment = delivery.build_assessment(template_data)
@@ -173,11 +177,16 @@ def test_exported_package_carries_the_itemised_bom(
     assert "bom.json" in manifest["files"]
     payload = signing.load_verified_package(out, public_pem)
     stored = json.loads(payload["bom.json"])
+    # The package BOM is the whole machine the blueprint prices:
+    # gantry + the template's apparatus at its quantities + the
+    # robot teacher, through generate_bom_for_template.
     part_ids = build_gantry(GantryParameters()).part_ids
     db = PartsDB()
     assert set(stored) == set(TIERS)
     for tier in TIERS:
-        expected = generate_bom(db, tier, part_ids)
+        expected = generate_bom_for_template(
+            db, tier, part_ids, template_data, include_robot=True
+        )
         tier_data = stored[tier]
         assert tier_data["total_ngn"] == expected.total_ngn
         assert len(tier_data["lines"]) == len(expected.lines)
@@ -363,3 +372,141 @@ def test_design_fingerprint_tracks_the_parameters():
     base = fingerprint_design(GantryParameters())
     assert base == fingerprint_design(GantryParameters())
     assert base != fingerprint_design(GantryParameters(span_mm=800.0))
+
+
+# ------------------------------------- density / optics / generated
+
+GENERATED_LABEL = (
+    "BUILT FROM THIS VIDEO — GENERATED PRACTICAL, TEACHER TO CONFIRM"
+)
+
+
+def _generated_data():
+    from mimforge.generated_practical import build_generated_practical
+
+    result = build_generated_practical(
+        {
+            "apparatus": [
+                {"name": "spring balance", "quantity": 1},
+                {"name": "beaker", "quantity": 2},
+                {"name": "mystery widget", "quantity": 1},
+            ],
+            "sequence": (
+                "Hang the solid from the spring balance and read "
+                "its weight in air. Lower it into the beaker of "
+                "water and read the balance again."
+            ),
+            "confidence": {"apparatus": 0.9, "overall": 0.86},
+        },
+        source_name="density-demo.mp4",
+        withheld_library_keys=("density",),
+    )
+    assert result.status == "ok", result.reasons
+    return result.template_data
+
+
+def test_bom_payload_density_optics_totals_no_spool():
+    expected = {
+        "density": ("clamp", [259500, 424000, 772500]),
+        "optics": ("two_prong_gripper", [220100, 384600, 733100]),
+    }
+    for name, (effector, totals) in expected.items():
+        data = load_template_data(name)
+        manifest = delivery.package_manifest(GantryParameters(), data)
+        assert manifest.end_effector == effector
+        payload = delivery.bom_payload(
+            GantryParameters(),
+            end_effector=manifest.end_effector,
+            template_data=data,
+        )
+        assert [payload[t]["total_ngn"] for t in payload] == totals
+        for tier_data in payload.values():
+            assert tier_data["is_provisional"] is False
+            names = [line["name"] for line in tier_data["lines"]]
+            assert not any("Spool drum" in n for n in names)
+            assert not any("Release gate" in n for n in names)
+        plan = delivery.build_task_plan(data, manifest)
+        actions = [step["action"] for step in plan["steps"]]
+        assert "read" in actions
+        assert set(actions) <= set(manifest.allowed_primitives)
+
+
+def test_generated_package_is_provisional_and_labelled(tmp_path):
+    data = _generated_data()
+    params = GantryParameters()
+    manifest = delivery.package_manifest(params, data)
+    assert manifest.end_effector == "two_prong_gripper"
+    plan = delivery.build_task_plan(data, manifest)
+    assert GENERATED_LABEL in plan["title"]
+    code = delivery.generate_checked_code(data, params)
+    assert "spool_radius" not in code.controller
+    assert GENERATED_LABEL in code.control_panel
+    assessment = delivery.build_assessment(data)
+    files = delivery.package_files(
+        project_id="gen1",
+        project_title="Generated Bench",
+        template_name="generated",
+        template_data=data,
+        draft=None,
+        lesson=None,
+        assessment=assessment,
+        params=params,
+        code=code,
+        manifest=manifest,
+        task_plan=plan,
+    )
+    project = json.loads(files["project.json"])
+    assert project["generated_label"] == GENERATED_LABEL
+    assert project["verification_mode"] == "teacher_confirm"
+    design = json.loads(files["design.json"])
+    assert "spool_radius_mm" not in design
+    bom = json.loads(files["bom.json"])
+    for tier_data in bom.values():
+        assert tier_data["is_provisional"] is True
+        assert "mystery widget" in tier_data["unpriced_apparatus"]
+        assert "price to confirm" in tier_data["total_note"]
+        names = [line["name"] for line in tier_data["lines"]]
+        assert not any("Spool drum" in n for n in names)
+    spec = json.loads(files["specification.json"])
+    assert spec["what_it_is"]["generated_label"] == GENERATED_LABEL
+    stored_manifest = json.loads(files["capability-manifest.json"])
+    assert stored_manifest["end_effector"] == "two_prong_gripper"
+    stored_plan = json.loads(files["task-plan.json"])
+    assert GENERATED_LABEL in json.dumps(stored_plan, ensure_ascii=False)
+    # QNX section/files travel with the package, host-verified
+    # labelling intact; no QNX claim is upgraded for a generated
+    # practical.
+    qnx_text = "\n".join(
+        files[name].decode("utf-8", "replace")
+        for name in files
+        if name.startswith("qnx/")
+    )
+    assert "host-verified" in qnx_text.lower()
+    # The sign-off gate is unchanged: unsigned refuses, before
+    # anything is written, generated or not.
+    private_pem, _public_pem = delivery.load_or_create_keypair(
+        tmp_path / "keys"
+    )
+    out = tmp_path / "gen.tmachine"
+    with pytest.raises(risk.ExportBlocked):
+        delivery.export_signed_package(
+            files, assessment, out, private_pem
+        )
+    assert not out.exists()
+
+
+def test_density_package_design_and_code_carry_no_spool():
+    data = load_template_data("density")
+    params = GantryParameters()
+    # Even with the generic default flag, density code/design
+    # carry no spool dimensions.
+    code = delivery.generate_checked_code(data, params)
+    assert "spool_radius" not in code.controller
+    assert "weigh_in_air_button" in code.control_panel
+    assert "balance_reading_readout" in code.control_panel
+    optics_code = delivery.generate_checked_code(
+        load_template_data("optics"), params
+    )
+    assert "spool_radius" not in optics_code.controller
+    assert "place_pins_button" in optics_code.control_panel
+    assert "camera_view_readout" in optics_code.control_panel

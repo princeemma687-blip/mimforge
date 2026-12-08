@@ -897,10 +897,12 @@ def _scene_section_html(
             "</div>"
         )
     # The inspector panel for this practical, when the
-    # template is one of the known five: controls whose values
-    # the inspector script recomputes live, from the worked
-    # formulas. The panel is plain HTML, so it works even on
-    # a device whose WebGL cannot start.
+    # template is one of the seven known practicals or a
+    # generated practical: controls whose values the inspector
+    # script recomputes live, from the worked formulas (for a
+    # generated practical, machine-only settings -- no practical
+    # result is stated). The panel is plain HTML, so it works
+    # even on a device whose WebGL cannot start.
     inspector_html = ""
     inspector_wire = ""
     inspector = (
@@ -974,9 +976,23 @@ def _scene_section_html(
             f"{spec['suspension_range_mm'][1]:.0f} mm working "
             "range)"
         )
+    label = dossier.generated_label(template_data)
+    label_html = (
+        f"<p><b>{_esc(label)}</b></p>"
+        "<p>The demo and the inspector below are for this "
+        "generated practical: the demo walks the robot hand "
+        "through the generated steps over the schematic "
+        "apparatus, and the inspector varies machine settings "
+        "only. Neither states a practical result — no worked "
+        "result was recovered from the video, and a teacher "
+        "confirms the apparatus, steps and readings first.</p>"
+        if label
+        else ""
+    )
     return f"""
 <section class="frame">
 <h2><span class="secno">01</span>INTERACTIVE 3D — THE MACHINE FROM ITS REAL DIMENSIONS</h2>
+{label_html}
 <p>Drag to orbit, scroll to zoom. Every box below is drawn at the
 design's own dimensions — span {spec['overall_mm'][0]:.0f} mm,
 depth {spec['overall_mm'][1]:.0f} mm, overall height
@@ -1156,7 +1172,25 @@ def _task_plans_html(task_plans) -> str:
 # ------------------------------------------------------ verification
 
 
-def _verification_html(verification) -> str:
+def _verification_html(verification, template_data=None) -> str:
+    label = dossier.generated_label(template_data)
+    if label:
+        # Teacher-confirm verification never renders a PASS, a
+        # fitted value or a tolerance band -- whatever a caller
+        # supplied, a generated practical has no verified worked
+        # result to pass against. The plain statement replaces
+        # the verdict entirely.
+        return (
+            f"<p><b>{_esc(label)}</b></p>"
+            "<p><b>Verification: NOT VERIFIED — TEACHER TO "
+            "CONFIRM.</b> This practical was generated from a "
+            "video; no worked result was recovered from the "
+            "video and none is claimed here, so there is no "
+            "PASS to state. A teacher confirms the apparatus, "
+            "the steps and any readings against the video "
+            "first; only then can a result be worked and "
+            "verified.</p>"
+        )
     if not isinstance(verification, dict):
         return f"<p>{_NO_VERIFICATION_LINE}</p>"
     out = []
@@ -1212,6 +1246,183 @@ def _verification_html(verification) -> str:
         out.append(f"<p><b>Tolerance:</b> {_esc(tolerance)}</p>")
     if not out:
         return f"<p>{_NO_VERIFICATION_LINE}</p>"
+    return "\n".join(out)
+
+
+def _identification_html(identification, template_data=None) -> str:
+    """The identification block for the verification section: the
+    proposed template and its confidence (low confidence labelled
+    as such), the evidence, and -- unless the caller knows the
+    video supplied measured rows -- the plain statement that the
+    video contributed no measurement, so the worked values are
+    never read as measurements from the video. Malformed input
+    renders nothing: a broken identification record must never
+    break the export. With no identification given, nothing is
+    rendered and the document is exactly as before -- except for
+    a generated practical, whose identification block always
+    carries its exact label and states plainly that no library
+    practical was applied to this video."""
+    label = dossier.generated_label(template_data)
+    lines: list[str] = []
+    if identification is not None:
+        try:
+            from .identification import identification_lines
+
+            lines = identification_lines(identification)
+        except Exception:
+            lines = []
+    if not lines and not label:
+        return ""
+    out = ["<h3>IDENTIFICATION — WHAT THE VIDEO SHOWS</h3>"]
+    if label:
+        out.append(f"<p><b>{_esc(label)}</b></p>")
+        out.append(
+            "<p>No library practical was applied to this video: "
+            "the practical in this blueprint was generated from "
+            "the video itself, and a teacher confirms it "
+            "against the video before it is trusted.</p>"
+        )
+    out.extend(f"<p>{_esc(line)}</p>" for line in lines)
+    return "\n".join(out)
+
+
+def _track_identity_line(label, coverage, identity, verb="TRACKED") -> str:
+    """One track's plain-words line: BOTH its coverage and its
+    identity verdict. A failed identity is named FAILED with the
+    plain reason, never left to read as a success from the
+    coverage figure alone; an unchecked identity says so, never
+    passes quietly. ``coverage`` prefers the measured figure
+    (``coverage_measured``) when the record carries it."""
+    if isinstance(coverage, (int, float)) and not isinstance(coverage, bool):
+        head = f"{label} — {verb} IN {float(coverage):.0%} OF FRAMES"
+    else:
+        head = f"{label} — COVERAGE NOT MEASURED"
+    if isinstance(identity, dict) and "passed" in identity:
+        if identity.get("passed"):
+            return (
+                head + " — IDENTITY CONFIRMED: THE FOLLOWED THING "
+                "MATCHED THE OBJECT IT WAS ASKED FOR"
+            )
+        reason = str(identity.get("reason") or "").strip()
+        if reason:
+            return head + f" — IDENTITY FAILED: {reason}"
+        return head + " — IDENTITY FAILED"
+    return (
+        head + " — IDENTITY WAS NOT CHECKED, SO THIS COVERAGE "
+        "SAYS NOTHING ABOUT WHETHER THE RIGHT THING WAS FOLLOWED"
+    )
+
+
+def _coverage_of(record) -> float | None:
+    """The measured coverage of a serialised track record, when
+    it carries one -- the headline the import itself reports,
+    never the bridged figure folded in silently."""
+    if not isinstance(record, dict):
+        return None
+    for key in ("coverage_measured", "coverage"):
+        value = record.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    return None
+
+
+def tracking_identity_lines(demonstration) -> list[str]:
+    """The plain-words lines for the verification section's
+    tracking block: per track, BOTH the coverage and the identity
+    verdict, with the plain reason when identity failed. A
+    demonstration whose object track failed identity -- or that
+    recorded no track at all -- also states plainly that no
+    measurement from the video's tracking was used, so the fitted
+    values above are never read as measurements from the video.
+    A photo demonstration carries no video track and renders
+    nothing; malformed input renders nothing."""
+    if not isinstance(demonstration, dict):
+        return []
+    if demonstration.get("kind") == "photo":
+        return []
+    lines: list[str] = []
+    track = demonstration.get("track")
+    track_failed = False
+    if isinstance(track, dict):
+        identity = demonstration.get("track_identity")
+        if not isinstance(identity, dict):
+            identity = track.get("identity")
+        lines.append(
+            _track_identity_line(
+                "OBJECT TRACK", _coverage_of(track), identity
+            )
+        )
+        track_failed = isinstance(identity, dict) and (
+            "passed" in identity and not identity.get("passed")
+        )
+    else:
+        lines.append(
+            "NO OBJECT TRACK WAS RECORDED FROM THIS VIDEO — "
+            "NOTHING WAS FOLLOWED, SO THERE IS NO COVERAGE AND NO "
+            "IDENTITY TO REPORT"
+        )
+        track_failed = True
+    performer_track = demonstration.get("performer_track")
+    if isinstance(performer_track, dict):
+        lines.append(
+            _track_identity_line(
+                "PERFORMER TRACK",
+                _coverage_of(performer_track),
+                demonstration.get("performer_identity"),
+                verb="FOLLOWED",
+            )
+        )
+    elif demonstration.get("performer_attempted"):
+        lines.append(
+            "PERFORMER: THE PERSON TRACKER RAN BUT COULD NOT "
+            "SEPARATE THE PERFORMER FROM THE SCENE — NO PERFORMER "
+            "TRACK WAS RECORDED"
+        )
+    if track_failed:
+        lines.append(
+            "NO MEASUREMENT FROM THIS VIDEO'S TRACKING WAS USED IN "
+            "THIS BLUEPRINT — THE FITTED VALUES ABOVE ARE THE "
+            "TEMPLATE'S WORKED EXAMPLE, NOT MEASUREMENTS FROM THE "
+            "VIDEO"
+        )
+    return lines
+
+
+def _tracking_identity_html(demonstration, template_data=None) -> str:
+    """The tracking block for the verification section: the
+    demonstration record's tracks, each with its coverage AND its
+    identity verdict in plain words, so a track that covered 99%
+    of the frames while following the wrong thing is named as a
+    failure, never left to read as a success. Malformed input
+    renders nothing: a broken demonstration record must never
+    break the export. With no demonstration given, nothing is
+    rendered and the document is exactly as before."""
+    if demonstration is None:
+        return ""
+    try:
+        lines = tracking_identity_lines(demonstration)
+    except Exception:
+        return ""
+    if not lines:
+        return ""
+    if dossier.generated_label(template_data):
+        # A generated practical has no fitted values and no
+        # worked example for the tracking line to point at.
+        lines = [
+            (
+                "NO MEASUREMENT FROM THIS VIDEO'S TRACKING WAS "
+                "USED IN THIS BLUEPRINT — NO WORKED RESULT WAS "
+                "RECOVERED, AND A TEACHER CONFIRMS ANY READING "
+                "BEFORE IT IS USED"
+                if line.startswith(
+                    "NO MEASUREMENT FROM THIS VIDEO'S TRACKING"
+                )
+                else line
+            )
+            for line in lines
+        ]
+    out = ["<h3>TRACKING — COVERAGE AND IDENTITY</h3>"]
+    out.extend(f"<p>{_esc(line)}</p>" for line in lines)
     return "\n".join(out)
 
 
@@ -1286,14 +1497,57 @@ def _worked_example_html(template_data: dict) -> str:
             "NUMBERS DISAGREE</h3>"
             f"<ul>{items}</ul>"
         )
-    return (
-        "<h3>WORKED EXAMPLE — THE READINGS AND THE WORKING</h3>"
-        "<p>The template's worked readings, and the arithmetic "
-        "that follows from them, so the fitted values above can "
-        "be checked instead of taken on trust.</p>"
+    label = dossier.generated_label(template_data)
+    teacher_confirm = bool(
+        label
+        or example.get("teacher_confirm")
+        or example.get("worked_result_status") == "not_recovered"
+    )
+    if teacher_confirm:
+        # A generated practical has no worked readings to head
+        # the section with: the heading and intro state
+        # teacher-confirm and not-recovered plainly, and an
+        # empty table is not dressed up as a readings table.
+        heading = (
+            "<h3>WORKED EXAMPLE — TEACHER TO CONFIRM "
+            "(NO WORKED RESULT RECOVERED)</h3>"
+        )
+        intro = (
+            (f"<p><b>{_esc(label)}</b></p>" if label else "")
+            + "<p>Not verified and not recovered: no worked "
+            "result was recovered from the video, so none is "
+            "stated here. "
+            + (
+                "The table holds only the readings actually "
+                "recovered from the video; a teacher confirms "
+                "every value before it is used.</p>"
+                if table["rows"]
+                else "No readings were recovered from the video, "
+                "so there are no readings to tabulate; a teacher "
+                "supplies them. Unseen values are never "
+                "fabricated.</p>"
+            )
+        )
+    else:
+        heading = (
+            "<h3>WORKED EXAMPLE — THE READINGS AND THE WORKING</h3>"
+        )
+        intro = (
+            "<p>The template's worked readings, and the arithmetic "
+            "that follows from them, so the fitted values above can "
+            "be checked instead of taken on trust.</p>"
+        )
+    table_html = (
         "<table><thead><tr>"
         f"{head}</tr></thead><tbody>{body}</tbody></table>"
-        f"<ol>{steps}</ol>"
+        if table["headers"]
+        else ""
+    )
+    return (
+        heading
+        + intro
+        + table_html
+        + f"<ol>{steps}</ol>"
         f"{notes}"
         f"{method_html}"
         f"{precautions_html}"
@@ -1306,7 +1560,10 @@ def _variations_html(template_data: dict) -> str:
     practical's conditions change, with the expected results
     computed from the template's worked values (see
     :mod:`mimforge.variations`). Empty when the template is
-    not one of the five known practicals."""
+    not one of the seven known practicals and not generated.
+    A generated practical's variations carry its exact label:
+    they are settings for a teacher to confirm, never expected
+    results."""
     try:
         variations = build_variations(template_data)
     except Exception:
@@ -1336,9 +1593,12 @@ def _variations_html(template_data: dict) -> str:
     notes = "".join(
         f"<p>{_esc(note)}</p>" for note in variations["notes"]
     )
+    label = dossier.generated_label(template_data)
+    label_html = f"<p><b>{_esc(label)}</b></p>" if label else ""
     return (
         f"<h3>{_esc(variations['title'])}</h3>"
-        f"<p>{_esc(variations['intro'])}</p>"
+        + label_html
+        + f"<p>{_esc(variations['intro'])}</p>"
         "<table><thead><tr>"
         f"{head}</tr></thead><tbody>{body}</tbody></table>"
         f"{notes}"
@@ -1576,6 +1836,8 @@ def build_blueprint_html(
     task_plans=None,
     verification=None,
     polished_prose: dict | None = None,
+    identification=None,
+    demonstration=None,
 ) -> str:
     """Assemble the blueprint document. Pure builder -- the
     sign-off gate lives in :func:`export_blueprint_document`,
@@ -1586,10 +1848,30 @@ def build_blueprint_html(
     missing instead of failing. ``polished_prose`` maps prose
     section ids (see :func:`blueprint_prose_sections`) to
     replacement texts; only those prose texts change -- figures
-    elsewhere are never touched by it."""
+    elsewhere are never touched by it. ``identification`` is a
+    proposal from :mod:`mimforge.identification` (or its dict
+    form): when given, section 09 names the proposed template
+    and its confidence -- low confidence labelled as such -- and
+    states in plain words when the video contributed no
+    measurement, so the worked values are never read as
+    measurements from the video. ``demonstration`` is the
+    serialised demonstration record from an import (or its dict
+    form): when given, section 09 also renders each track's
+    coverage AND identity verdict in plain words -- a track that
+    failed identity is named FAILED with its reason, never left
+    to read as a success from its coverage alone -- and the
+    identification is taken from the record when no explicit
+    ``identification`` was passed. With neither given, section
+    09 is exactly as before."""
     db = db if db is not None else PartsDB()
     template_data = template_data if isinstance(template_data, dict) else {}
     tier_boms = tier_boms if isinstance(tier_boms, dict) else {}
+    # The demonstration record carries the identification when
+    # the caller did not pass one explicitly -- the import stores
+    # both in the same record, so the export needs only the
+    # record to render both blocks.
+    if identification is None and isinstance(demonstration, dict):
+        identification = demonstration.get("identification")
     practical = template_data.get("practical", {}) or {}
     title = str(practical.get("title", "Untitled practical"))
     subject = str(practical.get("subject", ""))
@@ -1657,6 +1939,15 @@ def build_blueprint_html(
             specification = None
     spec_html = dossier.specification_section_html(
         _apply_spec_prose(specification, prose)
+    )
+    label = dossier.generated_label(template_data)
+    if label and label not in spec_html:
+        # As in the dossier: a caller-supplied specification
+        # without the generated label does not strip it from
+        # the document.
+        spec_html = f"<p><b>{_esc(label)}</b></p>" + spec_html
+    label_html = (
+        f'<div class="dim"><b>{_esc(label)}</b></div>' if label else ""
     )
 
     # -- drawing sheet: the machine from every side + the robot,
@@ -1767,6 +2058,12 @@ def build_blueprint_html(
         f"SECTION {params.section_mm:.0f} mm · BASE DEPTH "
         f"{params.base_depth_mm:.0f} mm · SUSPENSION RANGE {low:.0f}–{high:.0f} mm"
     )
+    assembly_bom = dossier._as_bom(tier_boms.get(assembly_tier))
+    assembly_total_note = (
+        f" Provisional total: {_esc(assembly_bom.total_note)}"
+        if assembly_bom is not None and assembly_bom.is_provisional
+        else ""
+    )
 
     doc = f"""<!DOCTYPE html>
 <html lang="en">
@@ -1778,6 +2075,7 @@ def build_blueprint_html(
 <body>
 <header>
 <h1>BLUEPRINT — {_esc(project_title)}</h1>
+{label_html}
 <div class="dim">{_esc(title)} · {_esc(subject)} · PLATFORM {_esc(platform)} · GENERATED {_esc(generated_at)}</div>
 <div class="dim">{_esc(dims)}</div>
 <div class="dim">SIGN-OFF: {_esc(signoff)}</div>
@@ -1814,7 +2112,7 @@ here to scale from the same design.</p>
 <h2><span class="secno">07</span>BUILD STEPS — STEP-BY-STEP COUPLING</h2>
 <p class="meta">Assembly priced at the {_esc(plan.tier.upper())} tier;
 the full materials for every tier are listed above. Total materials
-at this tier: {_money(plan.total_ngn)}.</p>
+at this tier: {_money(plan.total_ngn)}.{assembly_total_note}</p>
 {coupling_html}
 </section>
 <section class="frame">
@@ -1825,7 +2123,9 @@ at this tier: {_money(plan.total_ngn)}.</p>
 </section>
 <section class="frame">
 <h2><span class="secno">09</span>VERIFICATION RESULTS</h2>
-{_verification_html(verification)}
+{_verification_html(verification, template_data)}
+{_identification_html(identification, template_data)}
+{_tracking_identity_html(demonstration, template_data)}
 {_worked_example_html(template_data)}
 </section>
 <section class="frame">

@@ -291,11 +291,25 @@ def build_draft(
     advisor: Advisor | None = None,
     track_coverage: float | None = None,
     track_report: dict | None = None,
+    identification=None,
 ) -> AuthoringDraft:
-    """Build the full authoring draft for one demonstration."""
+    """Build the full authoring draft for one demonstration.
+
+    ``identification`` is a proposal from
+    :mod:`mimforge.identification` (or its dict form): when given,
+    its plain-words lines join the warnings -- the identification
+    is recorded as a suggestion the teacher confirms, never as a
+    decision, and the template this draft was built from is
+    unchanged by it. With no identification given, no
+    identification warning is added.
+    """
     advisor = advisor or OfflineAdvisor()
     drafts, unassigned = segment_transcript(transcript, template)
     warnings: list[str] = []
+    if identification is not None:
+        from .identification import identification_warnings
+
+        warnings.extend(identification_warnings(identification))
     for draft in drafts:
         if draft.confidence == 0.0:
             warnings.append(

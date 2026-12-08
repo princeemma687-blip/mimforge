@@ -254,3 +254,149 @@ def test_practical_wiring_svg_is_self_contained():
     svg = wiring_svg(diagram)
     assert "BURETTE SERVO GATE" in svg
     assert "http://" not in svg and "https://" not in svg
+
+
+# ------------------------------------- density / optics / generated
+
+from mimforge.bom import generate_bom_for_template  # noqa: E402
+from mimforge.design import build_gantry as _build_gantry  # noqa: E402
+
+
+def _template_diagram(name, end_effector):
+    data = load_template_data(name)
+    ids = _build_gantry(
+        PARAMS, end_effector=end_effector,
+        include_suspended_load=False,
+    ).part_ids
+    bom = generate_bom_for_template(
+        DB, "prototype", ids, data, include_robot=True
+    )
+    return build_wiring_diagram(
+        PARAMS, bom, db=DB, template_data=data,
+        end_effector=end_effector,
+    )
+
+
+def test_density_wiring_shows_lowering_balance_and_camera():
+    diagram = _template_diagram("density", "clamp")
+    assert _roles(diagram) == {
+        "power_inlet", "psu", "estop", "limits", "controller",
+        "carriage", "lowering_carriage", "balance_reader",
+        "camera",
+    }
+    labels = " | ".join(_labels(diagram))
+    assert "LOWERING CARRIAGE" in labels
+    assert "BALANCE READER" in labels
+    assert "CAMERA" in labels
+    for wrong in ("SPOOL DRUM", "RELEASE ACTUATOR", "TIMING SENSOR"):
+        assert wrong not in labels
+    for run in diagram.runs:
+        assert run.from_role in _roles(diagram)
+        assert run.to_role in _roles(diagram)
+
+
+def test_optics_wiring_shows_pin_carriage_and_overhead_camera():
+    diagram = _template_diagram("optics", "two_prong_gripper")
+    assert _roles(diagram) == {
+        "power_inlet", "psu", "estop", "limits", "controller",
+        "carriage", "pin_placement_carriage", "overhead_camera",
+    }
+    labels = " | ".join(_labels(diagram))
+    assert "PIN-PLACEMENT CARRIAGE" in labels
+    assert "OVERHEAD CAMERA" in labels
+    for wrong in ("SPOOL DRUM", "RELEASE ACTUATOR", "TIMING SENSOR"):
+        assert wrong not in labels
+    for run in diagram.runs:
+        assert run.from_role in _roles(diagram)
+        assert run.to_role in _roles(diagram)
+
+
+def test_generated_wiring_shows_catalogue_effector_not_spool():
+    # The generated node comes from the hint's catalogue
+    # effector (and modules in its detail); no spool set is
+    # invented for a mass-hanger generated machine, and an
+    # effector outside the catalogue gets no node at all.
+    data = {
+        "template_id": "generated-widget-1",
+        "generated_practical": {"label": "generated"},
+        "practical": {
+            "title": "Widget practical",
+            "apparatus": [{"name": "mystery widget", "quantity": 1}],
+        },
+        "machine_design_hint": {
+            "description": "Standard bench gantry configured "
+                           "for a generated practical.",
+            "end_effector": "mass_hanger",
+            "end_effector_source": "design",
+            "modules": ["carriage", "optical_scale"],
+            "control_panel": ["run step", "stop"],
+        },
+    }
+    ids = _build_gantry(
+        PARAMS, include_suspended_load=False
+    ).part_ids
+    bom = generate_bom_for_template(
+        DB, "prototype", ids, data, include_robot=True
+    )
+    diagram = build_wiring_diagram(
+        PARAMS, bom, db=DB, template_data=data,
+        end_effector="mass_hanger",
+    )
+    assert "end_effector" in _roles(diagram)
+    node = diagram.node("end_effector")
+    assert node.label == "MASS HANGER"
+    assert "optical_scale" in node.detail
+    labels = " | ".join(_labels(diagram))
+    for wrong in ("SPOOL DRUM", "RELEASE ACTUATOR", "TIMING SENSOR"):
+        assert wrong not in labels
+    for run in diagram.runs:
+        assert run.from_role in _roles(diagram)
+        assert run.to_role in _roles(diagram)
+
+    data["machine_design_hint"]["end_effector"] = "laser gripper"
+    data["machine_design_hint"]["modules"] = ["carriage"]
+    diagram = build_wiring_diagram(
+        PARAMS, bom, db=DB, template_data=data,
+        end_effector="laser gripper",
+    )
+    assert "end_effector" not in _roles(diagram)
+    assert "spool" not in _roles(diagram)
+
+
+def test_density_optics_generated_panel_kinds():
+    # Action controls are buttons and readings/views are
+    # readouts on the drawn panel, not plain labels.
+    density = {
+        c.label: c.kind
+        for c in build_panel_layout(load_template_data("density")).controls
+    }
+    assert density["SOLID SELECTOR"] == "selector"
+    assert density["WEIGH IN AIR"] == "button"
+    assert density["LOWER INTO WATER"] == "button"
+    assert density["LOWER INTO LIQUID L"] == "button"
+    assert density["BALANCE READING"] == "readout"
+    optics = {
+        c.label: c.kind
+        for c in build_panel_layout(load_template_data("optics")).controls
+    }
+    assert optics["PLACE PINS"] == "button"
+    assert optics["CAMERA VIEW"] == "readout"
+    generated = {
+        c.label: c.kind
+        for c in build_panel_layout({
+            "practical": {"title": "Generated"},
+            "machine_design_hint": {
+                "control_panel": [
+                    "run step", "next step", "readings table",
+                    "teacher confirm", "stop",
+                ],
+            },
+        }).controls
+    }
+    assert generated["RUN STEP"] == "button"
+    assert generated["NEXT STEP"] == "button"
+    assert generated["TEACHER CONFIRM"] == "button"
+    for name in ("density", "optics"):
+        _assert_inside_and_disjoint(
+            build_panel_layout(load_template_data(name))
+        )

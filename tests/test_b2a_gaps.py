@@ -42,6 +42,7 @@ from mimforge.delivery import (
     package_files,
 )
 from mimforge.design import GantryParameters, build_gantry, uses_spool_drum
+from mimforge.generated_practical import build_generated_practical
 from mimforge.manifest import manifest_from_design, validate_task_plan
 from mimforge.robot_model import robot_proportions
 from mimforge.templates import load_template_data
@@ -96,6 +97,71 @@ ALL_TEMPLATES = {
         _gen.ELECTROLYSIS_TEMPLATE, ELECTROLYSIS_PARAMS, "clamp",
     ),
 }
+
+# Density: the working point (1200 - 800 = 400 mm) puts the
+# scene's solid S3 immersed in the water beaker, as drawn.
+DENSITY_PARAMS = GantryParameters(
+    span_mm=800.0, height_mm=1200.0, section_mm=40.0,
+    base_depth_mm=400.0, carriage_x_mm=0.0,
+    suspension_range_mm=(700.0, 900.0),
+)
+OPTICS_PARAMS = GantryParameters(
+    span_mm=800.0, height_mm=1100.0, section_mm=40.0,
+    base_depth_mm=420.0, carriage_x_mm=0.0,
+    suspension_range_mm=(800.0, 1000.0),
+)
+GENERATED_PARAMS = GantryParameters(
+    span_mm=800.0, height_mm=1100.0, section_mm=40.0,
+    base_depth_mm=400.0, carriage_x_mm=0.0,
+    suspension_range_mm=(500.0, 700.0),
+)
+
+#: The seven known library practicals (ALL_TEMPLATES above
+#: stays the five proof cases the task-plan tests pin).
+KNOWN_TEMPLATES = {
+    **ALL_TEMPLATES,
+    "density": (load_template_data("density"), DENSITY_PARAMS, None),
+    "optics": (load_template_data("optics"), OPTICS_PARAMS, None),
+}
+
+
+def _generated_template(*, with_axes=True):
+    payload = {
+        "practical_title": "Heating water",
+        "subject": "Physics",
+        "apparatus": [
+            {"name": "beaker"}, {"name": "thermometer"},
+            {"name": "heater"},
+        ],
+        "procedure_steps": [
+            {
+                "title": "Fill the beaker",
+                "narration": "Fill the beaker with water.",
+                "apparatus_refs": ["beaker"],
+            },
+            {
+                "title": "Heat and read",
+                "narration": "Heat the water and read the "
+                             "thermometer.",
+                "apparatus_refs": ["heater", "thermometer"],
+            },
+        ],
+        "confidence": {"overall": 0.9},
+    }
+    if with_axes:
+        payload["measured_quantities"] = [
+            {"name": "temperature", "unit": "degC"}
+        ]
+        payload["readings"] = [
+            {"temperature": 20}, {"temperature": 40},
+        ]
+        payload["variation_axes"] = [
+            {"name": "temperature", "unit": "degC",
+             "values": [20, 40, 60]},
+        ]
+    result = build_generated_practical(payload)
+    assert result.status == "ok", result.reasons
+    return result.template_data
 
 
 # ---------------------------------------------------------------- FIX 1
@@ -323,9 +389,9 @@ def test_package_files_carries_the_practical_plan(tmp_path):
 # ---------------------------------------------------------------- GAP 4
 
 
-@pytest.mark.parametrize("key", sorted(ALL_TEMPLATES))
+@pytest.mark.parametrize("key", sorted(KNOWN_TEMPLATES))
 def test_demo_spec_present_for_every_practical(key):
-    template, params, effector = ALL_TEMPLATES[key]
+    template, params, effector = KNOWN_TEMPLATES[key]
     spec = scene_spec_from_params(
         params, scene_props=template.get("scene_props"),
         template_data=template, end_effector=effector,
@@ -340,7 +406,11 @@ def test_demo_spec_present_for_every_practical(key):
 
 
 def test_demo_steps_reference_only_parts_in_the_scene():
-    for key, (template, params, effector) in ALL_TEMPLATES.items():
+    cases = {
+        **KNOWN_TEMPLATES,
+        "generated": (_generated_template(), GENERATED_PARAMS, None),
+    }
+    for key, (template, params, effector) in cases.items():
         spec = scene_spec_from_params(
             params, scene_props=template.get("scene_props"),
             template_data=template, end_effector=effector,
@@ -405,6 +475,154 @@ def test_unknown_template_gets_no_demo_and_no_inspector():
     assert demo_spec_for_template({}, spec) is None
     assert inspector_spec_for_template({}) is None
     assert practical_key_for_template({}) is None
+    assert practical_key_for_template(
+        {"template_id": "no-such-template"}
+    ) is None
+
+
+def test_density_and_optics_route_to_their_own_keys():
+    for key in ("density", "optics"):
+        template = KNOWN_TEMPLATES[key][0]
+        assert practical_key_for_template(template) == key
+        assert practical_key_for_template(
+            {"template_id": template["template_id"]}
+        ) == key
+        assert practical_key_for_template(
+            {"practical": {"id": template["practical"]["id"]}}
+        ) == key
+    assert len(KNOWN_TEMPLATES) == 7
+
+
+def test_density_demo_runs_the_worked_s3_row_without_pendulum_parts():
+    template, params, _ee = KNOWN_TEMPLATES["density"]
+    spec = scene_spec_from_params(
+        params, scene_props=template.get("scene_props"),
+        template_data=template,
+    )
+    names = [p["name"] for p in spec["parts"]]
+    for pendulum_part in (
+        "Spool drum", "Release gate",
+        "Suspension line", "Suspended mass",
+    ):
+        assert pendulum_part not in names
+    steps = spec["demo"]["steps"]
+    labels = [step["label"] for step in steps]
+    assert "IN AIR" in labels[0]
+    assert any("INTO THE WATER" in label for label in labels)
+    assert any("INTO LIQUID L" in label for label in labels)
+    final = steps[-1]["readouts"]
+    assert final["Wa"] == "3.90 N"
+    assert final["Ww"] == "3.40 N"
+    assert final["WL"] == "3.50 N"
+    assert final["U_w"] == "0.50 N"
+    assert final["U_L"] == "0.40 N"
+    assert final["RD SOLID"] == "7.80"
+    assert final["RD LIQUID L"] == "0.80"
+    moved = set()
+    for step in steps:
+        moved.update(step["moves"])
+    for prop in (
+        "Spring balance", "Thread", "Marker disc",
+        "Beaker of water", "Beaker of liquid L", "Water",
+        "Liquid L",
+    ):
+        assert prop in moved, prop
+    assert any("solid S3" in name for name in moved)
+    # The beakers swap places for liquid L; the assembly
+    # lowers back to its immersed rest height.
+    liquid_step = steps[6]
+    assert liquid_step["moves"]["Beaker of liquid L"][
+        "position_mm"
+    ][0] == 0.0
+    assert liquid_step["moves"]["Beaker of water"][
+        "position_mm"
+    ][0] == 185.0
+
+
+def test_optics_demo_places_sights_removes_and_measures():
+    template, params, _ee = KNOWN_TEMPLATES["optics"]
+    spec = scene_spec_from_params(
+        params, scene_props=template.get("scene_props"),
+        template_data=template,
+    )
+    names = [p["name"] for p in spec["parts"]]
+    for pendulum_part in (
+        "Spool drum", "Release gate",
+        "Suspension line", "Suspended mass",
+    ):
+        assert pendulum_part not in names
+    steps = spec["demo"]["steps"]
+    labels = " | ".join(step["label"] for step in steps)
+    for phrase in (
+        "TRACE ITS OUTLINE", "P1 AND P2", "SIGHT THROUGH",
+        "REMOVE THE BLOCK AND PINS", "JOIN THE PIN HOLES",
+        "MEASURE r",
+    ):
+        assert phrase in labels, phrase
+    final = steps[-1]["readouts"]
+    assert final["i"] == "60°"
+    assert final["r"] == "35°"
+    assert final["n"] == "1.51"
+    assert final["sin i"] == "0.866"
+    assert final["sin r"] == "0.574"
+    # Pins start raised, P1/P2 land before P3/P4, and all
+    # four lift out for the removal; no ray-line prop is
+    # invented anywhere in the demo.
+    base = {
+        p["name"]: p["position_mm"]
+        for p in spec["apparatus_parts"]
+    }
+    pin = "Optical pin P1"
+    assert steps[0]["moves"][pin]["position_mm"][2] > base[pin][2]
+    assert steps[2]["moves"][pin]["position_mm"] == base[pin]
+    assert steps[2]["moves"]["Optical pin P3"][
+        "position_mm"
+    ][2] > base["Optical pin P3"][2]
+    assert steps[3]["moves"]["Optical pin P3"][
+        "position_mm"
+    ] == base["Optical pin P3"]
+    assert steps[4]["moves"]["Glass block"][
+        "position_mm"
+    ][2] > base["Glass block"][2]
+    for step in steps:
+        for name in step["moves"]:
+            assert "ray" not in name.lower()
+
+
+def test_generated_demo_visits_schematic_props_in_step_order():
+    template = _generated_template()
+    assert practical_key_for_template(template) == "generated"
+    spec = scene_spec_from_params(
+        GENERATED_PARAMS, scene_props=template.get("scene_props"),
+        template_data=template,
+    )
+    names = [p["name"] for p in spec["parts"]]
+    for pendulum_part in (
+        "Spool drum", "Release gate",
+        "Suspension line", "Suspended mass",
+    ):
+        assert pendulum_part not in names
+    demo = spec["demo"]
+    assert demo["key"] == "generated"
+    assert [step["label"] for step in demo["steps"]] == [
+        "Fill the beaker", "Heat and read",
+    ]
+    props = {
+        p["name"]: p["position_mm"]
+        for p in spec["apparatus_parts"]
+    }
+    # The hand visits the beaker, then the heater (the first
+    # apparatus each step names), hovering over each prop.
+    assert demo["steps"][0]["hand_mm"][:2] == props["beaker"][:2]
+    assert demo["steps"][1]["hand_mm"][:2] == props["heater"][:2]
+    for step in demo["steps"]:
+        assert step["readouts"]["STATUS"] == (
+            "GENERATED — TEACHER TO CONFIRM"
+        )
+        # No fabricated readings: only step/action/apparatus.
+        assert set(step["readouts"]) == {
+            "STEP", "ACTION", "APPARATUS", "STATUS",
+        }
 
 
 @pytest.mark.parametrize(
@@ -423,6 +641,17 @@ def test_unknown_template_gets_no_demo_and_no_inspector():
          {"charge_c": 900.0, "mass_g": 0.296}),
         ("pendulum", {"sel-length": "0.9"},
          {"period_s": 1.90, "period2_s2": 3.63}),
+        ("density", {"sel-solid-rd": "7.8", "sel-liquid-rd": "0.8"},
+         {"weight_air_n": 3.90, "weight_water_n": 3.40,
+          "weight_liquid_n": 3.50, "upthrust_water_n": 0.50,
+          "upthrust_liquid_n": 0.40}),
+        ("optics", {"sel-incidence": "60",
+                    "sel-refractive-index": "1.5"},
+         {"sin_i": 0.866, "sin_r": 0.577, "r_deg": 35.26,
+          "n_check": 1.50}),
+        ("generated", {"sel-repeat": "1", "sel-speed": "100",
+                       "sel-step-count": "2"},
+         {"cycle_estimate_s": 4.0, "speed_cap_mm_s": 250.0}),
     ],
 )
 def test_inspector_defaults_match_the_worked_numbers(
@@ -435,7 +664,16 @@ def test_inspector_defaults_match_the_worked_numbers(
 
 
 def test_inspector_spec_covers_every_control_combination():
-    for key, (template, _params, _ee) in ALL_TEMPLATES.items():
+    cases = {
+        **KNOWN_TEMPLATES,
+        "generated": (_generated_template(), GENERATED_PARAMS, None),
+        "generated-machine-only": (
+            _generated_template(with_axes=False),
+            GENERATED_PARAMS, None,
+        ),
+    }
+    for key, (template, _params, _ee) in cases.items():
+        key = "generated" if key.startswith("generated") else key
         spec = inspector_spec_for_template(template)
         assert spec is not None and spec["key"] == key
         assert spec["controls"]
@@ -483,7 +721,14 @@ def test_inspector_js_matches_python_for_every_combination(tmp_path):
     script_path = tmp_path / "inspector.js"
     script_path.write_text(INSPECTOR_SCRIPT, encoding="utf-8")
     cases = []
-    for key, (template, _params, _ee) in ALL_TEMPLATES.items():
+    templates = [
+        (key, template)
+        for key, (template, _params, _ee) in KNOWN_TEMPLATES.items()
+    ] + [
+        ("generated", _generated_template()),
+        ("generated", _generated_template(with_axes=False)),
+    ]
+    for key, template in templates:
         spec = inspector_spec_for_template(template)
         option_lists = [
             [o["value"] for o in c["options"]] for c in spec["controls"]
@@ -493,7 +738,10 @@ def test_inspector_js_matches_python_for_every_combination(tmp_path):
             cases.append(
                 {"key": key, "inputs": dict(zip(ids, values))}
             )
-    assert len(cases) == 9 + 20 + 48 + 9 + 5  # hooke/moments/titr/elect/pend
+    # hooke/moments/titr/elect/pend/density/optics, then the
+    # generated axis panel (3x4x5x1) and machine-only panel
+    # (5x4x5x1).
+    assert len(cases) == 9 + 20 + 48 + 9 + 5 + 20 + 20 + 60 + 100
     harness = tmp_path / "harness.js"
     harness.write_text(
         "const insp = require(process.argv[2]);\n"
@@ -520,7 +768,7 @@ def test_inspector_js_matches_python_for_every_combination(tmp_path):
                 assert result[name] == value, (case, name)
             elif isinstance(value, list):
                 assert result[name] == value, (case, name)
-            elif isinstance(value, bool):
+            elif isinstance(value, bool) or value is None:
                 assert result[name] is value, (case, name)
             else:
                 assert result[name] == pytest.approx(
@@ -567,3 +815,98 @@ def test_inspector_wire_recomputes_on_a_dom_stub(tmp_path):
     assert "80.0 N/m" in data["first"]["out"]
     assert "Expected extensions" in data["first"]["table"]
     assert "30.0 N/m" in data["second"]
+
+
+def test_generated_inspector_axis_and_machine_only_panels():
+    axis_spec = inspector_spec_for_template(_generated_template())
+    ids = [c["id"] for c in axis_spec["controls"]]
+    assert ids == [
+        "sel-axis-0", "sel-repeat", "sel-speed", "sel-step-count",
+    ]
+    assert "teacher to confirm" in axis_spec["controls"][0]["label"]
+    assert [
+        o["value"] for o in axis_spec["controls"][0]["options"]
+    ] == ["20", "40", "60"]
+    result = inspector_compute(
+        "generated",
+        {c["id"]: c["default"] for c in axis_spec["controls"]},
+    )
+    assert result["selected_axes"] == [
+        {"id": "sel-axis-0", "value": 20.0}
+    ]
+    assert result["practical_result"] is None
+    assert result["machine_only"] is True
+    # Speed is clamped to the cap, never above it.
+    fast = inspector_compute(
+        "generated", {"sel-speed": "999", "sel-step-count": "2"}
+    )
+    assert fast["speed_mm_s"] == 250.0
+
+    machine_spec = inspector_spec_for_template(
+        _generated_template(with_axes=False)
+    )
+    ids = [c["id"] for c in machine_spec["controls"]]
+    assert ids == [
+        "sel-carriage", "sel-repeat", "sel-speed",
+        "sel-step-count",
+    ]
+    for control in machine_spec["controls"][:3]:
+        assert "machine-only" in control["label"]
+    result = inspector_compute(
+        "generated",
+        {c["id"]: c["default"] for c in machine_spec["controls"]},
+    )
+    assert result["carriage_position_mm"] == 0.0
+    assert result["selected_axes"] == []
+    assert result["cycle_estimate_s"] == pytest.approx(4.0)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_generated_inspector_wire_discovers_axis_controls(tmp_path):
+    # The generated axis controls are template-specific, so
+    # wire() discovers the panel's sel-* selects from the
+    # document; the stub provides querySelectorAll the way a
+    # browser does.
+    script_path = tmp_path / "inspector.js"
+    script_path.write_text(INSPECTOR_SCRIPT, encoding="utf-8")
+    harness = tmp_path / "wire_generated.js"
+    harness.write_text(
+        "const insp = require(process.argv[2]);\n"
+        "function el(id, value) {\n"
+        "  return { id: id, value: value, innerHTML: '',"
+        " handlers: {},\n"
+        "    addEventListener: function (ev, fn) {"
+        " this.handlers[ev] = fn; } };\n"
+        "}\n"
+        "const doc = { _els: {},\n"
+        "  getElementById: function (id) {"
+        " return this._els[id] || null; },\n"
+        "  querySelectorAll: function () {\n"
+        "    return Object.values(this._els).filter(\n"
+        "      function (e) { return e.id.indexOf('sel-') === 0; });\n"
+        "  } };\n"
+        "doc._els['sel-axis-0'] = el('sel-axis-0', '40');\n"
+        "doc._els['sel-repeat'] = el('sel-repeat', '2');\n"
+        "doc._els['sel-speed'] = el('sel-speed', '100');\n"
+        "doc._els['sel-step-count'] = el('sel-step-count', '2');\n"
+        "doc._els['plan-out'] = el('plan-out', '');\n"
+        "doc._els['plan-table'] = el('plan-table', '');\n"
+        "insp.wire(doc, 'generated');\n"
+        "const first = { out: doc._els['plan-out'].innerHTML,\n"
+        "  table: doc._els['plan-table'].innerHTML };\n"
+        "doc._els['sel-axis-0'].value = '60';\n"
+        "doc._els['sel-axis-0'].handlers['change']();\n"
+        "process.stdout.write(JSON.stringify({ first: first,\n"
+        "  second: doc._els['plan-table'].innerHTML }));\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["node", str(harness), str(script_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert "machine-only" in data["first"]["out"]
+    assert "Not stated" in data["first"]["out"]
+    assert "40" in data["first"]["table"]
+    assert "60" in data["second"]

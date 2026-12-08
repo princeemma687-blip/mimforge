@@ -246,7 +246,7 @@ def test_design_materials_table_lists_every_line_per_tier(
     line of the selected tier's BOM -- names, quantities, unit
     prices and correct line totals -- footed by the tier total,
     for each of the three tiers."""
-    from mimforge.bom import TIERS, PartsDB, generate_bom
+    from mimforge.bom import TIERS, PartsDB, generate_bom_for_template
     from mimforge.design import build_gantry
 
     window = _window(tmp_path)
@@ -258,7 +258,11 @@ def test_design_materials_table_lists_every_line_per_tier(
     for index, tier in enumerate(TIERS):
         panel.tier_combo.setCurrentIndex(index)
         assert panel.tier_combo.currentData() == tier
-        bom = generate_bom(db, tier, part_ids)
+        # Template-aware: gantry + the template's apparatus, as
+        # the blueprint prices it.
+        bom = generate_bom_for_template(
+            db, tier, part_ids, window.current_template_data
+        )
         table = panel.materials_table
         # One row per BOM line, plus the tier-total footer row.
         assert table.rowCount() == len(bom.lines) + 1
@@ -603,7 +607,9 @@ def test_parts_file_prices_reach_the_design_panel(app, tmp_path):
     window = _window(tmp_path)
     _create_via_clicks(window)
     totals = dict(window.bom_totals())
-    assert totals["prototype"] == 70500.0
+    # Template-aware BOM: gantry + the pendulum apparatus at its
+    # stated quantities, with fasteners repriced to 6000.
+    assert totals["prototype"] == 101500.0
     tables = dict(window.bom_tables())
     fasteners = next(
         line

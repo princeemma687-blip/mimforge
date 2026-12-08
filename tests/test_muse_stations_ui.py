@@ -1,12 +1,15 @@
-"""Muse stations wired into the UI (Wave 2-A): Author video
-analysis, Design generation, Simulate vary-the-conditions, and
-Playback robot Q&A.
+"""Muse stations wired into the UI: the video-first flow
+(create from video -> add the video -> identified or generated
+practical), Author build-from-video, Design generation,
+Simulate vary-the-conditions, and Playback robot Q&A.
 
 Fake stations only at the documented seam: ``MainWindow.
 stations_service`` is replaced with a stub whose methods record
 their calls and return canned result objects built from the real
-``muse_stations`` dataclasses. NEVER a live call, and no video
-file is ever read -- the fake analysis never samples frames.
+``muse_stations`` dataclasses. NEVER a live call, and no frames
+are ever sampled -- the fake analysis returns its canned result
+for whatever path it is handed. Import tests use a tiny local
+clip so probe / save / stored-media resolution are real.
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ from mimforge.muse_stations import (  # noqa: E402
     DesignResult,
     ExplainResult,
     PlatformDesign,
+    ProcedureStep,
+    Readability,
     RejectedChange,
     ScriptStep,
     TimedAction,
@@ -39,7 +44,13 @@ from mimforge.muse_stations import (  # noqa: E402
     design_parameters_from_gantry,
 )
 from mimforge.playback import LessonPackage, LessonStep  # noqa: E402
-from mimforge.ui.main_window import MainWindow  # noqa: E402
+from mimforge.generated_practical import GENERATED_LABEL  # noqa: E402
+from mimforge.narration import Transcript, TranscriptSegment  # noqa: E402
+from mimforge.ui.main_window import (  # noqa: E402
+    FROM_VIDEO_PICKER_LABEL,
+    FROM_VIDEO_TEMPLATE_NAME,
+    MainWindow,
+)
 
 
 @pytest.fixture(scope="module")
@@ -108,6 +119,212 @@ def _ok_analysis() -> VideoAnalysis:
     )
 
 
+def _from_video_window(tmp_path, title="Any Practical Class") -> MainWindow:
+    window = MainWindow(projects_dir=tmp_path / "projects")
+    panel = window.projects_panel
+    panel.template_combo.setCurrentIndex(
+        panel.template_combo.findData(FROM_VIDEO_TEMPLATE_NAME)
+    )
+    panel.title_edit.setText(title)
+    panel.create_button.click()
+    assert window.current_project is not None
+    return window
+
+
+class _StubTranscriber:
+    """Transcription seam: canned narration, or empty speech."""
+
+    def __init__(self, text: str = "") -> None:
+        self.text = text
+
+    def transcribe(self, audio_path):
+        segments = (
+            [TranscriptSegment(0.0, 4.0, self.text)]
+            if self.text.strip()
+            else []
+        )
+        return Transcript(
+            segments=segments, language="en",
+            engine="stub", model="stub",
+        )
+
+
+def _tiny_video(tmp_path, name="practical.mp4"):
+    """A tiny real clip with a silent audio track, so probe,
+    audio extraction, saving into the project store and
+    stored-media resolution all run for real."""
+    import subprocess
+
+    import cv2
+    import numpy as np
+
+    raw = tmp_path / f"raw-{name}"
+    writer = cv2.VideoWriter(
+        str(raw), cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (160, 120)
+    )
+    assert writer.isOpened()
+    for index in range(10):
+        frame = np.full((120, 160, 3), 40 + index * 10, dtype=np.uint8)
+        writer.write(frame)
+    writer.release()
+    target = tmp_path / name
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-y", "-i", str(raw),
+            "-f", "lavfi", "-i",
+            "anullsrc=channel_layout=stereo:sample_rate=44100",
+            "-shortest", "-c:v", "copy", "-c:a", "aac", str(target),
+        ],
+        check=True, timeout=60,
+    )
+    return target
+
+
+def _density_unknown_analysis() -> VideoAnalysis:
+    """Density-like apparatus and sequence, but with no
+    transcript and no track the identification score stays
+    below the HIGH bar: treated as unknown, so the generated
+    practical is built (labelled) instead of the library
+    density template being claimed."""
+    return VideoAnalysis(
+        apparatus=(
+            AnalysedApparatus(name="retort stand with clamp", quantity=1),
+            AnalysedApparatus(name="spring balance", quantity=1),
+            AnalysedApparatus(name="beaker", quantity=2),
+            AnalysedApparatus(name="solid", quantity=5),
+            AnalysedApparatus(name="thread", quantity=1),
+        ),
+        materials=(
+            AnalysedMaterial(name="water"),
+            AnalysedMaterial(name="liquid L"),
+        ),
+        actions=(
+            TimedAction(t_seconds=4.0, label="grasp"),
+            TimedAction(t_seconds=18.0, label="translate"),
+            TimedAction(t_seconds=30.0, label="hold"),
+            TimedAction(t_seconds=34.0, label="read"),
+        ),
+        procedure_steps=(
+            ProcedureStep(
+                title="Clamp the spring balance",
+                detail="Clamp the spring balance from the retort "
+                "stand over the beaker of water.",
+                action="translate",
+            ),
+            ProcedureStep(
+                title="Weigh in air",
+                detail="Hang the solid from the spring balance "
+                "by the thread and read its weight in air.",
+                action="read",
+            ),
+            ProcedureStep(
+                title="Weigh in water",
+                detail="Lower the solid into the water until it "
+                "is fully immersed and read the spring balance "
+                "again.",
+                action="read",
+            ),
+            ProcedureStep(
+                title="Weigh in liquid L",
+                detail="Lift the solid out, lower it into "
+                "liquid L and read the balance a third time.",
+                action="read",
+            ),
+        ),
+        confidence={"apparatus": 0.9, "overall": 0.86},
+    )
+
+
+def _optics_unknown_analysis() -> VideoAnalysis:
+    """Optics-like rich analysis with no sequence wording: the
+    identification score stays below HIGH, so a generated
+    practical is built rather than the library optics template
+    being claimed."""
+    return VideoAnalysis(
+        apparatus=(
+            AnalysedApparatus(name="glass block", quantity=1),
+            AnalysedApparatus(name="optical pins", quantity=4),
+            AnalysedApparatus(name="white paper", quantity=1),
+            AnalysedApparatus(name="protractor", quantity=1),
+            AnalysedApparatus(name="ruler", quantity=1),
+            AnalysedApparatus(name="drawing board", quantity=1),
+        ),
+        procedure_steps=(
+            ProcedureStep(
+                title="Trace the block",
+                detail="Place the glass block on the white paper "
+                "and trace round it.",
+                action="translate",
+            ),
+            ProcedureStep(
+                title="Place the incident pins",
+                detail="Push two optical pins into the paper "
+                "along the incident line.",
+                action="grasp",
+            ),
+            ProcedureStep(
+                title="Sight the emergent pins",
+                detail="Sight through the glass block and place "
+                "two more optical pins in line with the images.",
+                action="read",
+            ),
+            ProcedureStep(
+                title="Measure the angles",
+                detail="Draw the ray lines with the ruler and "
+                "measure the angles with the protractor.",
+                action="read",
+            ),
+        ),
+        practical_title="Refraction through a glass block",
+        subject="Physics",
+        confidence={"apparatus": 0.95, "overall": 0.92},
+    )
+
+
+def _optics_known_analysis() -> VideoAnalysis:
+    """The recorded optics evidence shape: apparatus plus the
+    procedure summary the station named, which scores optics
+    at HIGH against the library."""
+    return VideoAnalysis(
+        apparatus=tuple(
+            AnalysedApparatus(name=name, quantity=1)
+            for name in (
+                "glass block", "optical pins", "white paper",
+                "ruler", "protractor", "pencil",
+            )
+        ),
+        sequence=(
+            "place glass block on paper and align pins around "
+            "it for sighting, adjust pins and observe alignment, "
+            "remove block and pins, then use protractor and "
+            "ruler with pencil to draw and measure lines on paper"
+        ),
+        confidence={"apparatus": 0.95, "overall": 0.9},
+    )
+
+
+def _fake_with_analysis(analysis, design=None) -> _FakeStations:
+    fake = _FakeStations()
+    fake.analyse_result = AnalyseVideoResult(
+        status="ok", analysis=analysis, dropped={}, sampled_frames=3
+    )
+    fake.design_result = DesignResult(
+        status="ok",
+        design=design
+        or PlatformDesign(
+            modules=("upright_left", "upright_right", "top_beam",
+                     "carriage"),
+            end_effector="clamp",
+            dimensions_mm={"span_mm": 700.0},
+            script_steps=(
+                ScriptStep(title="Work the step", action="translate"),
+            ),
+        ),
+        dropped={},
+    )
+    return fake
+
+
 def _seed_demo(window, with_analysis: bool = False):
     record = {
         "kind": "video",
@@ -161,49 +378,60 @@ def test_stations_and_fallback_services_exist_unconfigured(
 
 
 def test_muse_analysis_button_exists_and_is_wired(app, tmp_path):
+    """The explicit tap analyses, then designs, then builds the
+    generated practical for an unknown video."""
     window = _window(tmp_path)
-    _seed_demo(window)
+    record = _seed_demo(window)
+    record["track"] = None
+    window.current_project.put_record("demonstration", "current", record)
+    window.current_project.save()
     window._last_import_path = tmp_path / "demo.mp4"
-    fake = _FakeStations()
-    fake.analyse_result = AnalyseVideoResult(
-        status="ok",
-        analysis=_ok_analysis(),
-        dropped={"apparatus": 1, "materials": 0, "actions": 0,
-                 "quantities": 0},
-        sampled_frames=3,
-    )
+    fake = _fake_with_analysis(_optics_unknown_analysis())
     window.stations_service = fake
+    assert window.author_panel.muse_analysis_button.text() == (
+        "ASK MUSE TO BUILD FROM THIS VIDEO"
+    )
     window.author_panel.muse_analysis_button.click()
-    assert len(fake.calls) == 1
-    assert fake.calls[0][0] == "analyse_video"
+    assert [call[0] for call in fake.calls] == [
+        "analyse_video", "design",
+    ]
     assert fake.calls[0][1] == tmp_path / "demo.mp4"
+    assert window.current_template_name.startswith("generated:")
+    assert GENERATED_LABEL in (
+        window.author_panel.import_status_label.text()
+    )
 
 
 def test_muse_analysis_ok_stores_record_and_shows_counts(app, tmp_path):
     window = _window(tmp_path)
-    _seed_demo(window)
+    record = _seed_demo(window)
+    record["track"] = None
+    window.current_project.put_record("demonstration", "current", record)
+    window.current_project.save()
     window._last_import_path = tmp_path / "demo.mp4"
-    fake = _FakeStations()
-    fake.analyse_result = AnalyseVideoResult(
-        status="ok",
-        analysis=_ok_analysis(),
-        dropped={"apparatus": 1, "materials": 0, "actions": 0,
-                 "quantities": 0},
-        sampled_frames=3,
-    )
+    fake = _fake_with_analysis(_optics_unknown_analysis())
+    fake.analyse_result.dropped = {"apparatus": 1}
     window.stations_service = fake
     window.author_panel.muse_analysis_button.click()
     record = window.current_project.get_record("demonstration", "current")
     analysis = record["muse_analysis"]
-    assert len(analysis["apparatus"]) == 2
-    assert len(analysis["materials"]) == 1
+    assert len(analysis["apparatus"]) == 6
     assert analysis["provenance"] == "CLAUDE-ASSISTED ANALYSIS"
+    assert record["generated_practical"]["label"] == GENERATED_LABEL
+    assert record["muse_design"]["end_effector"] == "clamp"
+    template_record = window.current_project.get_record(
+        "template", "current"
+    )
+    assert template_record["generated"] is True
+    assert template_record["data"]["generated_practical"]["label"] == (
+        GENERATED_LABEL
+    )
     status = window.author_panel.import_status_label.text()
-    assert "2 APPARATUS" in status
-    assert "1 MATERIALS" in status
-    assert "1 ACTIONS" in status
-    assert "OVERALL CONFIDENCE 82%" in status
+    assert "6 APPARATUS" in status
+    assert "OVERALL CONFIDENCE 92%" in status
     assert "1 DROPPED AS UNUSABLE" in status
+    assert GENERATED_LABEL in status
+    assert "TEACHER TO CONFIRM" in status
 
 
 def test_muse_analysis_not_set_up_sends_nothing(app, tmp_path):
@@ -214,9 +442,12 @@ def test_muse_analysis_not_set_up_sends_nothing(app, tmp_path):
     window.stations_service = fake
     window.author_panel.muse_analysis_button.click()
     assert fake.calls == []
-    assert window.author_panel.import_status_label.text() == (
-        "MUSE VIDEO READING: NOT SET UP — THE LOCAL RESULT STANDS"
-    )
+    status = window.author_panel.import_status_label.text()
+    assert status.startswith("CANNOT TELL WHICH PRACTICAL THIS IS")
+    assert "NOT SET UP" in status
+    assert "NOTHING WAS BUILT OR CHANGED" in status
+    # The library template stands.
+    assert window.current_template_name == "pendulum"
     record = window.current_project.get_record("demonstration", "current")
     assert "muse_analysis" not in record
 
@@ -527,3 +758,352 @@ def test_robot_qa_without_lesson_sends_nothing(app, tmp_path):
     panel.robot_ask_button.click()
     assert fake.calls == []
     assert "BUILD A LESSON" in panel.robot_answer_label.text()
+
+
+# ------------------------------------------------- video-first flow
+
+
+def test_picker_neutral_from_video_beside_library_equals(app, tmp_path):
+    """Neutral prompt first, FROM VIDEO beside the library
+    equals, nothing pre-selected; creating from video claims
+    no practical and Author import is the next step."""
+    window = MainWindow(projects_dir=tmp_path / "projects")
+    panel = window.projects_panel
+    assert panel.template_combo.currentIndex() == 0
+    assert panel.template_combo.currentData() is None
+    assert panel.template_combo.itemText(1) == FROM_VIDEO_PICKER_LABEL
+    assert panel.template_combo.itemData(1) == FROM_VIDEO_TEMPLATE_NAME
+    library = [
+        panel.template_combo.itemData(i)
+        for i in range(2, panel.template_combo.count())
+    ]
+    assert {"density", "optics", "pendulum"} <= set(library)
+    assert panel.title_edit.text() == ""
+    panel.create_button.click()
+    assert window.current_project is None
+    assert "CHOOSE A PRACTICAL" in panel.status_label.text()
+
+    panel.template_combo.setCurrentIndex(
+        panel.template_combo.findData(FROM_VIDEO_TEMPLATE_NAME)
+    )
+    assert panel.title_edit.text() == ""
+    panel.title_edit.setText("Tuesday Practical")
+    panel.create_button.click()
+    assert window.current_project is not None
+    assert window.current_template_name == FROM_VIDEO_TEMPLATE_NAME
+    record = window.current_project.get_record("template", "current")
+    assert record["origin"] == "from_video"
+    assert record["awaiting_video"] is True
+    assert "AWAITING PROJECT VIDEO" in (
+        record["data"]["practical"]["title"]
+    )
+    assert record["data"]["practical"]["apparatus"] == []
+    assert "generated_practical" not in record["data"]
+    # Draft and panels open without crashing; import is next.
+    assert window.author_panel.step_list.count() == 1
+    assert "ONLINE ANALYSIS" in window.author_panel.import_button.text()
+    status = window.author_panel.import_status_label.text()
+    assert "AWAITING PROJECT VIDEO" in status
+    assert "ADD THE PROJECT VIDEO IN AUTHOR" in status
+    assert "CONSENT" in status
+    assert window.current_section() == "Author"
+    # No spool is claimed for a practical not yet known.
+    labels = [n.label for n in window.current_wiring_diagram().nodes]
+    assert "SPOOL DRUM" not in labels
+
+
+@pytest.mark.parametrize(
+    "analysis_factory",
+    [_density_unknown_analysis, _optics_unknown_analysis],
+    ids=["density-unknown", "optics-unknown"],
+)
+def test_from_video_unknown_builds_generated_empty_speech(
+    app, tmp_path, analysis_factory
+):
+    """Adding the video (empty speech) does the needful: local
+    cannot-tell, online analysis, design, generated practical
+    applied and labelled, draft rebuilt."""
+    window = _from_video_window(tmp_path)
+    fake = _fake_with_analysis(analysis_factory())
+    window.stations_service = fake
+    clip = _tiny_video(tmp_path)
+    draft = window.import_demonstration(
+        clip, transcriber=_StubTranscriber("")
+    )
+    assert draft is not None
+    assert [call[0] for call in fake.calls] == [
+        "analyse_video", "design",
+    ]
+    # Analysis read the copy sealed in the project store.
+    analysed_path = fake.calls[0][1]
+    assert window.current_project.root in analysed_path.parents
+    assert window.current_template_name == (
+        f"generated:{window.current_project.project_id}"
+    )
+    data = window.current_template_data
+    assert data["generated_practical"]["label"] == GENERATED_LABEL
+    assert window.author_panel.step_list.count() == len(draft.steps)
+    assert len(draft.steps) >= 2
+    status = window.author_panel.import_status_label.text()
+    assert "SPEECH CAME OUT EMPTY" in status
+    assert "EVIDENCE ONLY" in status
+    assert GENERATED_LABEL in status
+    assert "TEACHER TO CONFIRM" in status
+    record = window.current_project.get_record(
+        "demonstration", "current"
+    )
+    assert record["stored_media"]
+    assert record["muse_analysis"]["apparatus"]
+    assert record["generated_practical"]["label"] == GENERATED_LABEL
+    template_record = window.current_project.get_record(
+        "template", "current"
+    )
+    assert template_record["origin"] == "from_video"
+    # Generated BOM: unpriced apparatus is provisional, no spool.
+    bom = dict(window.bom_tables())["prototype"]
+    assert bom.is_provisional
+    assert "price to confirm" in bom.total_note.lower()
+    assert "PROVISIONAL" in window.design_panel.bom_note_label.text()
+    labels = [n.label for n in window.current_wiring_diagram().nodes]
+    assert "SPOOL DRUM" not in labels
+
+
+def test_from_video_known_high_applies_library(app, tmp_path):
+    """A HIGH identification after analysis applies the library
+    practical; no design/generated build, no measurement
+    claimed from the video."""
+    window = _from_video_window(tmp_path)
+    fake = _fake_with_analysis(_optics_known_analysis())
+    window.stations_service = fake
+    clip = _tiny_video(tmp_path)
+    draft = window.import_demonstration(
+        clip,
+        transcriber=_StubTranscriber(
+            "p3 we cover the two images of p1 and p2, place p4 "
+            "to cover the images of p3 and p4"
+        ),
+    )
+    assert draft is not None
+    assert [call[0] for call in fake.calls] == ["analyse_video"]
+    assert window.current_template_name == "optics"
+    assert "generated_practical" not in window.current_template_data
+    status = window.author_panel.import_status_label.text()
+    assert "IDENTIFIED FROM THIS VIDEO" in status
+    assert "HIGH CONFIDENCE" in status
+    assert "LIBRARY PRACTICAL APPLIED" in status
+    assert "NO MEASUREMENT WAS TAKEN FROM THE VIDEO" in status
+    record = window.current_project.get_record(
+        "demonstration", "current"
+    )
+    assert record["template_applied"]["kind"] == "library"
+    assert record["template_applied"]["band"] == "HIGH"
+    # Optics BOM/wiring: apparatus priced, no spool set.
+    bom = dict(window.bom_tables())["prototype"]
+    assert not bom.is_provisional
+    assert any(
+        "glass block" in line.name.lower() for line in bom.lines
+    )
+    labels = [n.label for n in window.current_wiring_diagram().nodes]
+    assert "SPOOL DRUM" not in labels
+
+
+def test_from_video_offline_cannot_tell_preserves_placeholder(
+    app, tmp_path
+):
+    window = _from_video_window(tmp_path)
+    fake = _FakeStations()
+    fake.analyse_result = AnalyseVideoResult(status="unavailable")
+    window.stations_service = fake
+    clip = _tiny_video(tmp_path)
+    draft = window.import_demonstration(
+        clip, transcriber=_StubTranscriber("")
+    )
+    assert draft is not None
+    assert [call[0] for call in fake.calls] == ["analyse_video"]
+    assert window.current_template_name == FROM_VIDEO_TEMPLATE_NAME
+    assert "awaiting_video" in window.current_template_data
+    status = window.author_panel.import_status_label.text()
+    assert "CANNOT TELL WHICH PRACTICAL THIS IS" in status
+    assert "UNAVAILABLE" in status
+    assert "NOTHING WAS BUILT OR CHANGED" in status
+    record = window.current_project.get_record(
+        "demonstration", "current"
+    )
+    assert record["stored_media"]
+    assert record["muse_analysis_status"] == "unavailable"
+    assert "generated_practical" not in record
+
+
+def test_from_video_unconfigured_cannot_tell_sends_nothing(
+    app, tmp_path
+):
+    window = _from_video_window(tmp_path)
+    fake = _FakeStations(configured=False)
+    window.stations_service = fake
+    clip = _tiny_video(tmp_path)
+    window.import_demonstration(clip, transcriber=_StubTranscriber(""))
+    assert fake.calls == []
+    assert window.current_template_name == FROM_VIDEO_TEMPLATE_NAME
+    status = window.author_panel.import_status_label.text()
+    assert "CANNOT TELL" in status
+    assert "NOT SET UP" in status
+
+
+def test_from_video_unreadable_plain_refusal(app, tmp_path):
+    window = _from_video_window(tmp_path)
+    fake = _FakeStations()
+    fake.analyse_result = AnalyseVideoResult(
+        status="unreadable",
+        analysis=VideoAnalysis(
+            readability=Readability(
+                readable=False,
+                reasons=("The frames are too dark to read.",),
+            )
+        ),
+    )
+    window.stations_service = fake
+    clip = _tiny_video(tmp_path)
+    window.import_demonstration(clip, transcriber=_StubTranscriber(""))
+    assert window.current_template_name == FROM_VIDEO_TEMPLATE_NAME
+    status = window.author_panel.import_status_label.text()
+    assert "CANNOT TELL WHICH PRACTICAL THIS IS" in status
+    assert "COULD NOT BE READ CLEARLY ENOUGH" in status
+    assert "too dark" in status
+    assert GENERATED_LABEL not in status
+    record = window.current_project.get_record(
+        "demonstration", "current"
+    )
+    assert record["muse_analysis_status"] == "unreadable"
+    assert "generated_practical" not in record
+
+
+def test_library_import_no_auto_send_then_explicit_build(
+    app, tmp_path
+):
+    """Library import stays local: cannot-tell offers the tap,
+    sends nothing; the tap then builds the generated
+    practical."""
+    window = _window(tmp_path)
+    fake = _fake_with_analysis(_density_unknown_analysis())
+    window.stations_service = fake
+    clip = _tiny_video(tmp_path)
+    window.import_demonstration(
+        clip,
+        transcriber=_StubTranscriber(
+            "We do the experiment and take the readings carefully."
+        ),
+    )
+    assert fake.calls == []
+    assert window.current_template_name == "pendulum"
+    status = window.author_panel.import_status_label.text()
+    assert "NOTHING WAS SENT" in status
+    assert "ASK MUSE TO BUILD FROM THIS VIDEO" in status
+    window.author_panel.muse_analysis_button.click()
+    assert [call[0] for call in fake.calls] == [
+        "analyse_video", "design",
+    ]
+    assert window.current_template_name.startswith("generated:")
+    assert GENERATED_LABEL in (
+        window.author_panel.import_status_label.text()
+    )
+
+
+def test_reopened_project_analyses_stored_media(app, tmp_path):
+    """A reopened cannot-tell project analyses the video copy
+    sealed in its store, not a session path."""
+    window = _from_video_window(tmp_path)
+    fake = _FakeStations()
+    fake.analyse_result = AnalyseVideoResult(status="unavailable")
+    window.stations_service = fake
+    clip = _tiny_video(tmp_path)
+    window.import_demonstration(clip, transcriber=_StubTranscriber(""))
+    project_id = window.current_project.project_id
+    stored = window.current_project.get_record(
+        "demonstration", "current"
+    )["stored_media"]
+
+    reopened = MainWindow(projects_dir=tmp_path / "projects")
+    assert reopened._last_import_path is None
+    reopened.open_project(project_id)
+    assert reopened.current_template_name == FROM_VIDEO_TEMPLATE_NAME
+    fake2 = _fake_with_analysis(_optics_unknown_analysis())
+    reopened.stations_service = fake2
+    reopened.author_panel.muse_analysis_button.click()
+    assert fake2.calls[0][0] == "analyse_video"
+    assert fake2.calls[0][1] == (
+        reopened.current_project.root / stored
+    )
+    assert reopened.current_template_name.startswith("generated:")
+    assert GENERATED_LABEL in (
+        reopened.author_panel.import_status_label.text()
+    )
+
+
+def test_sync_payload_carries_generated_and_pull_applies(
+    app, tmp_path
+):
+    """Generated definition/provenance/version travel in sync;
+    a pull applies it into an awaiting project and never
+    overwrites a different practical. Library sync is
+    metadata-only, stated plainly."""
+    window = _from_video_window(tmp_path)
+    fake = _fake_with_analysis(_optics_unknown_analysis())
+    window.stations_service = fake
+    clip = _tiny_video(tmp_path)
+    window.import_demonstration(clip, transcriber=_StubTranscriber(""))
+    payload = window._project_sync_payload()
+    assert payload["template_kind"] == "generated"
+    assert payload["generated_definition_version"] == 1
+    assert payload["generated_provenance"]["label"] == GENERATED_LABEL
+    assert payload["template_data"]["generated_practical"]["label"] == (
+        GENERATED_LABEL
+    )
+    assert "DEFINITION INCLUDED" in payload["sync_note"]
+
+    # The same project, still awaiting on another computer:
+    # the received definition is applied, not lost.
+    other = MainWindow(projects_dir=tmp_path / "other-projects")
+    panel = other.projects_panel
+    panel.template_combo.setCurrentIndex(
+        panel.template_combo.findData(FROM_VIDEO_TEMPLATE_NAME)
+    )
+    panel.title_edit.setText(window.current_project.title)
+    panel.create_button.click()
+    # Force the same project id the payload was pushed under by
+    # seeding the backend under this project's id.
+    from mimforge.sync import MemoryBackend, MetadataSync, SyncConfig
+
+    backend = MemoryBackend()
+    backend.push(
+        "projects", other.current_project.project_id, payload
+    )
+    other._metadata_sync = MetadataSync(
+        SyncConfig(enabled=True, backend=backend)
+    )
+    other._sync_on = True
+    result = other.pull_sync_metadata()
+    assert result.status == "synced"
+    assert other.current_template_name.startswith("generated:")
+    assert other.current_template_data["generated_practical"][
+        "label"
+    ] == GENERATED_LABEL
+    assert "GENERATED PRACTICAL RECEIVED" in other._last_sync_pull_note
+
+    library = _window(tmp_path / "library-home")
+    library_payload = library._project_sync_payload()
+    assert library_payload["template_kind"] == "library"
+    assert "template_data" not in library_payload
+    assert "METADATA ONLY" in library_payload["sync_note"]
+
+
+def test_density_bom_and_wiring_no_spool(app, tmp_path):
+    window = MainWindow(projects_dir=tmp_path / "projects")
+    window.create_project("density", "Density Class")
+    bom = dict(window.bom_tables())["prototype"]
+    assert bom.total_ngn == 121500.0
+    assert any(
+        "spring balance" in line.name.lower() for line in bom.lines
+    )
+    labels = [n.label for n in window.current_wiring_diagram().nodes]
+    assert "SPOOL DRUM" not in labels
+    assert "RELEASE ACTUATOR" not in labels
