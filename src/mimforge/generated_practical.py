@@ -978,6 +978,20 @@ def _is_show_explain_only(text: str) -> bool:
     cleaned = re.sub(r"^\s*(step\s*)?\d{1,2}[.)]\s*", "", _clean(text))
     if not cleaned:
         return False
+    # Nominal presentation steps ("Instrument shown on table
+    # with on-screen text explaining...", "Presenter stands
+    # behind table with no manipulation shown") carry no
+    # machine action either: presentation markers plus no
+    # manipulation primitive means presentation, not procedure.
+    lowered = cleaned.lower()
+    presentation_markers = (
+        "shown on", "on-screen text", "on screen text",
+        "presenter stands", "stands behind", "no manipulation",
+        "explaining", "is shown", "are shown",
+    )
+    if any(marker in lowered for marker in presentation_markers):
+        if _primitives_for_text(cleaned) == ["hold"]:
+            return True
     first = cleaned.split()[0].strip(".,:;").lower()
     if first not in _SHOW_EXPLAIN_VERBS:
         return False

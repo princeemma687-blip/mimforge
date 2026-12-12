@@ -1051,3 +1051,43 @@ def test_analyse_full_retry_budget_then_degraded_answer():
     )
     assert answer.status == "blueprint"
     assert answer.answered
+
+
+def test_nominal_presentation_steps_are_not_a_procedure():
+    """s06 live regression (2026-12-12): nominal presentation
+    steps ("Instrument shown...", "Presenter stands... no
+    manipulation shown") must demote to presentation notes,
+    leaving a specific cannot-identify answer, never a
+    blueprint built on presentation."""
+    from mimforge.generated_practical import _is_show_explain_only
+
+    assert _is_show_explain_only(
+        "Instrument shown on table with on-screen text "
+        "explaining vernier constant"
+    )
+    assert _is_show_explain_only(
+        "Presenter stands behind table with no manipulation shown"
+    )
+    assert not _is_show_explain_only(
+        "Heat the wire in the Bunsen flame until it glows"
+    )
+    analysis = {
+        "readability": {
+            "readable": True,
+            "reasons": [
+                "no hands-on procedure performed in frames",
+                "task name not discernible",
+            ],
+        },
+        "procedure_steps": [
+            {"title": "Instrument shown on table with on-screen "
+                      "text explaining vernier constant"},
+            {"title": "Presenter stands behind table with no "
+                      "manipulation shown"},
+        ],
+        "apparatus": [{"name": "travelling microscope"}],
+    }
+    answer = answer_for_video(analysis, transcript_text="")
+    assert answer.status == "cannot_identify"
+    assert answer.answered
+    assert answer.cannot_identify
