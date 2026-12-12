@@ -86,6 +86,29 @@ def test_generated_code_failure_raises_with_violations(template_data):
     assert "failed its safety check" in str(excinfo.value)
 
 
+def test_generate_checked_code_refuses_wrong_parameter_type(template_data):
+    """D5 (function sweep, 2026-12-11): passing a dict (or None, or
+    a list) where the design parameters belong used to raise the
+    cryptic ``TypeError: asdict() should be called on dataclass
+    instances`` from three calls down. It must be a plain
+    DeliveryError naming the expected type instead."""
+    for wrong in ({}, None, [], "pendulum"):
+        with pytest.raises(delivery.DeliveryError) as excinfo:
+            delivery.generate_checked_code(template_data, wrong)
+        message = str(excinfo.value)
+        assert "GantryParameters" in message
+        assert "asdict" not in message
+
+
+def test_design_parameters_refuses_wrong_parameter_type():
+    """D5: the same plain refusal at the design-parameters dump
+    itself, which every other delivery caller shares."""
+    for wrong in ({}, None, 42):
+        with pytest.raises(delivery.DeliveryError) as excinfo:
+            delivery.design_parameters(wrong)
+        assert "GantryParameters" in str(excinfo.value)
+
+
 # --------------------------------------------------------------- package
 
 
@@ -407,8 +430,8 @@ def _generated_data():
 
 def test_bom_payload_density_optics_totals_no_spool():
     expected = {
-        "density": ("clamp", [259500, 424000, 772500]),
-        "optics": ("two_prong_gripper", [220100, 384600, 733100]),
+        "density": ("clamp", [341500, 547000, 965500]),
+        "optics": ("two_prong_gripper", [302100, 507600, 926100]),
     }
     for name, (effector, totals) in expected.items():
         data = load_template_data(name)

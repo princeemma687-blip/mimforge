@@ -1671,6 +1671,258 @@ def analyse_periodic(track: TrackResult, axis: str = "x") -> PeriodicAnalysis:
     )
 
 
+# ------------------------------------------- frame motion signature
+#
+# The cheap motion signature for EVERY video (Wave 2 sweep,
+# failure mode 1): without it a video with no usable track
+# scored motion "none" (0.0) and the third signal was zeroed
+# for every template, however strong the apparatus and
+# transcript. The signature samples the video at 5 fps,
+# 160x90 grayscale, and takes the mean absolute frame
+# difference series: a repeating motion makes that series
+# repeat, and normalised autocorrelation finds the repeat
+# WITHOUT tracking any object (no SAM, no colour prompt).
+# Calibrated on the recorded videos (2026-12-11): the proof
+# pendulum (L=90 cm, true T 1.90 s) peaks 0.845 at lag 1.0 s
+# -- T/2, as expected for difference energy, which rises twice
+# per swing -- with a repeat of 0.576 near lag 2.0 s (= T);
+# every non-periodic control peaks at 0.564 or below (optics
+# 0.564, Stage D 0.428, density 0.406, slides 0.091, a still
+# pendulum frame 0.008). The bar is therefore a peak of 0.65
+# or more AND a repeat near twice the peak lag of 0.30 or more.
+# The lag is a LABEL ONLY: the difference series peaks at T/2,
+# so it is never reported as a measured period -- a period is
+# only ever measured from a track (analyse_periodic). A
+# readable video that does not repeat is "static": the scene
+# was measured and it does not move repetitively. Only an
+# unreadable video (or one too short to judge) is "none".
+# Never raises: any failure returns motion "none" with the
+# reason in plain words.
+
+_FRAME_SIGNATURE_FPS = 5.0
+_FRAME_SIGNATURE_WIDTH = 160
+_FRAME_SIGNATURE_HEIGHT = 90
+_FRAME_SIGNATURE_MAX_SAMPLES = 600
+_FRAME_SIGNATURE_MIN_SAMPLES = 8
+_FRAME_SIGNATURE_PEAK_MIN = 0.65
+_FRAME_SIGNATURE_REPEAT_MIN = 0.30
+_FRAME_SIGNATURE_MAX_LAG_S = 3.0
+
+
+def _normalised_autocorrelation(
+    series: np.ndarray, max_lag: int
+) -> np.ndarray:
+    """Normalised autocorrelation r(k) for lags 0..max_lag: the
+    correlation of the series with itself shifted by k, divided
+    by its own variance, so r(0) is 1 and a perfectly repeating
+    series returns near 1 at its period."""
+    centred = series - float(series.mean())
+    denom = float(np.dot(centred, centred))
+    if denom <= 0:
+        return np.zeros(max_lag + 1)
+    out = np.zeros(max_lag + 1)
+    for lag in range(max_lag + 1):
+        if lag == 0:
+            out[lag] = 1.0
+        else:
+            out[lag] = float(
+                np.dot(centred[:-lag], centred[lag:]) / denom
+            )
+    return out
+
+
+def frame_motion_signature(path: str | Path) -> dict:
+    """The motion signature of one video from frame differences
+    alone: {"motion": "periodic" | "static" | "none",
+    "reason": plain words, "peak": float | None,
+    "peak_lag_s": float | None, "repeat": float | None,
+    "samples": int}. "periodic" means the difference series
+    repeats (peak >= 0.65 with a repeat near twice the lag >=
+    0.30); "static" means the video was read and does not
+    repeat; "none" means it could not be read or was too short
+    to judge. Never raises."""
+    try:
+        info = probe_video(path)
+    except Exception as exc:
+        return {
+            "motion": "none",
+            "reason": f"the video could not be read: {exc}",
+            "peak": None,
+            "peak_lag_s": None,
+            "repeat": None,
+            "samples": 0,
+        }
+    try:
+        import cv2
+    except ImportError as exc:  # pragma: no cover - environment guard
+        return {
+            "motion": "none",
+            "reason": (
+                "OpenCV (opencv-python-headless) is required for "
+                f"frame ingest: {exc}"
+            ),
+            "peak": None,
+            "peak_lag_s": None,
+            "repeat": None,
+            "samples": 0,
+        }
+    try:
+        fps = float(info.fps) if info.fps else 30.0
+    except Exception:
+        fps = 30.0
+    stride = max(1, int(round(fps / _FRAME_SIGNATURE_FPS)))
+    interval_s = stride / fps if fps > 0 else 0.2
+    try:
+        frames: list[np.ndarray] = []
+        for _index, _t, frame in iter_frames(path, stride=stride):
+            grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            small = cv2.resize(
+                grey,
+                (_FRAME_SIGNATURE_WIDTH, _FRAME_SIGNATURE_HEIGHT),
+                interpolation=cv2.INTER_AREA,
+            )
+            frames.append(small.astype(np.float64))
+            if len(frames) >= _FRAME_SIGNATURE_MAX_SAMPLES:
+                break
+    except Exception as exc:
+        return {
+            "motion": "none",
+            "reason": f"the video could not be read: {exc}",
+            "peak": None,
+            "peak_lag_s": None,
+            "repeat": None,
+            "samples": 0,
+        }
+    if len(frames) < _FRAME_SIGNATURE_MIN_SAMPLES + 1:
+        return {
+            "motion": "none",
+            "reason": (
+                f"only {len(frames)} frames could be sampled -- "
+                "too few to judge whether the motion repeats"
+            ),
+            "peak": None,
+            "peak_lag_s": None,
+            "repeat": None,
+            "samples": len(frames),
+        }
+    diffs = np.array(
+        [
+            float(np.mean(np.abs(frames[i + 1] - frames[i])))
+            for i in range(len(frames) - 1)
+        ]
+    )
+    if float(diffs.std()) <= 0:
+        return {
+            "motion": "static",
+            "reason": (
+                "no frame-to-frame change was measured -- the "
+                "scene does not move"
+            ),
+            "peak": None,
+            "peak_lag_s": None,
+            "repeat": None,
+            "samples": len(frames),
+        }
+    max_lag = min(
+        int(_FRAME_SIGNATURE_MAX_LAG_S / interval_s),
+        diffs.size // 2,
+    )
+    if max_lag < 2:
+        return {
+            "motion": "none",
+            "reason": (
+                "too few difference samples to test for repetition"
+            ),
+            "peak": None,
+            "peak_lag_s": None,
+            "repeat": None,
+            "samples": len(frames),
+        }
+    # The peak is a LOCAL maximum of the autocorrelation, not
+    # its raw maximum: a smoothly varying scene (a demonstrator
+    # moving steadily about the bench) has its highest
+    # autocorrelation at the shortest lag and decays from there
+    # -- that is drift, not repetition, and the raw maximum
+    # (0.85 at lag 1 for the density control) would wrongly
+    # call it periodic. A repeating motion makes the
+    # autocorrelation rise again at its half-period and again
+    # near the full period, so the peak is the largest local
+    # maximum in the 0.4-3.0 s lag range, and the repeat is the
+    # autocorrelation near twice that lag. The autocorrelation
+    # is computed out to twice the search range so the repeat
+    # is measured, not assumed.
+    repeat_lag_max = min(2 * max_lag, diffs.size // 2)
+    autocorr = _normalised_autocorrelation(diffs, repeat_lag_max)
+    lag_min = max(2, int(np.ceil(0.4 / interval_s)))
+    lag_max = max_lag
+    local_maxima = [
+        lag
+        for lag in range(lag_min, lag_max + 1)
+        if autocorr[lag] > autocorr[lag - 1]
+        and autocorr[lag] >= autocorr[lag + 1]
+    ]
+    if not local_maxima:
+        highest = float(np.max(autocorr[lag_min : lag_max + 1]))
+        highest_lag = lag_min + int(
+            np.argmax(autocorr[lag_min : lag_max + 1])
+        )
+        return {
+            "motion": "static",
+            "reason": (
+                "the frame differences do not repeat (no "
+                "repeating peak: the highest autocorrelation "
+                f"is {highest:.2f} at lag "
+                f"{highest_lag * interval_s:.1f} s and it falls "
+                "away from there) -- the scene was measured "
+                "and its motion does not repeat"
+            ),
+            "peak": highest,
+            "peak_lag_s": highest_lag * interval_s,
+            "repeat": None,
+            "samples": len(frames),
+        }
+    peak_lag = max(local_maxima, key=lambda lag: autocorr[lag])
+    peak = float(autocorr[peak_lag])
+    repeat_lag = 2 * peak_lag
+    repeat = (
+        float(autocorr[repeat_lag])
+        if repeat_lag <= repeat_lag_max
+        else 0.0
+    )
+    peak_lag_s = peak_lag * interval_s
+    if peak >= _FRAME_SIGNATURE_PEAK_MIN and repeat >= (
+        _FRAME_SIGNATURE_REPEAT_MIN
+    ):
+        return {
+            "motion": "periodic",
+            "reason": (
+                "the frame differences repeat (autocorrelation "
+                f"peak {peak:.2f} at lag {peak_lag_s:.1f} s, "
+                f"repeat {repeat:.2f} near twice that lag) -- "
+                "the motion repeats, but no period is measured "
+                "from this: the difference series repeats at "
+                "half the swing period"
+            ),
+            "peak": peak,
+            "peak_lag_s": peak_lag_s,
+            "repeat": repeat,
+            "samples": len(frames),
+        }
+    return {
+        "motion": "static",
+        "reason": (
+            "the frame differences do not repeat "
+            f"(autocorrelation peak {peak:.2f} at lag "
+            f"{peak_lag_s:.1f} s, repeat {repeat:.2f}) -- the "
+            "scene was measured and its motion does not repeat"
+        ),
+        "peak": peak,
+        "peak_lag_s": peak_lag_s,
+        "repeat": repeat,
+        "samples": len(frames),
+    }
+
+
 # ------------------------------------------------- tracker identity
 #
 # Stage D (2026-12-07): on one random video every tracker reported
@@ -1837,6 +2089,17 @@ _SPREAD_NO_AREA_FRACTION = 0.05
 # within the radius of where it was for over a second.
 _RELOCATION_JUMP = 2.0
 _RELOCATION_RETURN_S = 1.0
+# Footage: a filmed object jitters -- sensor and mask noise
+# move its centroid between frames -- while a static graphic
+# is bit-identical from frame to frame. Measured on the
+# recorded tracks (2026-12-11): a slides-only video has 85%
+# of consecutive measured positions exactly identical
+# (longest identical run 50 sampled positions); the worst
+# real bench track has 34% (run 21). At 70% or more identical,
+# with at least 20 measured frames, the followed thing is a
+# static graphic, not a filmed object.
+_FOOTAGE_EXACT_FRACTION = 0.70
+_FOOTAGE_MIN_FRAMES = 20
 
 
 def _periodic_record_check(name: str, record: dict | None) -> IdentityCheck:
@@ -1954,6 +2217,13 @@ def assess_track_identity(
       evidence: it fails when neither the motion nor the size
       check could run, because "it sits in the right part of the
       frame" alone never confirms the object.
+    - ``footage`` -- the followed thing must be a filmed object,
+      not a static graphic: at least 70% of consecutive
+      measured positions exactly identical (with 20 or more
+      measured frames) means a diagram element, not a filmed
+      object -- a filmed object jitters between frames. This
+      runs whatever motion was expected, because a slides-only
+      video must never pass identity on a diagram.
 
     The verdict is FAILED when any check that could run failed,
     or when nothing was measured at all. Frame size defaults to
@@ -2337,6 +2607,61 @@ def assess_track_identity(
             True,
             "one continuous track: no frozen stretch, no jump "
             "onto different clutter",
+        )
+
+    # ---- footage: the followed thing must be a filmed object.
+    #
+    # A slides-only video defeats every other check: the tracker
+    # follows a diagram element that never moves, the frozen-run
+    # check above does not judge stillness for a static-fit
+    # practical, and the spread check PASSES a still diagram
+    # (it stays in one place, exactly as a held load should).
+    # The tell is in the positions themselves: a filmed object
+    # jitters between frames, while a static graphic is
+    # bit-identical. This check runs whatever motion was
+    # expected, because a graphic is not an object even when
+    # the practical is static -- and a slides video must never
+    # pass identity on a diagram.
+    measured_xs = np.asarray(track.xs, dtype=float)[measured_mask]
+    measured_ys = np.asarray(track.ys, dtype=float)[measured_mask]
+    if measured_xs.size >= _FOOTAGE_MIN_FRAMES:
+        same = (np.diff(measured_xs) == 0) & (
+            np.diff(measured_ys) == 0
+        )
+        exact_fraction = float(np.mean(same)) if same.size else 0.0
+        longest = 1
+        run = 1
+        for is_same in same:
+            run = run + 1 if is_same else 1
+            longest = max(longest, run)
+        if exact_fraction >= _FOOTAGE_EXACT_FRACTION:
+            checks["footage"] = IdentityCheck(
+                "footage",
+                False,
+                True,
+                "the followed thing is a static graphic, not a "
+                f"filmed object: {exact_fraction:.0%} of "
+                "consecutive measured positions are exactly "
+                f"identical (longest identical run {longest} "
+                "frames) -- a filmed object jitters between "
+                "frames, a diagram does not",
+            )
+        else:
+            checks["footage"] = IdentityCheck(
+                "footage",
+                True,
+                True,
+                "the followed thing moves like a filmed object: "
+                f"only {exact_fraction:.0%} of consecutive "
+                "measured positions are exactly identical",
+            )
+    else:
+        checks["footage"] = IdentityCheck(
+            "footage",
+            True,
+            False,
+            "too few measured frames to judge whether the "
+            "followed thing is a filmed object",
         )
 
     failed = [c for c in checks.values() if c.checked and not c.passed]

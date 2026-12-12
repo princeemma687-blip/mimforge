@@ -79,7 +79,7 @@ def _failure() -> LocalRenderFailure:
     )
 
 
-def _services(tmp_path, payload, cap=50, calls=None):
+def _services(tmp_path, payload, calls=None):
     """A CheckerService + FallbackVisualService over fake transports."""
     calls = calls if calls is not None else []
     checker_client = CheckerClient(
@@ -88,7 +88,6 @@ def _services(tmp_path, payload, cap=50, calls=None):
     )
     service = CheckerService(
         tmp_path / "checker-state.json", client=checker_client,
-        daily_cap=cap,
     )
     fb_client = FallbackVisualClient(
         "https://worker.example", opener=_opener_returning(payload, calls)
@@ -253,7 +252,7 @@ def test_fallback_offline_is_unavailable_and_local_fallback_stands(tmp_path):
     assert outcome.status == "unavailable"
     assert outcome.visual is None
     assert "NOT AVAILABLE" in outcome.plain()
-    assert service.calls_today == 0  # a failed attempt burns no cap
+    assert service.calls_today == 0  # a failed attempt counts nothing
 
 
 def test_fallback_toggle_off(tmp_path):
@@ -279,7 +278,7 @@ def test_fallback_stub_visual_is_labelled(tmp_path):
     assert visual.payload_bytes().startswith(b"<svg")
     assert outcome.plain() == FALLBACK_LABEL
     assert calls[0][0] == "https://worker.example/fallback-visual"
-    assert service.calls_today == 1  # shared cap accounting
+    assert service.calls_today == 1  # shared usage accounting
 
 
 def test_fallback_default_timeout_covers_the_worker_budget():
@@ -438,18 +437,18 @@ def test_fallback_image_payload_and_contract_rejections(tmp_path):
         assert outcome.visual is None
 
 
-def test_fallback_cap_is_the_shared_checker_cap(tmp_path):
-    service, fb, calls = _services(tmp_path, _SVG, cap=1)
+def test_fallback_shares_the_checker_usage_count(tmp_path):
+    service, fb, calls = _services(tmp_path, _SVG)
     assert fb.request(_failure(), _brief()).status == "ok"
     assert service.calls_today == 1
-    # The shared pool is spent: the fallback is capped...
+    # No cap (Prince, 2026-12-11): a second fallback still goes
+    # out, and so does an ordinary check -- one pool, one counter.
     outcome = fb.request(_failure(), _brief())
-    assert outcome.status == "capped"
-    assert outcome.visual is None
-    assert "DAILY CAP" in outcome.plain()
-    # ...and so is an ordinary check -- one pool, one counter.
-    assert service.check("draft", {}).verdict == "capped"
-    assert len(calls) == 1
+    assert outcome.status == "ok"
+    assert service.calls_today == 2
+    assert service.check("draft", {}).verdict == "agree"
+    assert service.calls_today == 3
+    assert len(calls) == 2
 
 
 # ------------------------------------------------------------ fallback: boundary

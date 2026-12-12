@@ -166,7 +166,7 @@ def test_build_it_button_opens_the_player(app, tmp_path, monkeypatch):
     assert len(player.plan.steps) == 9
     # The narration attached through the button path too.
     assert player.plan.steps[0].audio is not None
-    assert "AI VOICE" in player.voice_label.text()
+    assert "APP VOICE" in player.voice_label.text()
 
 
 # ------------------------------------------------- production document

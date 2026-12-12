@@ -4,9 +4,10 @@
 
 **Status: DRAFT — do not submit yet.** The app build and the full
 QNX control system are complete and host-verified (220 host
-checks, 0 failures; 1,103-test suite passing, 2026-12-08).
+checks, 0 failures; 1,276 of 1,284 tests passing, 2026-12-11).
 The `mimforge-ai` Worker is deployed and live (health check
-200; secret set by Prince himself, 2026-12-05), and the Muse
+200; secret set by Prince himself, 2026-12-05; rich
+analyse-video schema deployed 2026-12-08), and the Muse
 stations have been exercised live against it. Two items remain
 before submission: (1) the QNX SDP 8.0 install + first `qcc`
 cross-build + QEMU run (needs Prince's one-time myQNX
@@ -26,6 +27,13 @@ demonstration into a teaching machine that can teach it again,
 safely.
 
 **Category:** Robotics & Medical
+
+**Category fit:** Robotics & Medical because the machine is a
+robot operating in a room full of learners, where timing, safety
+and reliability are critical — the independent safety monitor is
+the same architecture that guards infusion pumps and surgical
+robots. (No medical certification or clinical use is claimed;
+the machine is a teaching machine for school practicals.)
 
 **Description (draft):**
 
@@ -59,7 +67,8 @@ safely.
 > machine-controller process and an **independent
 > safety-monitor process** over **native QNX message passing**
 > (MsgSend / MsgReceive / MsgReply, heartbeats as pulses), the
-> monitor holding the 250 mm/s speed cap and the stop authority,
+> monitor holding the design's own speed cap (250 mm/s by
+> default) and the stop authority,
 > validating every motion command and supervising the heartbeat
 > (deadline 3x the declared 100 ms interval); and a **resource
 > manager, `/dev/mimforge`**, serving devctl commands (set
@@ -72,11 +81,15 @@ safely.
 > `CONTROLLER_LOST`, an out-of-envelope command latches
 > `ENVELOPE`, a heartbeat stall latches `HEARTBEAT_LOST`. The
 > blueprint document the app exports — one self-contained
-> HTML file — carries the full system for the designed machine
-> (controller + monitor configurations
-> derived from the design's own safety parameters, the
-> safety-protocol definitions, the Makefile.qnx build/run
-> route). **Stated plainly: host-verified only. The QNX target
+> HTML file — carries the QNX control-system *section* for the
+> designed machine (architecture, priorities, fault-injection
+> results, status, and the per-practical timing: only the
+> pendulum counts cycles). The full configurations live in the
+> signed package under `qnx/` (controller + monitor
+> configurations derived from the design's own safety
+> parameters, the safety-protocol definitions, the Makefile.qnx
+> build/run route), which also bundles the `qnx/` reference
+> sources verbatim. **Stated plainly: host-verified only. The QNX target
 > files are written against the QNX 8.0 API but have not been
 > compiled with qcc and have not been executed on QNX or under
 > QEMU; the on-target QEMU evidence step is pending the SDP
@@ -100,20 +113,27 @@ safely.
 > Worker is deployed and live; the app still runs fully on
 > its local engine alone when offline or signed out.
 >
-> **Honest identification, tested on videos it was not built
-> around:** given a real classroom demonstration the app
-> identifies the practical from the apparatus, motion and
-> narration — and refuses honestly when it cannot. In a
-> pre-registered two-video test (first two alphabetically from
-> a recorded pool of 15 public WAEC practical videos of
-> practicals outside its library — density and optics), it
-> returned "cannot tell" for both rather than forcing a
-> template, stored no measurement from tracks that failed
-> identity checks, and still identified its own Hooke's-law
-> classroom clip correctly at high confidence. A track that
-> wanders off the apparatus fails identity and yields no
-> period; nothing is presented as a measurement that was not
-> measured.
+> **Honest identification, and any video practical:** given a
+> real classroom demonstration the app identifies the practical
+> from the apparatus, motion and narration — and refuses
+> honestly when it cannot. In a pre-registered two-video test
+> (first two alphabetically from a recorded pool of 15 public
+> WAEC practical videos then outside its library — density and
+> optics), it first returned "cannot tell" for both rather than
+> forcing a template. The library has since grown to seven
+> practicals: on the same recorded evidence density now
+> identifies at high confidence (0.730) and optics at 0.840,
+> with the identification bars unchanged, and its Hooke's-law
+> classroom clip at 0.860. For a practical outside the library,
+> when the Muse analyse-video station is available the app
+> builds a project-specific practical definition from the video
+> itself — apparatus, procedure, quantities — labelled as built
+> from that video, with unseen readings marked teacher-confirm
+> and never fabricated; offline or unreadable, it still says
+> "cannot tell" plainly. No measurement is stored from a track
+> that fails identity checks; a track that wanders off the
+> apparatus yields no period. Nothing is presented as a
+> measurement that was not measured.
 >
 > **What QNX is for, honestly:** Mimforge Studio designs the
 > machine; QNX runs it. The desktop app is the design studio
@@ -152,6 +172,45 @@ pip install -e .; pytest; python -m mimforge
 cd qnx && make test
 ```
 
+## For judges — where to see the QNX connection
+
+The QNX system is not a paragraph in the description; it is a
+control system in C in `qnx/`, generated per designed machine
+into the signed package, and summarised per practical in the
+blueprint document. File → function:
+
+| What the judge wants to see | Where it lives |
+|---|---|
+| Native message passing (MsgSend / MsgReceive / MsgReply, heartbeat pulses) | `qnx/src/transport_qnx.c`, `qnx/include/transport.h` (host mirror: `qnx/src/transport_host.c`) |
+| Resource manager `/dev/mimforge` + devctl (SET_TARGET, GET_STATE, TRIGGER_STOP) | `qnx/src/resmgr_qnx.c`, `qnx/include/resmgr.h`, `qnx/src/devctl_server.c`, `qnx/include/mimforge_devctl.h` |
+| Independent safety-monitor process (SCHED_FIFO 60, holds the cap and the stop authority, latches) | `qnx/src/monitor_process.c`, `qnx/src/safety_monitor.c`, `qnx/src/main_monitor_qnx.c`, `qnx/src/main_safety_monitor.c` |
+| Machine-controller process (control thread 50, heartbeat thread 51, simulated-gate thread 45) | `qnx/src/main_controller_qnx.c` |
+| Timing controller (pendulum only: 20 cycles, 2 optical-gate edges per cycle) | `qnx/src/timing_controller.c`, `qnx/include/timing_controller.h` |
+| Safety-protocol definitions (messages, replies, stop reasons) | `qnx/include/safety_protocol.h`, `qnx/src/safety_protocol.c` |
+| Priorities (SCHED_FIFO 60 / 51 / 50 / 45 / 40) | `qnx/src/main_monitor_qnx.c`, `qnx/src/main_controller_qnx.c` |
+| Host verification: 220 checks, 0 failures, fault injection between two real processes | `qnx/tests/test_timing_controller.c`, `qnx/tests/test_safety.c`, `qnx/Makefile` (`make test`) |
+| Per-machine package: controller + monitor configs, protocol, build/run route | Signed package, `qnx/controller_config.json`, `qnx/safety_monitor_config.json`, `qnx/safety_protocol.json`, `qnx/BUILD_RUN_QNX.md` — generated by `src/mimforge/codegen.py:generate_qnx_control_package` from the design's own safety parameters |
+| Blueprint QNX section (per practical: only the pendulum counts cycles) | `src/mimforge/dossier.py:qnx_section_html`, cap from the same `SafetyLimits` the specification's LIMITS table prints |
+| Manifest reference (priorities, 3x deadline rule, latch semantics) | `src/mimforge/manifest.py:QNX_REF` |
+
+**Best-Use-of-QNX bonus mapping** — the mechanisms the bonus
+rewards, and the file that implements each: native message
+passing → `transport_qnx.c`; resource manager →
+`resmgr_qnx.c`; SCHED_FIFO scheduling → `main_monitor_qnx.c`
+/ `main_controller_qnx.c`; heartbeat pulses →
+`transport_qnx.c` / `safety_monitor.c`; devctl →
+`devctl_server.c`; fault-injection latching →
+`safety_monitor.c` / `tests/test_safety.c`; timing control →
+`timing_controller.c`. What is NOT claimed: HAM, secpol, slog2
+— none of those are used, and none are named as if they were.
+
+**Honesty label:** the "host-verified, on-target pending"
+status sits in the same prominent position on every surface
+that describes the QNX system — the top of the blueprint's
+QNX section, the top of this submission, and the package
+readme — so a judge never has to hunt for what is and is not
+yet proven on target.
+
 ## Submission checklist (walked against the official rules page)
 
 - [x] Public repo, OSI licence visible (Apache-2.0, `LICENSE`)
@@ -179,14 +238,16 @@ cd qnx && make test
 | Recovered constant, video extraction | 9.796 (−0.14% vs 9.81) | `experiments/pendulum_proof/` |
 | Recovered constant, MuJoCo gantry sim | 9.796 (−0.14%), slope 4.030 | Phase 4, test T4.2 |
 | Real-footage tracker coverage | 100% (600/600 frames, 0 gaps) | `experiments/real_footage_track.py` |
-| Test suite | 1,103 tests passing (2026-12-08, clean state) | `pytest` |
+| Test suite | 1,276 of 1,284 tests passing on the VM (2026-12-11); the 8 failures are all in the Muse video-analysis flow (an unknown video's analysis now scores its library practical HIGH, so the known template is applied instead of the design station building a generated practical) — parked for the coordinator, outside the robot/blueprint wave | `pytest` |
 | Muse-integration stations | 4 (Author video analysis, Design generation, Simulate vary-the-conditions, Playback robot Q&A) | `src/mimforge/muse_stations.py`, Stage 2 |
 | Specification document | mandatory 7-section document, gated at the blueprint export, shipped inside the blueprint document | `src/mimforge/` spec-document tests, Stage 2 |
 | Blueprint document | the app's only end export: one self-contained HTML file — interactive 3D from the design's real dimensions, drawing sheet, panels, wiring, BOM tiers, build steps, specification, QNX system, manifest + task plans, verification results; optional cloud final touches with a figure-flagging changes summary and teacher approve/disapprove | `src/mimforge/blueprint.py`, `blueprint3d.py`, blueprint wave |
 | QNX C control-system checks (host) | 220 checks passing, 0 failures (93 timing + 127 safety) | `qnx/tests/`, `make test` |
 | QNX fault injection (host, two real processes) | 3 latched scenarios: CONTROLLER_LOST / ENVELOPE / HEARTBEAT_LOST | `qnx/tests/test_safety.c`, `qnx/README.md` |
 | Allow-list checker | fails 12 seeded malicious samples | `tests/test_allowlist.py` |
-| Two-video honest-refusal test | density + optics (out-of-library) both "cannot tell", no values stored; Hooke classroom clip identified HIGH (0.76) | pre-registered selection, 2026-12-07/08 |
+| Two-video test, then library growth | density + optics first "cannot tell" (out-of-library, no values stored); after growing the library to seven practicals, density HIGH 0.730, optics HIGH 0.840, Hooke classroom clip HIGH 0.860, bars unchanged | pre-registered selection + recorded re-scores, 2026-12-07/08 |
+| Any-video generated path | with hand-authored density/optics templates withheld, generated teacher-confirm practicals built from the recorded apparatus/sequence; no readings, formula or PASS fabricated | Wave 5 proof, 2026-12-08 |
+| Proof blueprints | 9/9 verified (seven library practicals + generated density + generated optics) | Wave 5 gate, 2026-12-08 |
 | Clean-room frozen self-test | SELF-TEST OK, 32/32 FLOW probes, no network/config | PyInstaller build, 2026-12-08 |
 | QNX timing jitter (on target) | **TBD — pending the QEMU evidence step in the SDP session** | Phase 5 |
 

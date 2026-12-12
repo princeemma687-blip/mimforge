@@ -76,6 +76,18 @@ def _sine_track(
     )
 
 
+def _filmed(values: np.ndarray, seed: int = 7) -> np.ndarray:
+    """A filmed object's centroid jitters between frames: add
+    deterministic sub-pixel noise so a synthetic still track
+    behaves like footage, not a static graphic. The footage
+    identity check fails bit-identical positions (a slides-only
+    video's diagram element), so a synthetic track that is meant
+    to stand for a filmed load must jitter like one -- an exactly
+    constant track is a diagram, not a load."""
+    rng = np.random.default_rng(seed)
+    return values + rng.uniform(-0.5, 0.5, values.shape)
+
+
 # ------------------------------------------------------------ unit checks
 
 
@@ -87,6 +99,38 @@ def test_clean_oscillation_passes_identity():
     assert result.passed, result.reason
     assert all(c.passed for c in result.checks.values())
     assert result.checks["motion"].detail.startswith("steady period")
+    # A filmed object jitters: the footage check passes too.
+    assert result.checks["footage"].passed
+
+
+def test_slides_like_track_fails_footage_check():
+    """Sweep fix 4: a slides-only video defeats every other
+    check -- the tracker follows a diagram element that never
+    moves, the frozen-run check does not judge stillness for a
+    static-fit practical, and the spread check PASSES a still
+    diagram (it stays in one place, exactly as a held load
+    should). The tell is in the positions themselves: a filmed
+    object jitters between frames, while a static graphic is
+    bit-identical. An exactly constant track -- 100% of
+    consecutive positions identical, longest run 601 frames --
+    fails identity on the footage check alone, with the size
+    and spread checks still passing."""
+    t = np.linspace(0, 20, 601)
+    track = TrackResult(
+        times=t, xs=np.full_like(t, 360.0), ys=np.full_like(t, 500.0),
+        fps=30.0, frames_total=len(t), frames_tracked=len(t),
+        width_px=720, height_px=1280,
+        areas_px=np.full_like(t, 770.0),
+    )
+    result = assess_track_identity(
+        track, expected_area_px=770.0, expected_motion=None,
+        picture_band=BAND,
+    )
+    assert not result.passed
+    assert not result.checks["footage"].passed
+    assert "static graphic" in result.checks["footage"].detail
+    assert result.checks["size"].passed
+    assert result.checks["spread"].passed
 
 
 def test_size_mismatch_fails_identity():
@@ -195,7 +239,8 @@ def test_static_practical_with_stated_size_passes():
     working area passes."""
     t = np.linspace(0, 20, 601)
     track = TrackResult(
-        times=t, xs=np.full_like(t, 360.0), ys=np.full_like(t, 500.0),
+        times=t, xs=_filmed(np.full_like(t, 360.0)),
+        ys=_filmed(np.full_like(t, 500.0), seed=8),
         fps=30.0, frames_total=len(t), frames_tracked=len(t),
         width_px=720, height_px=1280,
         areas_px=np.full_like(t, 770.0),
@@ -216,7 +261,8 @@ def test_static_practical_without_size_cannot_confirm():
     FAILED with the reason, not a quiet pass."""
     t = np.linspace(0, 20, 601)
     track = TrackResult(
-        times=t, xs=np.full_like(t, 360.0), ys=np.full_like(t, 500.0),
+        times=t, xs=_filmed(np.full_like(t, 360.0)),
+        ys=_filmed(np.full_like(t, 500.0), seed=8),
         fps=30.0, frames_total=len(t), frames_tracked=len(t),
         width_px=720, height_px=1280,
     )
@@ -238,7 +284,8 @@ def test_static_load_step_still_passes_spread():
     t = np.linspace(0, 20, 601)
     ys = np.where(t < 10.0, 500.0, 510.0)
     track = TrackResult(
-        times=t, xs=np.full_like(t, 360.0), ys=ys,
+        times=t, xs=_filmed(np.full_like(t, 360.0)),
+        ys=_filmed(ys, seed=8),
         fps=30.0, frames_total=len(t), frames_tracked=len(t),
         width_px=720, height_px=1280,
         areas_px=np.full_like(t, 770.0),

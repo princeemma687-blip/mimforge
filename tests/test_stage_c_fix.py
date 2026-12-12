@@ -34,9 +34,12 @@ import proof_blueprints as proofgen  # noqa: E402
 
 from mimforge.blueprint3d import (  # noqa: E402
     _CAMERA_FACE_OBLIQUITY_RAD,
+    camera_frame_mm,
     default_camera_home_mm,
+    default_camera_target_mm,
     includes_suspended_load,
     robot_face_azimuth_rad,
+    scene_bbox_mm,
     scene_spec_from_params,
 )
 from mimforge.delivery import design_parameters  # noqa: E402
@@ -325,10 +328,10 @@ def test_proof_bom_totals_drop_only_the_spool_lines():
             )
     assert proofgen._tier_boms(
         HOOKE_PARAMS, CASES["hooke"][0], None
-    )["prototype"].total_ngn == 237_500
+    )["prototype"].total_ngn == 319_500
     assert proofgen._tier_boms(
         MOMENTS_PARAMS, CASES["moments"][0], None
-    )["prototype"].total_ngn == 218_500
+    )["prototype"].total_ngn == 300_500
     for key in ("titration", "electrolysis", "pendulum"):
         template, params, effector = CASES[key]
         new = proofgen._tier_boms(params, template, effector)
@@ -356,22 +359,30 @@ def test_default_camera_home_is_on_the_face_side(key):
     # On the face side, not the back: negative X.
     assert home[0] < 0
     # At the face azimuth plus the ISO obliquity, exactly --
-    # the same horizontal distance and height the old fixed
-    # home used, so the framing of the whole machine does not
-    # move, only the side it is seen from.
+    # measured from the target, because the home stands off
+    # from the machine-plus-robot centre, not from the origin.
     face = robot_face_azimuth_rad(spec)
-    azimuth = math.atan2(home[0], home[2])
+    target0 = default_camera_target_mm(spec)
+    azimuth = math.atan2(
+        home[0] - target0[0], home[2] - target0[2]
+    )
     assert azimuth == pytest.approx(
         face + _CAMERA_FACE_OBLIQUITY_RAD, abs=0.01
     )
     assert home == pytest.approx(
         default_camera_home_mm(spec), abs=1e-9
     )
-    span, depth, height = spec["overall_mm"]
-    assert math.hypot(home[0], home[2]) == pytest.approx(
-        math.hypot(span * 0.95, depth * 2.4 + span * 0.55), abs=1.0
-    )
-    assert home[1] == pytest.approx(height * 1.05, abs=1e-9)
+    # The distance is SOLVED, not the old fixed home: the
+    # frame at the target plane spans the floor to 50 mm
+    # above the machine's top (see test_camera_frame_*).
+    target = default_camera_target_mm(spec)
+    assert spec["camera_target_mm"] == pytest.approx(target, abs=1e-9)
+    top = scene_bbox_mm(spec)["max_mm"][2]
+    assert target[1] == pytest.approx(top / 2.0, abs=1e-9)
+    assert home[1] == pytest.approx(0.62 * top, abs=1e-9)
+    bottom, frame_top = camera_frame_mm(spec)
+    assert frame_top == pytest.approx(top + 50.0, abs=1.0)
+    assert bottom <= 0.0
 
 
 def test_default_camera_home_without_a_face_is_the_old_home():

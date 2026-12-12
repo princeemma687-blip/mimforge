@@ -217,6 +217,21 @@ def assert_specification_ready(spec: Any) -> None:
 # ------------------------------------------------------------------ code
 
 
+def _require_gantry_parameters(params: Any) -> GantryParameters:
+    """The design parameters, or a plain refusal: a caller that
+    passes a dict (or anything that is not the design step's
+    ``GantryParameters``) gets a message it can act on, never
+    the dataclasses ``asdict()`` TypeError from three calls down
+    (D5, sprint 2026-12-11)."""
+    if not isinstance(params, GantryParameters):
+        raise DeliveryError(
+            "the design parameters are not a machine design: "
+            f"expected GantryParameters, got {type(params).__name__} "
+            "-- pass the GantryParameters the design step built"
+        )
+    return params
+
+
 def design_parameters(
     params: GantryParameters, *, include_suspended_load: bool = True
 ) -> dict[str, Any]:
@@ -232,7 +247,7 @@ def design_parameters(
     :class:`GantryParameters` defaults are untouched: the
     pendulum path still carries its own spool dimensions.
     """
-    data = asdict(params)
+    data = asdict(_require_gantry_parameters(params))
     low, high = data.pop("suspension_range_mm")
     data["suspension_low_mm"] = low
     data["suspension_high_mm"] = high
@@ -281,7 +296,10 @@ def generate_checked_code(
 
     Raises :class:`DeliveryError` naming every violation when either
     artefact fails -- failing code is never handed to the caller as
-    usable output.
+    usable output. Wrong-typed ``params`` are refused up front in
+    plain words (see :func:`_require_gantry_parameters`), never
+    with the dataclasses ``asdict()`` TypeError (D5, sprint
+    2026-12-11).
 
     ``include_suspended_load`` is False for a machine whose
     practical hangs no suspended load: the generated controller's
@@ -295,6 +313,7 @@ def generate_checked_code(
     unknown templates keep every existing caller exactly as
     before.
     """
+    _require_gantry_parameters(params)
     suspended = _suspended_load(template_data, include_suspended_load)
     controller = generate_controller(
         template_data,

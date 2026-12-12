@@ -48,6 +48,13 @@ datas = [
      "mimforge/templates"),
     (str(SPEC_DIR / "LICENSE"), "."),
     (str(SPEC_DIR / "docs" / "SBOM.md"), "docs"),
+    # Legal docs (gate 2026-12-11 §4: content passed, delivery
+    # failed — no in-app surface). Bundled under docs/ so a teacher
+    # can open them from the installed app folder; the installer
+    # (setup/mimforge.iss) ships the same files to {app}\docs.
+    (str(SPEC_DIR / "docs" / "TERMS_OF_USE.md"), "docs"),
+    (str(SPEC_DIR / "docs" / "PRIVACY_POLICY.md"), "docs"),
+    (str(SPEC_DIR / "docs" / "ABOUT.md"), "docs"),
     # App icon (logo C "Machine Frame", picked by the owner 2026-11-25):
     # bundled so the frozen app can set its window icon at runtime; the
     # matching mimforge.ico is the EXE icon below.
@@ -101,6 +108,7 @@ hiddenimports = [
     "mimforge.identification",
     "mimforge.manifest",
     "mimforge.models",
+    "mimforge.muse_correction",
     "mimforge.muse_stations",
     "mimforge.narration",
     "mimforge.outcome",
@@ -122,6 +130,7 @@ hiddenimports = [
     "mimforge.sync",
     "mimforge.templates",
     "mimforge.tempdirs",
+    "mimforge.transcript_recovery",
     "mimforge.variations",
     "mimforge.verification",
     "mimforge.ui",

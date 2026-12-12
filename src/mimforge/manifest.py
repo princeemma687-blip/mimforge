@@ -61,14 +61,32 @@ __all__ = [
 #     MF_DEFAULT_HEARTBEAT_MS 100, MF_PROTOCOL_VERSION 1.
 #   - main_monitor_qnx.c: the monitor runs at SCHED_FIFO priority 60.
 #   - main_controller_qnx.c: HEARTBEAT_INTERVAL_MS 100, the heartbeat
-#     thread runs at SCHED_FIFO 51 and the control thread at 50.
+#     thread runs at SCHED_FIFO 51 and the control thread at 50; the
+#     resource-manager thread at 40 and the simulated-gate thread at
+#     45 (start_thread call order: resmgr 40, gate 45, heartbeat 51,
+#     control 50).
+#   - safety_monitor.h: the heartbeat deadline is 3x the declared
+#     interval (300 ms at the 100 ms default).
+#   - safety_monitor.c: the latch -- first stop reason wins; only a
+#     deliberate RESET clears a latched stop; a stop never
+#     auto-resumes.
 # Nothing else from qnx/ is needed here, so nothing else is listed.
 
 QNX_REF: dict[str, Any] = {
     "monitor_priority": 60,
     "controller_priority": 50,
     "heartbeat_priority": 51,
+    "resmgr_priority": 40,
+    "simulated_gate_priority": 45,
     "heartbeat_ms": 100,
+    "heartbeat_deadline_ms": 300,
+    "heartbeat_deadline_rule": (
+        "3x the heartbeat interval declared in HELLO"
+    ),
+    "latching": (
+        "first stop reason wins; only a deliberate RESET clears "
+        "a latched stop; a stop never auto-resumes"
+    ),
     "protocol": "safety_protocol.h",
     "protocol_version": 1,
     "speed_cap_um_s": 250000,

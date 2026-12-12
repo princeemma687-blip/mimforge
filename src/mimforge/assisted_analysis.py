@@ -24,7 +24,7 @@ Binding rules, mirroring the Muse double-checker
   explicit tap on that button; the offer predicate
   (:func:`should_offer_assisted_analysis`) only decides whether
   the button may be SHOWN, it never calls out.
-- Unconfigured endpoint, offline, timeout, error, daily cap: each
+- Unconfigured endpoint, offline, timeout, error: each
   is a distinct honest status on the returned
   :class:`AssistedResult` -- never a fabricated result, never an
   exception escaping into the caller.
@@ -70,15 +70,39 @@ Transport contract (the Worker is Prince's to deploy later):
   :func:`validate_assisted_payload`. Anything outside that schema
   is dropped and counted by the validator -- a misbehaving Worker
   can waste a call, never corrupt a track.
-- Timeout and daily cap reuse the checker's machinery values:
-  :data:`mimforge.checker.DEFAULT_TIMEOUT_S` (5 s) and
-  :data:`mimforge.checker.DEFAULT_DAILY_CAP` (50), persisted with
-  the same state-file shape the checker uses. The timeout is the
-  one exception: :data:`DEFAULT_ASSISTED_TIMEOUT_S` (120 s)
-  covers the Worker's own budget -- 45 s per attempt plus one
-  retry on the vision routes -- so a real call is never cut off
-  mid-flight by the client. The daily cap still reuses the
-  checker's :data:`mimforge.checker.DEFAULT_DAILY_CAP` (50).
+- Timeout reuses the checker's machinery value
+  :data:`mimforge.checker.DEFAULT_TIMEOUT_S` (5 s), persisted
+  with the same state-file shape the checker uses. The timeout
+  is the one exception: :data:`DEFAULT_ASSISTED_TIMEOUT_S`
+  (120 s) covers the Worker's own budget -- 45 s per provider
+  attempt, with up to three attempts (see
+  :data:`MAX_WORKER_ATTEMPTS`) -- so a real call is never cut
+  off mid-flight by the client. The per-day call count is
+  usage display only: there is no cap (Prince, 2026-12-11).
+- Retries (2026-12-11 sweep fix): a station failure is retried
+  up to :data:`MAX_WORKER_ATTEMPTS` attempts with exponential
+  backoff, but ONLY for retryable failures -- a 5xx status, a
+  timeout, or a network/transport failure. A 4xx status (auth,
+  validation) is never retried: retrying it would burn calls
+  on a failure the station has already decided. After the
+  attempts are exhausted the result is the honest
+  ``unavailable`` status carrying the attempt count -- never a
+  silent loss, never fake content, never a service failure
+  mislabelled "unreadable". A green health check does not prove
+  the station answers: the sweep lost 8 videos to stations
+  that failed the call and the one permitted retry while health
+  stayed green.
+- Transcript recovery (2026-12-11 sweep fix): readings and
+  hazards the video STATES in plain words are recovered
+  LOCALLY from the narration transcript (and any on-screen
+  text the analysis already carries) by
+  :mod:`mimforge.transcript_recovery` -- see
+  :func:`attach_transcript_recovery`. The recovered items ride
+  on the result as ``recovered_readings`` /
+  ``recovered_hazards`` (each item carrying its source span);
+  they are stated numbers and named hazards for the teacher to
+  confirm, never measurements, and they are attached whatever
+  the Worker did -- even when the station was unavailable.
 """
 
 from __future__ import annotations
@@ -88,14 +112,16 @@ import json
 import math
 import os
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
-from .checker import DEFAULT_DAILY_CAP, WORKER_USER_AGENT
+from .checker import WORKER_USER_AGENT
 from .models import MotionPrimitiveType
+from .transcript_recovery import recover_transcript_values
 from .visuals import robot_action_for_primitive
 
 __all__ = [
@@ -109,13 +135,18 @@ __all__ = [
     "DEFAULT_ASSISTED_TIMEOUT_S",
     "JPEG_QUALITY",
     "MAX_SAMPLED_FRAMES",
+    "MAX_WORKER_ATTEMPTS",
     "OfferDecision",
     "PROVENANCE",
     "PRIMITIVE_TO_ROBOT_ACTION",
+    "RETRY_BACKOFF_S",
     "SAMPLE_INTERVAL_S",
     "SampledFrame",
+    "attach_transcript_recovery",
     "build_assisted_client",
     "combined_coverage_report",
+    "is_retryable_worker_error",
+    "normalise_provenance",
     "plan_sample_times",
     "request_assisted_analysis",
     "sample_frames",
@@ -125,9 +156,30 @@ __all__ = [
 ]
 
 #: Provenance carried by every assisted track and report.
-PROVENANCE = "CLAUDE-ASSISTED ANALYSIS"
+PROVENANCE = "ASSISTED ANALYSIS"
 #: ``source`` value on every assisted track.
 ASSISTED_SOURCE = "claude-assisted"
+
+#: The provenance string older saved projects carry. It names the
+#: service, so it must never reach a working screen again; see
+#: :func:`normalise_provenance`.
+_LEGACY_PROVENANCE = "CLAUDE-ASSISTED ANALYSIS"
+
+
+def normalise_provenance(value: str) -> str:
+    """Map a stored provenance value to the neutral wording.
+
+    New records already carry :data:`PROVENANCE` ("ASSISTED
+    ANALYSIS"). Older saved projects carry "CLAUDE-ASSISTED
+    ANALYSIS": that string is returned as "ASSISTED ANALYSIS"
+    so it never displays. Anything else passes through
+    unchanged, and no saved file is rewritten here -- a
+    load-then-save round trip picks the neutral value up
+    naturally wherever the loader stores the normalised one.
+    """
+    if value == _LEGACY_PROVENANCE:
+        return PROVENANCE
+    return value
 
 #: The honesty threshold for offering assisted analysis: the import
 #: path's own plain-words coverage reporting already treats a
@@ -150,10 +202,41 @@ JPEG_QUALITY = 80
 ASSISTED_ROUTE = "/assisted-analysis"
 
 #: Default client timeout for assisted analysis, in seconds: the
-#: Worker allows 45 s per attempt plus one retry on the vision
-#: routes, so 120 s covers a full two-attempt call with margin.
-#: The checker's 5 s default would cut a real call off mid-flight.
+#: Worker allows 45 s per provider attempt, with up to three
+#: attempts (see :data:`MAX_WORKER_ATTEMPTS`); each client-side
+#: attempt gets the full timeout, so 120 s never cuts a real
+#: call off mid-flight. The checker's 5 s default would cut a
+#: real call off mid-flight.
 DEFAULT_ASSISTED_TIMEOUT_S = 120.0
+
+#: How many times a Worker call is attempted before the honest
+#: ``unavailable`` status is returned (2026-12-11 sweep fix:
+#: the old one-retry policy lost 8 videos to stations that
+#: failed the call and the retry while health stayed green).
+#: A green health check does not prove the station answers.
+MAX_WORKER_ATTEMPTS = 3
+
+#: Seconds slept between Worker attempts: ~1 s before attempt
+#: 2, ~2 s before attempt 3 (exponential backoff, bounded).
+#: Only retryable failures sleep and retry (see
+#: :func:`is_retryable_worker_error`).
+RETRY_BACKOFF_S: tuple[float, ...] = (1.0, 2.0)
+
+
+def is_retryable_worker_error(exc: BaseException) -> bool:
+    """True when a Worker call failure is worth another
+    attempt: a 5xx HTTP status, a timeout, or a network /
+    transport failure (``URLError`` / ``OSError``). A 4xx
+    status -- auth, validation, not found -- is NOT retryable:
+    the station has already decided, and retrying it only
+    burns calls. A non-HTTP exception that is not a timeout
+    or transport failure (a bad reply body, a programming
+    error) is not retryable either."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code is None or exc.code >= 500
+    if isinstance(exc, urllib.error.URLError):
+        return True
+    return isinstance(exc, (TimeoutError, OSError))
 
 # ------------------------------------------------------------- vocabulary
 #
@@ -745,12 +828,19 @@ class AssistedResult:
 
     ``status`` is one of: ``ok`` (valid assisted tracks returned),
     ``not_set_up`` (no Worker endpoint configured -- nothing was
-    sent), ``off`` (the checker toggle is off), ``capped`` (the
-    daily cap was reached -- nothing was sent), ``unavailable``
+    sent), ``off`` (the checker toggle is off), ``unavailable``
     (offline / timeout / transport or Worker error), ``no_frames``
     (no frames could be sampled -- nothing was sent),
     ``invalid_response`` (a reply arrived but no entry survived
     validation). The local result is official in every case.
+    ``attempts`` is how many Worker attempts the call made (1
+    for a first-try success or a non-retryable failure, up to
+    :data:`MAX_WORKER_ATTEMPTS` for an exhausted retryable
+    failure). ``recovered_readings`` / ``recovered_hazards``
+    are the locally recovered transcript items (see
+    :func:`attach_transcript_recovery`): stated numbers and
+    named hazards, each carrying its source span -- attached
+    whatever the Worker did, even on ``unavailable``.
     """
 
     status: str
@@ -762,37 +852,50 @@ class AssistedResult:
     sampled_frames: int = 0
     provenance: str = PROVENANCE
     checked_at: str = ""
+    attempts: int = 0
+    recovered_readings: tuple = ()
+    recovered_hazards: tuple = ()
 
     def plain(self) -> str:
         """The one-line status, in the checker's plain style."""
+        # Display-only normalisation: an instance rehydrated
+        # from an older saved project may still carry the legacy
+        # provenance string; it must never reach the screen.
+        provenance = normalise_provenance(self.provenance)
         if self.status == "ok":
             return (
-                f"{PROVENANCE}: COMPLETE — {self.valid_count} SAMPLED "
+                f"{provenance}: COMPLETE — {self.valid_count} SAMPLED "
                 "MOMENTS IDENTIFIED; THE LOCAL RESULT STANDS AS THE "
                 "MEASURED RECORD"
             )
         if self.status == "not_set_up":
             return (
-                f"{PROVENANCE}: NOT SET UP — THE LOCAL RESULT STANDS"
+                f"{provenance}: NOT SET UP — THE LOCAL RESULT STANDS"
             )
         if self.status == "off":
-            return f"{PROVENANCE}: OFF — THE LOCAL RESULT STANDS"
-        if self.status == "capped":
-            return (
-                f"{PROVENANCE}: DAILY CAP REACHED — "
-                "THE LOCAL RESULT STANDS"
-            )
+            return f"{provenance}: OFF — THE LOCAL RESULT STANDS"
         if self.status == "no_frames":
             return (
-                f"{PROVENANCE}: NO FRAMES COULD BE SAMPLED — "
+                f"{provenance}: NO FRAMES COULD BE SAMPLED — "
                 "THE LOCAL RESULT STANDS"
             )
         if self.status == "invalid_response":
             return (
-                f"{PROVENANCE}: THE REPLY COULD NOT BE USED — "
+                f"{provenance}: THE REPLY COULD NOT BE USED — "
                 "THE LOCAL RESULT STANDS"
             )
-        return f"{PROVENANCE}: NOT AVAILABLE — THE LOCAL RESULT STANDS"
+        if self.status == "unavailable":
+            attempts = (
+                f" AFTER {self.attempts} "
+                f"{'ATTEMPT' if self.attempts == 1 else 'ATTEMPTS'}"
+                if self.attempts
+                else ""
+            )
+            return (
+                f"{provenance}: NOT AVAILABLE{attempts} — "
+                "THE LOCAL RESULT STANDS"
+            )
+        return f"{provenance}: NOT AVAILABLE — THE LOCAL RESULT STANDS"
 
     def to_dict(self) -> dict:
         return {
@@ -805,7 +908,51 @@ class AssistedResult:
             "total_entries": self.total_entries,
             "sampled_frames": self.sampled_frames,
             "checked_at": self.checked_at,
+            "attempts": self.attempts,
+            "recovered_readings": [dict(item) for item in self.recovered_readings],
+            "recovered_hazards": [dict(item) for item in self.recovered_hazards],
         }
+
+
+def attach_transcript_recovery(
+    result,
+    transcript: str = "",
+    extra_texts=None,
+    recovered: Optional[dict] = None,
+):
+    """Attach locally recovered transcript readings/hazards to
+    a result.
+
+    ``result`` is an :class:`AssistedResult` (its
+    ``recovered_readings`` / ``recovered_hazards`` fields are
+    set in place and it is returned) or a plain analysis-payload
+    dict (a copy is returned carrying the clearly-named keys
+    ``recovered_readings`` / ``recovered_hazards`` -- the
+    payload has no existing ``readings`` / ``hazards`` keys to
+    reuse). ``recovered`` is a precomputed
+    :func:`mimforge.transcript_recovery.recover_transcript_values`
+    result; when None it is computed from ``transcript`` /
+    ``extra_texts`` here. The recovery is LOCAL and
+    deterministic: every item carries its source span, nothing
+    is invented, and a text stating nothing recovers nothing.
+    It is attached whatever the Worker did -- a station
+    ``unavailable`` never loses the numbers the video itself
+    stated.
+    """
+    if recovered is None:
+        recovered = recover_transcript_values(transcript, extra_texts)
+    readings = tuple(recovered.get("readings") or ())
+    hazards = tuple(recovered.get("hazards") or ())
+    if isinstance(result, AssistedResult):
+        result.recovered_readings = readings
+        result.recovered_hazards = hazards
+        return result
+    if isinstance(result, dict):
+        out = dict(result)
+        out["recovered_readings"] = [dict(item) for item in readings]
+        out["recovered_hazards"] = [dict(item) for item in hazards]
+        return out
+    return result
 
 
 # ------------------------------------------------------------- transport
@@ -827,6 +974,16 @@ class AssistedClient:
     raises: every transport failure is the ``unavailable`` status,
     and every reply passes through the strict validator.
 
+    A retryable failure (5xx, timeout, network -- see
+    :func:`is_retryable_worker_error`) is retried up to
+    :data:`MAX_WORKER_ATTEMPTS` attempts with exponential
+    backoff (:data:`RETRY_BACKOFF_S`); a 4xx failure is not
+    retried. A green health check does not prove the station
+    answers, so the call itself is retried -- the sweep lost 8
+    videos to stations that failed while health stayed green.
+    ``sleep`` is the backoff sleeper (injectable so tests never
+    wait); it defaults to :func:`time.sleep`.
+
     ``token_provider`` is an optional callable returning the
     current Firebase ID token (or None when signed out). It is
     called fresh on EVERY request -- tokens expire, so nothing
@@ -841,11 +998,13 @@ class AssistedClient:
         timeout_s: float = DEFAULT_ASSISTED_TIMEOUT_S,
         opener: Optional[Callable] = None,
         token_provider: Optional[Callable[[], Optional[str]]] = None,
+        sleep: Optional[Callable[[float], None]] = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.timeout_s = timeout_s
         self._opener = opener or urllib.request.urlopen
         self._token_provider = token_provider
+        self._sleep = sleep or time.sleep
 
     def _auth_headers(self) -> dict:
         """The Authorization header for this request, or nothing.
@@ -889,14 +1048,36 @@ class AssistedClient:
             headers=headers,
             method="POST",
         )
-        try:
-            with self._opener(request, timeout=self.timeout_s) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-        except Exception:  # offline, timeout, bad reply -- all the same
+        body = None
+        attempts = 0
+        while attempts < MAX_WORKER_ATTEMPTS:
+            attempts += 1
+            try:
+                with self._opener(request, timeout=self.timeout_s) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                break
+            except Exception as exc:
+                # Retryable only (5xx / timeout / network): a
+                # 4xx or a bad reply body is decided, not
+                # transient, and is never retried.
+                if (
+                    is_retryable_worker_error(exc)
+                    and attempts < MAX_WORKER_ATTEMPTS
+                ):
+                    self._sleep(RETRY_BACKOFF_S[attempts - 1])
+                    continue
+                return AssistedResult(
+                    status="unavailable",
+                    sampled_frames=len(frames),
+                    checked_at=stamp,
+                    attempts=attempts,
+                )
+        if body is None:
             return AssistedResult(
                 status="unavailable",
                 sampled_frames=len(frames),
                 checked_at=stamp,
+                attempts=attempts,
             )
         valid, dropped, total = validate_assisted_payload(body, duration_s)
         if not valid:
@@ -906,6 +1087,7 @@ class AssistedClient:
                 total_entries=total,
                 sampled_frames=len(frames),
                 checked_at=stamp,
+                attempts=attempts,
             )
         return AssistedResult(
             status="ok",
@@ -916,26 +1098,25 @@ class AssistedClient:
             total_entries=total,
             sampled_frames=len(frames),
             checked_at=stamp,
+            attempts=attempts,
         )
 
 
 class AssistedService:
-    """Enablement + the daily cap for assisted analysis, persisted
-    in the same state-file shape (and with the same cap value) as
-    the checker's service: ``{date, count, enabled}`` beside the
-    projects folder. Only a completed analysis (status ``ok``)
-    counts against the cap."""
+    """Enablement + the usage counter for assisted analysis,
+    persisted in the same state-file shape as the checker's
+    service: ``{date, count, enabled}`` beside the projects
+    folder. Only a completed analysis (status ``ok``) counts.
+    There is no cap (Prince, 2026-12-11)."""
 
     def __init__(
         self,
         state_path: str | Path,
         client: AssistedClient | None = None,
-        daily_cap: int = DEFAULT_DAILY_CAP,
         today: Optional[Callable[[], str]] = None,
     ) -> None:
         self.state_path = Path(state_path)
         self.client = client
-        self.daily_cap = daily_cap
         self._today = today or (lambda: date.today().isoformat())
         self._state = self._load()
 
@@ -994,7 +1175,9 @@ class AssistedService:
         fps: float,
         interval_s: float = SAMPLE_INTERVAL_S,
     ) -> AssistedResult:
-        """Run one assisted analysis under the toggle and the cap."""
+        """Run one assisted analysis under the toggle. There is no
+        cap (Prince, 2026-12-11); a completed call still counts
+        towards the daily usage count."""
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
         if not self.enabled:
             return AssistedResult(
@@ -1005,10 +1188,6 @@ class AssistedService:
                 status="not_set_up",
                 sampled_frames=len(frames),
                 checked_at=stamp,
-            )
-        if self.calls_today >= self.daily_cap:
-            return AssistedResult(
-                status="capped", sampled_frames=len(frames), checked_at=stamp
             )
         result = self.client.analyse(frames, duration_s, fps, interval_s)
         if result.status == "ok":
@@ -1044,6 +1223,8 @@ def request_assisted_analysis(
     client: Optional[AssistedClient] = None,
     service: Optional[AssistedService] = None,
     sample_interval_s: float = SAMPLE_INTERVAL_S,
+    transcript: str = "",
+    extra_texts=None,
 ) -> AssistedResult:
     """THE only sending entry point for assisted analysis.
 
@@ -1061,12 +1242,32 @@ def request_assisted_analysis(
     otherwise a bare ``client`` is used; with neither, the client
     is built from the environment and an unconfigured endpoint is
     the honest ``not_set_up`` status -- nothing is sent.
+
+    ``transcript`` / ``extra_texts`` are the narration
+    transcript and any on-screen text the analysis already
+    carries: they are recovered LOCALLY (see
+    :func:`attach_transcript_recovery`) and attached to the
+    returned result as ``recovered_readings`` /
+    ``recovered_hazards`` whatever the Worker did -- a station
+    ``unavailable`` never loses the numbers the video itself
+    stated. Nothing in them is ever sent.
     """
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+    recovered = None
+    if transcript or extra_texts:
+        recovered = recover_transcript_values(transcript, extra_texts)
+
+    def _with_recovery(result: AssistedResult) -> AssistedResult:
+        if recovered is None:
+            return result
+        return attach_transcript_recovery(result, recovered=recovered)
+
     frames = sampled_frames
     if frames is None:
         if video_path is None:
-            return AssistedResult(status="no_frames", checked_at=stamp)
+            return _with_recovery(
+                AssistedResult(status="no_frames", checked_at=stamp)
+            )
         from .perception import probe_video
 
         info = probe_video(video_path)
@@ -1076,25 +1277,35 @@ def request_assisted_analysis(
             video_path, interval_s=sample_interval_s
         )
     if not frames:
-        return AssistedResult(status="no_frames", checked_at=stamp)
+        return _with_recovery(
+            AssistedResult(status="no_frames", checked_at=stamp)
+        )
     if duration_s is None:
         duration_s = max(frame.t for frame in frames)
     if not fps:
         fps = 30.0
 
     if service is not None:
-        return service.analyse(frames, float(duration_s), float(fps),
-                               sample_interval_s)
+        return _with_recovery(
+            service.analyse(
+                frames, float(duration_s), float(fps), sample_interval_s
+            )
+        )
     if client is None:
         client = build_assisted_client()
         if client is None:
-            return AssistedResult(
-                status="not_set_up",
-                sampled_frames=len(frames),
-                checked_at=stamp,
+            return _with_recovery(
+                AssistedResult(
+                    status="not_set_up",
+                    sampled_frames=len(frames),
+                    checked_at=stamp,
+                )
             )
-    return client.analyse(frames, float(duration_s), float(fps),
-                          sample_interval_s)
+    return _with_recovery(
+        client.analyse(
+            frames, float(duration_s), float(fps), sample_interval_s
+        )
+    )
 
 
 # ------------------------------------------------------------- reporting

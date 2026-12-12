@@ -621,3 +621,355 @@ def test_density_optics_and_generated_have_no_spool_in_scene():
     assert practical_key_for_template({"template_id": "unknown"}) is None
     assert includes_suspended_load({"template_id": "unknown"}) is True
     assert includes_suspended_load(None) is True
+
+
+# ------------------------------------- camera framing (Fix B)
+
+
+def test_camera_target_is_the_machine_plus_robot_centre():
+    from mimforge.blueprint3d import (
+        default_camera_target_mm,
+        scene_bbox_mm,
+    )
+
+    spec = scene_spec_from_params(
+        GantryParameters(
+            span_mm=700.0, height_mm=1100.0, section_mm=40.0,
+            base_depth_mm=320.0, carriage_x_mm=0.0,
+            suspension_range_mm=(300.0, 700.0),
+        )
+    )
+    bbox = scene_bbox_mm(spec)
+    target = default_camera_target_mm(spec)
+    # The robot stands beside the bench: the target's X is
+    # well right of the gantry centre, and its Z is the
+    # bounding-box centre in depth (world -Z).
+    assert target[0] == pytest.approx(
+        (bbox["min_mm"][0] + bbox["max_mm"][0]) / 2.0
+    )
+    assert target[1] == pytest.approx(bbox["max_mm"][2] / 2.0)
+    assert target[2] == pytest.approx(
+        -(bbox["min_mm"][1] + bbox["max_mm"][1]) / 2.0
+    )
+    assert spec["camera_target_mm"] == pytest.approx(target)
+
+
+def test_camera_frame_spans_floor_to_top_plus_fifty():
+    from mimforge.blueprint3d import camera_frame_mm, scene_bbox_mm
+
+    for params in (
+        GantryParameters(
+            span_mm=700.0, height_mm=1100.0, section_mm=40.0,
+            base_depth_mm=320.0, carriage_x_mm=0.0,
+            suspension_range_mm=(300.0, 700.0),
+        ),
+        GantryParameters(
+            span_mm=800.0, height_mm=1200.0, section_mm=40.0,
+            base_depth_mm=340.0, carriage_x_mm=0.0,
+            suspension_range_mm=(350.0, 650.0),
+        ),
+        GantryParameters(
+            span_mm=600.0, height_mm=900.0, section_mm=40.0,
+            base_depth_mm=300.0, carriage_x_mm=100.0,
+            suspension_range_mm=(250.0, 550.0),
+        ),
+    ):
+        spec = scene_spec_from_params(params)
+        top = scene_bbox_mm(spec)["max_mm"][2]
+        bottom, frame_top = camera_frame_mm(spec)
+        assert frame_top == pytest.approx(top + 50.0, abs=1.0)
+        assert bottom <= 0.0
+        assert spec["camera_home_mm"][0] < 0.0
+
+
+def test_scene_bbox_covers_the_robot_pads():
+    from mimforge.blueprint3d import scene_bbox_mm
+
+    spec = scene_spec_from_params(
+        GantryParameters(
+            span_mm=700.0, height_mm=1100.0, section_mm=40.0,
+            base_depth_mm=320.0, carriage_x_mm=0.0,
+            suspension_range_mm=(300.0, 700.0),
+        )
+    )
+    bbox = scene_bbox_mm(spec)
+    # The gantry alone spans X -350..350; the robot's pads
+    # reach past it on the station side, and past the bench
+    # in depth.
+    assert bbox["max_mm"][0] > 350.0
+    assert bbox["max_mm"][1] > 160.0
+    assert bbox["min_mm"][2] == pytest.approx(0.0, abs=1.0)
+
+
+# --------------------------------- demo hand targets + grip (Fix B)
+
+
+def _demo_spec(key: str) -> dict:
+    from mimforge.templates import load_template_data
+
+    template = load_template_data(key)
+    return scene_spec_from_params(
+        PARAMS,
+        scene_props=template.get("scene_props"),
+        template_data=template,
+    )
+
+
+def test_demo_steps_carry_a_grip_open():
+    for key in (
+        "hooke", "moments", "titration", "electrolysis",
+        "pendulum", "density", "optics",
+    ):
+        spec = _demo_spec(key)
+        assert spec["demo"]["steps"], key
+        for step in spec["demo"]["steps"]:
+            assert step["grip_open"] in (0.0, 0.15), (key, step)
+
+
+def test_titration_hand_goes_to_the_burette_and_the_neck():
+    import math
+
+    from mimforge.visuals import robot_layout
+
+    spec = _demo_spec("titration")
+    steps = spec["demo"]["steps"]
+    layout = robot_layout(PARAMS)
+    shoulder = (
+        layout.shoulder_x_m * 1000.0,
+        layout.shoulder_y_m * 1000.0,
+        layout.shoulder_z_m * 1000.0,
+    )
+    reach = (
+        layout.upper_arm_m + layout.forearm_m + layout.gripper_m
+    ) * 1000.0
+    # The flask neck is beyond reach, so the hand stops at its
+    # closest approach and records the neck as its work point;
+    # the burette tube is within reach, so the hand is on it.
+    assert steps[0]["work_point_mm"] == [120.0, 0.0, 110.0]
+    assert steps[0]["grip_open"] == 0.15
+    assert math.dist(shoulder, steps[0]["hand_mm"]) <= reach
+    assert steps[1]["hand_mm"] == [120.0, -80.0, 450.0]
+    assert steps[1].get("work_point_mm") is None
+    assert steps[1]["grip_open"] == 0.0
+    assert steps[2]["work_point_mm"] == [120.0, 0.0, 110.0]
+
+
+def test_optics_hand_visits_each_pin_and_tool():
+    import math
+
+    from mimforge.visuals import robot_layout
+
+    spec = _demo_spec("optics")
+    steps = spec["demo"]["steps"]
+    assert len(steps) == 7
+    layout = robot_layout(PARAMS)
+    shoulder = (
+        layout.shoulder_x_m * 1000.0,
+        layout.shoulder_y_m * 1000.0,
+        layout.shoulder_z_m * 1000.0,
+    )
+    reach = (
+        layout.upper_arm_m + layout.forearm_m + layout.gripper_m
+    ) * 1000.0
+    # Every step's true work point -- pencil, pin, block,
+    # protractor -- is recorded, and the hand itself stays
+    # inside the arm's reach, pointing at it.
+    true_points = [
+        [175.0, 0.0, 14.0], [42.0, -36.0, 14.0],
+        [42.0, -36.0, 42.0], [198.0, 20.0, 42.0],
+        [120.0, 0.0, 100.0], [198.0, 20.0, 14.0],
+        [120.0, 0.0, 10.0],
+    ]
+    for step, true_point in zip(steps, true_points):
+        assert step["work_point_mm"] == true_point
+        assert math.dist(shoulder, step["hand_mm"]) <= reach
+    assert [s["grip_open"] for s in steps] == [
+        0.0, 0.0, 0.0, 0.15, 0.0, 0.0, 0.15,
+    ]
+
+
+def test_pendulum_hand_follows_the_bob():
+    spec = _demo_spec("pendulum")
+    steps = spec["demo"]["steps"]
+    assert len(steps) == 4
+    # Closed on the bob at the release point, open once it
+    # is swinging free; every hand is the bob's own point.
+    assert steps[0]["grip_open"] == 0.0
+    assert all(s["grip_open"] == 0.15 for s in steps[1:])
+    # The release point is to the right of the rest point,
+    # the centre is the rest point, the far swing to the left.
+    assert steps[0]["hand_mm"][0] > 120.0
+    assert steps[1]["hand_mm"] == [120.0, 0.0, 450.0]
+    assert steps[2]["hand_mm"][0] < 120.0
+
+
+def test_electrolysis_hand_stays_on_the_cathode_rod():
+    spec = _demo_spec("electrolysis")
+    steps = spec["demo"]["steps"]
+    assert [s["hand_mm"] for s in steps] == [
+        [120.0, 0.0, 430.0], [120.0, 0.0, 430.0], [120.0, 0.0, 450.0],
+    ]
+    assert all(s["grip_open"] == 0.0 for s in steps)
+
+
+def test_demo_script_spreads_the_prongs_with_the_grip():
+    import re
+
+    from mimforge.blueprint import _SCENE_SCRIPT
+
+    assert "applyArmMm(handMm, gripOpen)" in _SCENE_SCRIPT
+    assert "6 + 14 * grip" in _SCENE_SCRIPT
+    assert "run.to.grip" in _SCENE_SCRIPT
+    assert "blended.grip" in _SCENE_SCRIPT
+
+
+# ------------------------------------------------------------ apparatus props
+
+
+def _apparatus(spec: dict, name: str) -> dict:
+    for part in spec.get("apparatus_parts", []):
+        if part["name"] == name:
+            return part
+    raise AssertionError(f"no apparatus part named {name!r}")
+
+
+def test_hooke_spring_is_a_coil_not_a_solid_bar():
+    spec = _demo_spec("hooke")
+    spring = _apparatus(spec, "Spring")
+    assert spring["shape"] == "helix"
+    assert spring["helix_turns"] == 10
+    # The coil keeps the declared cylinder's own diameter and
+    # length: the shape changed, the dimensions did not.
+    assert spring["size_mm"] == [36.0, 36.0, 380.0]
+    assert spring["position_mm"] == [120.0, 0.0, 790.0]
+
+
+def test_burette_is_glass_with_a_tap_and_a_meniscus():
+    spec = _demo_spec("titration")
+    burette = _apparatus(spec, "Burette")
+    assert burette["opacity"] == 0.4
+    tap = _apparatus(spec, "Burette tap")
+    assert tap["derived"] is True
+    assert tap["shape"] == "box"
+    # The tap sits on the tube's front, at the tap height,
+    # proud of the tube's 10 mm radius.
+    assert tap["position_mm"] == [120.0, -60.0, 150.0]
+    meniscus = _apparatus(spec, "Meniscus")
+    assert meniscus["derived"] is True
+    assert meniscus["shape"] == "cylinder"
+    assert meniscus["position_mm"] == [120.0, -80.0, 540.0]
+    assert meniscus["size_mm"][0] < burette["size_mm"][0]
+
+
+def test_beakers_are_glass_with_visible_water_surfaces():
+    spec = _demo_spec("density")
+    for beaker_name, liquid_name in (
+        ("Beaker of water", "Water"),
+        ("Beaker of liquid L", "Liquid L"),
+    ):
+        beaker = _apparatus(spec, beaker_name)
+        assert beaker["opacity"] == 0.35
+        liquid = _apparatus(spec, liquid_name)
+        surface = _apparatus(spec, f"{liquid_name} surface")
+        assert surface["derived"] is True
+        # The surface disc sits exactly on the liquid's own
+        # top, with the liquid's own diameter.
+        assert surface["position_mm"][2] == pytest.approx(
+            liquid["position_mm"][2] + liquid["size_mm"][2] / 2.0
+        )
+        assert surface["size_mm"][:2] == liquid["size_mm"][:2]
+        assert surface["size_mm"][2] == 2.0
+
+
+def test_optics_pins_have_coloured_heads_and_ray_lines():
+    spec = _demo_spec("optics")
+    colours = {
+        "Optical pin P1 head": "#d94d33",
+        "Optical pin P2 head": "#2f6fb2",
+        "Optical pin P3 head": "#2e7d32",
+        "Optical pin P4 head": "#d9a441",
+    }
+    for name, colour in colours.items():
+        head = _apparatus(spec, name)
+        assert head["derived"] is True
+        assert head["shape"] == "sphere"
+        assert head["colour"] == colour
+        pin = _apparatus(spec, name[: -len(" head")])
+        # The head sits on the pin's own top.
+        assert head["position_mm"][:2] == pin["position_mm"][:2]
+        assert head["position_mm"][2] == pytest.approx(
+            pin["position_mm"][2] + pin["size_mm"][2] / 2.0 + 4.0
+        )
+    # The three ray lines join the pin lines across the
+    # block's own faces: incident P1 to the entry face,
+    # refracted straight across the block, emergent from the
+    # exit face to P4 -- at paper level, under the pins.
+    block = _apparatus(spec, "Glass block")
+    half_x = block["size_mm"][0] / 2.0
+    incident = _apparatus(spec, "Incident ray")
+    refracted = _apparatus(spec, "Refracted ray")
+    emergent = _apparatus(spec, "Emergent ray")
+    for ray in (incident, refracted, emergent):
+        assert ray["derived"] is True
+        assert ray["from_mm"][2] == ray["to_mm"][2] == 3.0
+        assert ray["initial_scale"] == [0.001, 0.001, 0.001]
+    assert incident["from_mm"][:2] == [5.0, -58.0]
+    assert incident["to_mm"][0] == pytest.approx(
+        block["position_mm"][0] - half_x
+    )
+    assert refracted["from_mm"][:2] == incident["to_mm"][:2]
+    assert refracted["to_mm"][0] == pytest.approx(
+        block["position_mm"][0] + half_x
+    )
+    assert emergent["from_mm"][:2] == refracted["to_mm"][:2]
+    assert emergent["to_mm"][:2] == [235.0, 42.0]
+
+
+def test_demo_moves_the_derived_details():
+    titration = _demo_spec("titration")["demo"]["steps"]
+    # The meniscus falls with the titre: 12.30, 24.00 and
+    # 24.60 cm3 on the tube's drawn scale (9 mm per cm3).
+    assert [
+        s["moves"]["Meniscus"]["position_mm"][2] for s in titration
+    ] == [pytest.approx(429.3), pytest.approx(324.0),
+          pytest.approx(318.6)]
+    density = _demo_spec("density")["demo"]["steps"]
+    # The water surfaces slide with their beakers: the swap
+    # step (index 4) puts the water surface where the liquid
+    # beaker was, and the liquid surface where the water was.
+    assert density[0]["moves"]["Water surface"]["position_mm"][0] == 120.0
+    assert density[0]["moves"]["Liquid L surface"]["position_mm"][0] == 305.0
+    assert density[4]["moves"]["Water surface"]["position_mm"][0] == 305.0
+    assert density[4]["moves"]["Liquid L surface"]["position_mm"][0] == 120.0
+    optics = _demo_spec("optics")["demo"]["steps"]
+    # The pin heads ride their pins: lifted (+70) while a
+    # pin is up, back on the paper once it is placed.
+    assert optics[0]["moves"]["Optical pin P1 head"]["position_mm"][2] == 116.0
+    assert optics[2]["moves"]["Optical pin P1 head"]["position_mm"][2] == 46.0
+    assert optics[2]["moves"]["Optical pin P3 head"]["position_mm"][2] == 116.0
+    # The paper starts blank: the rays are dots until the
+    # "JOIN THE PIN HOLES" step grows them to full length.
+    assert all(
+        s["moves"]["Incident ray"]["scale"] == [0.001, 0.001, 0.001]
+        for s in optics[:5]
+    )
+    assert optics[5]["moves"]["Incident ray"]["scale"][1] == pytest.approx(
+        75.622, abs=0.01
+    )
+    assert optics[5]["moves"]["Refracted ray"]["scale"][1] == pytest.approx(
+        102.545, abs=0.01
+    )
+    assert optics[6]["moves"]["Emergent ray"]["scale"][1] == pytest.approx(
+        75.622, abs=0.01
+    )
+
+
+def test_demo_script_draws_a_helix_and_glass_and_blank_rays():
+    from mimforge.blueprint import _SCENE_SCRIPT
+
+    assert "part.shape === 'helix'" in _SCENE_SCRIPT
+    assert "helix_turns" in _SCENE_SCRIPT
+    assert "transparent: (typeof part.opacity === 'number')" in _SCENE_SCRIPT
+    assert "part.initial_scale" in _SCENE_SCRIPT
+    # Derived details carry no stage label of their own.
+    assert "if (!p.derived) { labelNames[p.name] = p; }" in _SCENE_SCRIPT

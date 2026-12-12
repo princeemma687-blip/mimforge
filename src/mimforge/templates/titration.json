@@ -1,0 +1,428 @@
+{
+ "template_id": "waec-chemistry-titration-acid-base",
+ "platform_id": "bench_gantry",
+ "practical": {
+  "id": "titration-acid-base",
+  "title": "Titration: finding the concentration of a sodium hydroxide solution using standard hydrochloric acid",
+  "subject": "Chemistry",
+  "syllabus_refs": [
+   "WAEC Chemistry syllabus: volumetric analysis - acid-base titration practical - as listed in third-party-hosted copies of the WAEC syllabus; NOT yet confirmed against the official waecnigeria.org PDF or a serving WAEC teacher (see docs/TEACHER_VALIDATION.md)."
+  ],
+  "apparatus": [
+   {
+    "name": "burette",
+    "quantity": 1,
+    "specification": "50 cm3, graduated to 0.1 cm3"
+   },
+   {
+    "name": "pipette",
+    "quantity": 1,
+    "specification": "25 cm3, with pipette filler"
+   },
+   {
+    "name": "conical flask",
+    "quantity": 1,
+    "specification": "250 cm3"
+   },
+   {
+    "name": "white tile",
+    "quantity": 1
+   },
+   {
+    "name": "retort stand with clamp",
+    "quantity": 1
+   },
+   {
+    "name": "standard hydrochloric acid",
+    "quantity": 1,
+    "specification": "0.100 mol/dm3",
+    "consumable": true
+   },
+   {
+    "name": "sodium hydroxide solution",
+    "quantity": 1,
+    "specification": "concentration unknown",
+    "consumable": true
+   },
+   {
+    "name": "phenolphthalein indicator",
+    "quantity": 1,
+    "consumable": true
+   },
+   {
+    "name": "wash bottle",
+    "quantity": 1,
+    "specification": "distilled water"
+   }
+  ],
+  "hazard_profile": {
+   "hazards": [
+    "dilute acid and alkali are corrosive - eye protection",
+    "glass burette and pipette breakage"
+   ],
+   "notes": "Wet chemistry at 0.1 mol/dm3. Chemical interlock set only.",
+   "severity": "medium"
+  },
+  "outcome_spec": "Concordant titres within +/-0.10 cm3 and the calculated NaOH concentration within +/-5% of the true value."
+ },
+ "steps": [
+  {
+   "id": "setup",
+   "order": 1,
+   "title": "Set up the apparatus",
+   "apparatus_refs": [
+    "retort stand with clamp",
+    "burette",
+    "conical flask",
+    "white tile"
+   ],
+   "motion_primitives": [
+    {
+     "type": "translate"
+    },
+    {
+     "type": "hold"
+    }
+   ],
+   "narration": "Clamp the burette vertically over the white tile and place the conical flask beneath it.",
+   "expected_observation": "Burette vertical; flask centred on the tile under the jet.",
+   "check_question": "Why is the flask placed on a white tile?",
+   "safety_notes": [
+    "Confirm the clamp holds the burette firmly before filling."
+   ]
+  },
+  {
+   "id": "rinse-fill",
+   "order": 2,
+   "title": "Rinse and fill the burette",
+   "apparatus_refs": [
+    "burette",
+    "standard hydrochloric acid"
+   ],
+   "motion_primitives": [
+    {
+     "type": "pour"
+    },
+    {
+     "type": "hold"
+    }
+   ],
+   "narration": "Rinse the burette with the acid, fill it, and make sure the jet is full with no air bubble.",
+   "expected_observation": "Meniscus on scale; jet full; no air lock in the tap.",
+   "check_question": "Why must the jet be full of acid before the first reading?",
+   "safety_notes": [
+    "Fill the burette below eye level."
+   ]
+  },
+  {
+   "id": "pipette",
+   "order": 3,
+   "title": "Pipette the alkali into the flask",
+   "apparatus_refs": [
+    "pipette",
+    "sodium hydroxide solution",
+    "conical flask"
+   ],
+   "motion_primitives": [
+    {
+     "type": "grasp"
+    },
+    {
+     "type": "pour"
+    }
+   ],
+   "narration": "Use the pipette filler to transfer 25.0 cm3 of the sodium hydroxide solution into the conical flask.",
+   "expected_observation": "Exactly 25.0 cm3 delivered; the last drop touched off on the flask wall.",
+   "check_question": "Why is the pipette rinsed with the alkali first?",
+   "safety_notes": [
+    "Never pipette by mouth - filler only."
+   ]
+  },
+  {
+   "id": "indicator",
+   "order": 4,
+   "title": "Add the indicator",
+   "apparatus_refs": [
+    "phenolphthalein indicator",
+    "conical flask"
+   ],
+   "motion_primitives": [
+    {
+     "type": "pour"
+    }
+   ],
+   "narration": "Add two or three drops of phenolphthalein. The alkali turns pink.",
+   "expected_observation": "Solution is pink before the titration begins.",
+   "check_question": "What colour change marks the endpoint?",
+   "safety_notes": []
+  },
+  {
+   "id": "rough-titre",
+   "order": 5,
+   "title": "Rough titration",
+   "apparatus_refs": [
+    "burette",
+    "conical flask"
+   ],
+   "motion_primitives": [
+    {
+     "type": "pour"
+    },
+    {
+     "type": "oscillate"
+    },
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "Run the acid in while swirling the flask, until the pink colour just disappears. Note the rough titre.",
+   "expected_observation": "Colour discharges near the rough titre; value recorded to 0.1 cm3.",
+   "check_question": "Why is the flask swirled throughout?",
+   "safety_notes": []
+  },
+  {
+   "id": "accurate-titre",
+   "order": 6,
+   "title": "Accurate titration to the endpoint",
+   "apparatus_refs": [
+    "burette",
+    "conical flask"
+   ],
+   "motion_primitives": [
+    {
+     "type": "pour"
+    },
+    {
+     "type": "oscillate"
+    },
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "Refill, repeat, and add the acid dropwise near the endpoint until one drop turns the solution from pink to colourless and it stays colourless.",
+   "expected_observation": "First permanent colourless endpoint; titre read to 0.05 cm3.",
+   "check_question": "Why add dropwise near the endpoint?",
+   "safety_notes": []
+  },
+  {
+   "id": "repeat",
+   "order": 7,
+   "title": "Repeat to concordancy",
+   "apparatus_refs": [
+    "burette",
+    "pipette",
+    "conical flask"
+   ],
+   "motion_primitives": [
+    {
+     "type": "translate"
+    },
+    {
+     "type": "pour"
+    },
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "Repeat the accurate titration until two titres agree within 0.10 cm3.",
+   "expected_observation": "Two concordant titres recorded.",
+   "check_question": "Which titres are averaged, and why not the rough one?",
+   "safety_notes": []
+  },
+  {
+   "id": "tabulate",
+   "order": 8,
+   "title": "Tabulate the titres",
+   "apparatus_refs": [
+    "burette"
+   ],
+   "motion_primitives": [
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "Record initial and final burette readings and each titre in the table.",
+   "expected_observation": "Table complete; mean of the concordant titres taken.",
+   "check_question": "How is the mean titre calculated?",
+   "safety_notes": []
+  },
+  {
+   "id": "calculate",
+   "order": 9,
+   "title": "Calculate the concentration",
+   "apparatus_refs": [
+    "conical flask"
+   ],
+   "motion_primitives": [
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "From the mean titre and the equation, calculate the concentration of the sodium hydroxide solution.",
+   "expected_observation": "Concentration stated in mol/dm3 to three significant figures.",
+   "check_question": "What is the mole ratio of HCl to NaOH in the equation?",
+   "safety_notes": []
+  }
+ ],
+ "observation_spec": {
+  "kind": "table",
+  "columns": [
+   {
+    "key": "run",
+    "label": "Run",
+    "precision": 0,
+    "unit": ""
+   },
+   {
+    "key": "initial_cm3",
+    "label": "Initial reading",
+    "precision": 2,
+    "unit": "cm3"
+   },
+   {
+    "key": "final_cm3",
+    "label": "Final reading",
+    "precision": 2,
+    "unit": "cm3"
+   },
+   {
+    "key": "titre_cm3",
+    "label": "Titre",
+    "precision": 2,
+    "unit": "cm3"
+   }
+  ],
+  "rows": [
+   {
+    "run": 0,
+    "initial_cm3": 0.0,
+    "final_cm3": 24.9,
+    "titre_cm3": 24.9
+   },
+   {
+    "run": 1,
+    "initial_cm3": 0.0,
+    "final_cm3": 24.6,
+    "titre_cm3": 24.6
+   },
+   {
+    "run": 2,
+    "initial_cm3": 24.6,
+    "final_cm3": 49.2,
+    "titre_cm3": 24.6
+   }
+  ],
+  "derived_quantities": [
+   "mean titre = mean of concordant titres",
+   "n(HCl) = 0.100 x mean titre / 1000",
+   "n(NaOH) = n(HCl) (1:1)",
+   "c(NaOH) = n(NaOH) / 0.0250"
+  ],
+  "precision_notes": "Burette read to +/-0.05 cm3 at the bottom of the meniscus, eye level. No graph; the result is the calculated concentration.",
+  "tolerance": {
+   "band_percent": 5.0,
+   "expected_value": 0.1,
+   "target_band_percent": 3.0
+  },
+  "worked_result": {
+   "derived_constant": 0.0984,
+   "derived_constant_unit": "mol/dm3",
+   "slope": 24.6,
+   "slope_unit": "cm3"
+  }
+ },
+ "discrepancy_checks": [
+  {
+   "id": "overshoot",
+   "detects": "Endpoint overshot - colour discharged too far before the reading",
+   "diagnosis": "Add dropwise near the endpoint and swirl continuously."
+  },
+  {
+   "id": "air-bubble",
+   "detects": "Air bubble in the burette jet at the start",
+   "diagnosis": "Fill the jet before the first reading; a bubble inflates the titre."
+  },
+  {
+   "id": "parallax",
+   "detects": "Meniscus read from above or below eye level",
+   "diagnosis": "Read the bottom of the meniscus at eye level."
+  }
+ ],
+ "machine_design_hint": {
+  "platform_id": "bench_gantry",
+  "description": "Gantry carriage carries the burette over the flask station; a servo gate works the burette tap (run, trickle, single drop); an optical scale reads the meniscus; the flask sits on the swirl station at the working point.",
+  "control_panel": [
+   "burette valve control",
+   "endpoint camera",
+   "readings table",
+   "stop"
+  ],
+  "bom_tiers": [
+   {
+    "tier": "prototype",
+    "description": "Plywood/MDF frame, hand-worked burette tap, phone camera watching the flask for the colour change, Arduino-class controller."
+   },
+   {
+    "tier": "professional",
+    "description": "Aluminium extrusion gantry, servo-gate burette tap with drop control, optical meniscus scale, colour endpoint sensor over a lit white tile."
+   },
+   {
+    "tier": "industrial",
+    "description": "Enclosed gantry, motorised pipette and burette refill, dual endpoint sensing, dedicated controller, enclosed E-stop panel."
+   }
+  ]
+ },
+ "precautions": [
+  "The burette was rinsed with the acid and the pipette with the alkali before use.",
+  "The jet of the burette was filled before the first reading was taken.",
+  "Acid was added dropwise near the endpoint while the flask was swirled continuously."
+ ],
+ "tracking": {
+  "name": "endpoint-pink",
+  "bgr_low": [
+   100,
+   50,
+   150
+  ],
+  "bgr_high": [
+   200,
+   130,
+   255
+  ],
+  "min_pixels": 20
+ },
+ "scene_props": [
+  {
+   "name": "Conical flask",
+   "shape": "cylinder",
+   "size_mm": [
+    90,
+    90,
+    110
+   ],
+   "colour": "#9fc7d4",
+   "at": "bench",
+   "offset_mm": [
+    0,
+    0,
+    55
+   ]
+  },
+  {
+   "name": "Burette",
+   "shape": "cylinder",
+   "size_mm": [
+    20,
+    20,
+    450
+   ],
+   "colour": "#cfe8ef",
+   "at": "bench",
+   "offset_mm": [
+    0,
+    -80,
+    355
+   ]
+  }
+ ]
+}

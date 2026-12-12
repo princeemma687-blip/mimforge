@@ -256,14 +256,14 @@ def test_variations_unknown_template_is_none():
 # ------------------------------------------------------------ GAP 5(c)
 
 
-def test_mass_model_covers_all_27_parts_exactly_once():
+def test_mass_model_covers_all_45_parts_exactly_once():
     parts = []
     for _group, names, _mass, _key in ROBOT_MASS_GROUPS:
         parts.extend(names)
     assert sorted(parts) == sorted(ROBOT_PART_NAMES)
-    assert len(parts) == 27
+    assert len(parts) == 45
     total = sum(mass for _g, _n, mass, _k in ROBOT_MASS_GROUPS)
-    assert total == pytest.approx(18.5)
+    assert total == pytest.approx(19.9)
 
 
 def test_payload_for_template_per_practical():
@@ -295,16 +295,19 @@ def test_payload_for_template_per_practical():
 def test_stability_budget_is_hand_computed_for_hooke():
     # Hand arithmetic for the Hooke design (robot height
     # 1.012 m): group centres from robot_proportions --
-    # deck 86.3 mm, column 252.6 mm, torso 662.3 mm, arms
-    # 789.8 mm, head 976.1 mm -- so sum(mh) = 7.679 kg.m and
-    # CoG = 415.1 mm; reach 652.1 mm; overturning 14.95 N.m;
-    # restoring 24.79 N.m forward (deck radius 136.6 mm) and
-    # 18.37 N.m sideways (half track 101.2 mm).
+    # battery 64.6 mm, deck 86.3 mm, pads 7.6 mm, column
+    # 252.6 mm, torso 662.3 mm, arms 789.8 mm, head 976.1 mm
+    # -- so sum(mh) = 7.633 kg.m and CoG = 383.6 mm for the
+    # 19.9 kg robot; reach 652.1 mm; overturning 14.95 N.m;
+    # restoring on pads 70.13 N.m forward (pad half-width
+    # 359.3 mm) and 61.24 N.m sideways (313.7 mm), and on
+    # wheels 26.67 N.m forward (deck radius 136.6 mm) and
+    # 19.76 N.m sideways (half track 101.2 mm).
     layout = robot_layout(HOOKE_PARAMS)
     budget = robot_stability_budget(layout, payload_kg=0.5)
-    assert budget["total_mass_kg"] == pytest.approx(18.5)
-    assert budget["sum_mh"] == pytest.approx(7.6788, abs=0.001)
-    assert budget["cog_height_m"] * 1000.0 == pytest.approx(415.1, abs=0.2)
+    assert budget["total_mass_kg"] == pytest.approx(19.9)
+    assert budget["sum_mh"] == pytest.approx(7.6328, abs=0.001)
+    assert budget["cog_height_m"] * 1000.0 == pytest.approx(383.6, abs=0.2)
     assert budget["reach_m"] * 1000.0 == pytest.approx(652.1, abs=0.2)
     terms = {
         t["term"]: t["moment_n_m"] for t in budget["overturning"]
@@ -320,27 +323,73 @@ def test_stability_budget_is_hand_computed_for_hooke():
     directions = {
         d["direction"]: d for d in budget["directions"]
     }
-    forward = directions["forward, about the deck edge"]
-    assert forward["restoring_n_m"] == pytest.approx(24.79, abs=0.05)
-    assert forward["safety_factor"] == pytest.approx(1.66, abs=0.01)
-    assert forward["tip_angle_deg"] == pytest.approx(18.2, abs=0.1)
-    sideways = directions["sideways, about the wheel line"]
-    assert sideways["restoring_n_m"] == pytest.approx(18.37, abs=0.05)
-    assert sideways["safety_factor"] == pytest.approx(1.23, abs=0.01)
-    assert sideways["tip_angle_deg"] == pytest.approx(13.7, abs=0.1)
-    # The sideways direction binds, and the budget says so by
-    # the numbers -- no asserted factor anywhere.
-    assert sideways["safety_factor"] < forward["safety_factor"]
+    assert len(directions) == 4
+    pads_forward = directions[
+        "forward, about the pad edge (pads deployed)"
+    ]
+    assert pads_forward["configuration"] == "pads"
+    assert pads_forward["restoring_n_m"] == pytest.approx(70.13, abs=0.05)
+    assert pads_forward["safety_factor"] == pytest.approx(4.69, abs=0.01)
+    assert pads_forward["tip_angle_deg"] == pytest.approx(43.1, abs=0.1)
+    pads_sideways = directions[
+        "sideways, about the pad edge (pads deployed)"
+    ]
+    assert pads_sideways["configuration"] == "pads"
+    assert pads_sideways["restoring_n_m"] == pytest.approx(61.24, abs=0.05)
+    assert pads_sideways["safety_factor"] == pytest.approx(4.10, abs=0.01)
+    assert pads_sideways["tip_angle_deg"] == pytest.approx(39.3, abs=0.1)
+    wheels_forward = directions[
+        "forward, about the deck edge (on wheels)"
+    ]
+    assert wheels_forward["configuration"] == "wheels"
+    assert wheels_forward["restoring_n_m"] == pytest.approx(26.67, abs=0.05)
+    assert wheels_forward["safety_factor"] == pytest.approx(1.78, abs=0.01)
+    assert wheels_forward["tip_angle_deg"] == pytest.approx(19.6, abs=0.1)
+    wheels_sideways = directions[
+        "sideways, about the wheel line (on wheels)"
+    ]
+    assert wheels_sideways["configuration"] == "wheels"
+    assert wheels_sideways["restoring_n_m"] == pytest.approx(19.76, abs=0.05)
+    assert wheels_sideways["safety_factor"] == pytest.approx(1.32, abs=0.01)
+    assert wheels_sideways["tip_angle_deg"] == pytest.approx(14.8, abs=0.1)
+    # The pads are what the machine works on: the binding
+    # direction is the on-pads minimum (sideways), and the
+    # drive-in (on-wheels) numbers are shown beside it, not
+    # hidden -- the wheels bind far earlier, which is why
+    # the pads are deployed before the arm moves.
+    assert budget["binding"]["direction"] == (
+        "sideways, about the pad edge (pads deployed)"
+    )
+    assert budget["binding"]["safety_factor"] == pytest.approx(
+        4.10, abs=0.01
+    )
+    assert budget["binding_wheels"]["direction"] == (
+        "sideways, about the wheel line (on wheels)"
+    )
+    assert budget["binding_wheels"]["safety_factor"] == pytest.approx(
+        1.32, abs=0.01
+    )
+    assert (
+        budget["binding"]["safety_factor"]
+        > budget["binding_wheels"]["safety_factor"]
+    )
 
 
 def test_stability_budget_mass_model_centres_come_from_proportions():
-    # Moments design (robot height 1.104 m): deck centre
-    # 94.2 mm, head centre 1064.8 mm, from robot_proportions.
+    # Moments design (robot height 1.104 m): battery centre
+    # 70.4 mm, deck centre 94.2 mm, pads centre 8.3 mm, head
+    # centre 1064.8 mm, from robot_proportions.
     layout = robot_layout(MOMENTS_PARAMS)
     model = robot_mass_model(layout)
     by_group = {row["group"]: row for row in model}
-    assert by_group["Base + battery + drive"]["centre_z_m"] == (
+    assert by_group["Battery"]["centre_z_m"] == pytest.approx(
+        0.0704, abs=0.001
+    )
+    assert by_group["Base + drive"]["centre_z_m"] == (
         pytest.approx(0.0942, abs=0.001)
+    )
+    assert by_group["Stabiliser pads"]["centre_z_m"] == pytest.approx(
+        0.0083, abs=0.001
     )
     assert by_group["Head"]["centre_z_m"] == pytest.approx(
         1.0648, abs=0.001
@@ -452,9 +501,10 @@ def test_blueprint_time_and_space_figures_come_from_the_design():
 
 def test_blueprint_architecture_names_the_binding_direction():
     doc = _blueprint_doc("hooke")
-    assert "sideways, about the wheel line" in doc
+    assert "sideways, about the pad edge (pads deployed)" in doc
     assert "is the binding one" in doc
-    assert "no stabiliser pads" in doc
+    assert "stabiliser pads" in doc
+    assert "on wheels" in doc
     assert "No tilt cut is claimed here" in doc
 
 

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import base64
 import html
+import math
 import os
 import sys
 from datetime import datetime, timezone
@@ -71,8 +72,32 @@ __all__ = [
 ]
 
 
-def qnx_section_html() -> str:
-    """The QNX control-system section of the production document.
+def _qnx_limits_from_specification(specification) -> SafetyLimits | None:
+    """The design's own speed cap, read from the specification's
+    limits section -- the same value the spec table prints, so
+    the QNX section and the spec table can never disagree about
+    the cap. None when the specification carries no cap: the
+    QNX section then falls back to the SafetyLimits default,
+    exactly as the spec table does."""
+    if not isinstance(specification, dict):
+        return None
+    limits = specification.get("limits")
+    if not isinstance(limits, dict):
+        return None
+    cap = limits.get("max_tool_speed_mm_s")
+    if cap is None:
+        return None
+    try:
+        return SafetyLimits(max_tool_speed_mm_s=float(cap))
+    except (TypeError, ValueError):
+        return None
+
+
+def qnx_section_html(
+    params=None, limits=None, template_data=None
+) -> str:
+    """The QNX control-system section of the production document,
+    for this machine and this practical.
 
     Truthful framing only, grounded in the qnx/ tree: two
     processes over native QNX message passing, the /dev/mimforge
@@ -82,8 +107,32 @@ def qnx_section_html() -> str:
     labelled host-verified, with the on-target QEMU evidence step
     pending the QNX SDP session; it claims no compile with qcc and
     no execution on QNX or under QEMU.
+
+    ``params`` is the design the section is written for (kept so
+    the section is built from the same design as the rest of the
+    document); ``limits`` is the design's own safety limits -- the same
+    cap the specification's LIMITS table prints, so the two
+    never disagree (the builders read it from the specification
+    they already built). ``template_data`` makes the timing
+    paragraph per-practical: only the pendulum counts cycles
+    (20 cycles, 2 optical-gate edges per cycle); every other
+    practical says so explicitly, so no pendulum timing value
+    ever appears on a titration, density or optics machine.
     """
-    params = qnx_safety_parameters()
+    from .blueprint3d import practical_key_for_template
+
+    key = None
+    if isinstance(template_data, dict):
+        key = practical_key_for_template(template_data)
+    practical = (
+        (template_data or {}).get("practical", {}) or {}
+    )
+    title = str(
+        practical.get("title", "")
+        or (template_data or {}).get("title", "")
+        or "this machine"
+    )
+    safety = qnx_safety_parameters(limits)
     priority_rows = "".join(
         f"<tr><td>{_esc(name)}</td>"
         f'<td class="num">{prio}</td></tr>'
@@ -93,6 +142,35 @@ def qnx_section_html() -> str:
         f"<tr><td>{_esc(scenario)}</td><td>{_esc(reason)}</td></tr>"
         for scenario, reason in QNX_FAULT_SCENARIOS
     )
+    if key == "pendulum":
+        timing_paragraph = (
+            f"<p><b>For this practical — {_esc(title)}.</b> The "
+            "controller configuration counts cycles: 20 cycles, "
+            "2 optical-gate edges per cycle, a minimum edge "
+            "interval of 100 ms and a 5 s watchdog. This is the "
+            "only practical that counts cycles; the timing values "
+            "belong to the pendulum's optical-gate timing, not to "
+            "the machine in general.</p>"
+        )
+    elif key is not None:
+        timing_paragraph = (
+            f"<p><b>For this practical — {_esc(title)}.</b> The "
+            "controller configuration carries no cycle counting: "
+            "this practical has no repeated-cycle measurement, so "
+            "there are no target_cycles or edges_per_cycle values "
+            "in its configuration. The controller runs the motion "
+            "and the monitor watches the envelope and the "
+            "heartbeat. (The pendulum's 20-cycle / 2-edge values "
+            "belong to the pendulum alone and are not copied "
+            "here.)</p>"
+        )
+    else:
+        timing_paragraph = (
+            "<p><b>For this machine.</b> The controller "
+            "configuration carries no cycle counting: no "
+            "practical-specific timing is claimed for a machine "
+            "whose practical is not one of the known seven.</p>"
+        )
     return f"""
 <h2>QNX CONTROL SYSTEM — HOST-VERIFIED, ON-TARGET PENDING</h2>
 <p><b>Status: host-verified.</b> The on-target QEMU evidence step
@@ -104,14 +182,26 @@ system for this machine is two processes over native QNX message
 passing (MsgSend / MsgReceive / MsgReply, heartbeats as pulses):
 a machine controller process that runs the machine, and an
 independent safety-monitor process that never moves anything. The
-monitor holds the speed cap ({params['speed_cap_mm_s']:.0f} mm/s)
+monitor holds the speed cap ({safety['speed_cap_mm_s']:.0f} mm/s)
 and the stop authority: it validates every motion command
 (MOTION_START before motion, heartbeat pulses during it,
 MOTION_END after it), supervises the controller heartbeat
-(interval {params['heartbeat_interval_ms']} ms, deadline
-{params['heartbeat_deadline_ms']} ms — 3x the declared interval),
+(interval {safety['heartbeat_interval_ms']} ms, deadline
+{safety['heartbeat_deadline_ms']} ms — 3x the declared interval),
 and latches a stop on its own. The first stop reason wins; only a
-deliberate RESET clears the latch.</p>
+deliberate RESET clears the latch. That cap is the design's own
+safety limit — the same value the specification's LIMITS table
+prints, one source of truth, not two numbers.</p>
+{timing_paragraph}
+<p>Two brains, one cap. The Python safety kernel and the QNX
+monitor enforce the same speed cap, but they differ in what
+happens after: the Python kernel clamps an over-cap speed to
+the cap, runs the motion at the cap, and logs the clamp; the
+QNX monitor rejects the command outright and latches ENVELOPE,
+stopping the machine until a deliberate RESET. (A force over
+its cap is refused and latched by the Python kernel too.)
+Neither brain can move the machine past the cap; the QNX one
+treats an over-cap command as a fault, not a rounding error.</p>
 <p>The controller also registers the resource manager
 <b>/dev/mimforge</b>: operators set a target, read the state
 snapshot, or trigger a stop with devctl() commands (SET_TARGET,
@@ -203,6 +293,12 @@ def robot_outline_svg(params: GantryParameters) -> str:
     xs = [r[0] - r[2] / 2 for r in outline["rects"]]
     xs += [r[0] + r[2] / 2 for r in outline["rects"]]
     xs += [outline["station_x_m"] - 0.10, outline["station_x_m"] + 0.16]
+    # The part labels sit beside their parts, so the viewBox
+    # widens to hold them instead of clipping them: a "start"
+    # label extends right of its anchor, an "end" label left.
+    for _text, text_x, _z, anchor in outline["labels"]:
+        span = 0.02 * len(_text) + 0.02
+        xs.append(text_x + span if anchor == "start" else text_x - span)
     min_x, max_x = min(xs) - 0.03, max(xs) + 0.03
     min_y, max_y = -0.03, layout.height_m + 0.03
     scale = min(width / (max_x - min_x), height / (max_y - min_y))
@@ -224,6 +320,22 @@ def robot_outline_svg(params: GantryParameters) -> str:
             f'width="{max(w * scale, 2):.1f}" height="{max(h * scale, 2):.1f}" '
             f'fill="none" stroke="#8a929a" stroke-width="1.6"/>'
         )
+    # The battery and the stabiliser pads, in their own
+    # colours: the battery green, the pads dark -- the figure
+    # shows the machine's power and its working support, not
+    # just its silhouette.
+    bx, bz, bw, bh = outline["battery"]
+    out.append(
+        f'<rect x="{px(bx - bw / 2):.1f}" y="{py(bz + bh / 2):.1f}" '
+        f'width="{max(bw * scale, 2):.1f}" height="{max(bh * scale, 2):.1f}" '
+        f'fill="#2e7d32" stroke="#2e7d32" stroke-width="1"/>'
+    )
+    for pcx, pcz, pw, ph in outline["pads"]:
+        out.append(
+            f'<rect x="{px(pcx - pw / 2):.1f}" y="{py(pcz + ph / 2):.1f}" '
+            f'width="{max(pw * scale, 2):.1f}" height="{max(ph * scale, 2):.1f}" '
+            f'fill="none" stroke="#8a929a" stroke-width="1.6"/>'
+        )
     vx, vz, vw, vh = outline["visor"]
     out.append(
         f'<rect x="{px(vx - vw / 2):.1f}" y="{py(vz + vh / 2):.1f}" '
@@ -243,15 +355,58 @@ def robot_outline_svg(params: GantryParameters) -> str:
                 f'stroke="#00E5FF" stroke-width="1.6"/>'
             )
     arm = outline["arm"]
+    # The arm as thick segments at its own radii, not a 2 px
+    # line: the upper arm and forearm drawn as wide as the
+    # machine's own arm is, with the joint line still visible
+    # through them.
+    for x1, z1, x2, z2, radius in outline["arm_segments"]:
+        out.append(
+            f'<line x1="{px(x1):.1f}" y1="{py(z1):.1f}" '
+            f'x2="{px(x2):.1f}" y2="{py(z2):.1f}" stroke="#8a929a" '
+            f'stroke-width="{max(2 * radius * scale, 2):.1f}" '
+            f'stroke-linecap="round"/>'
+        )
     points = " ".join(f"{px(x):.1f},{py(z):.1f}" for x, z in arm)
     out.append(
         f'<polyline points="{points}" fill="none" stroke="#00E5FF" '
         f'stroke-width="2"/>'
     )
+    # The rest arm, parked at the torso's side, and the servo
+    # housings on their joints.
+    rest_points = " ".join(
+        f"{px(x):.1f},{py(z):.1f}" for x, z in outline["rest_arm"]
+    )
+    out.append(
+        f'<polyline points="{rest_points}" fill="none" stroke="#4a5158" '
+        f'stroke-width="2"/>'
+    )
+    for scx, scz, size, _kind in outline["servo_rects"]:
+        out.append(
+            f'<rect x="{px(scx - size / 2):.1f}" y="{py(scz + size / 2):.1f}" '
+            f'width="{max(size * scale, 2):.1f}" '
+            f'height="{max(size * scale, 2):.1f}" fill="#4a5158" '
+            f'stroke="#4a5158" stroke-width="1"/>'
+        )
+    # The servo leads: the run from the controller to the
+    # shoulder and the run clipped alongside the arm.
+    for run in outline["cable"]:
+        cable_points = " ".join(
+            f"{px(x):.1f},{py(z):.1f}" for x, z in run
+        )
+        out.append(
+            f'<polyline points="{cable_points}" fill="none" stroke="#6b7580" '
+            f'stroke-width="1.5"/>'
+        )
     for (x1, z1), (x2, z2) in outline["gripper"]:
         out.append(
             f'<line x1="{px(x1):.1f}" y1="{py(z1):.1f}" x2="{px(x2):.1f}" '
             f'y2="{py(z2):.1f}" stroke="#d94d33" stroke-width="2"/>'
+        )
+    for text, tx, tz, anchor in outline["labels"]:
+        out.append(
+            f'<text x="{px(tx):.1f}" y="{py(tz):.1f}" '
+            f'fill="#7A838D" font-size="9" text-anchor="{anchor}">'
+            f'{_esc(text)}</text>'
         )
     dim_x = px(outline["station_x_m"] + 0.13)
     out.append(
@@ -318,6 +473,10 @@ def _projection_svg(
                 or not all(
                     isinstance(v, (int, float)) for v in list(size) + list(position)
                 )
+                # A diagonal derived segment (the optics ray
+                # lines) cannot be drawn as an axis-aligned rect.
+                or (part.get("from_mm") is not None
+                    and part.get("to_mm") is not None)
             ):
                 continue
             front_apparatus.append((str(name), tuple(position), tuple(size)))
@@ -329,13 +488,41 @@ def _projection_svg(
                 position[axis[1]] - size[axis[1]] / 2,
                 position[axis[1]] + size[axis[1]] / 2,
             ]
-    if projection == "front":
-        # The robot teacher stands in the front drawing too, at
-        # its station to the right of the frame.
-        from .visuals import robot_layout
+    if projection in ("front", "side"):
+        # The robot teacher stands in the front and side
+        # drawings too, at its station beside the bench -- the
+        # front plane from the shared outline, the side from
+        # its profile, so the rest arm and the pads show where
+        # they actually are. Its extents join the scale
+        # computation, or the pads would be drawn past the
+        # sheet's edge.
+        from .visuals import (
+            robot_layout,
+            robot_outline,
+            robot_state_default,
+        )
 
-        station_mm = robot_layout(params).station_x_m * 1000.0
-        xs += [station_mm - 60, station_mm + 60]
+        robot_outline_ = robot_outline(
+            robot_layout(params), robot_state_default(params),
+            plane=projection,
+        )
+        for cx, cz, w, h, _kind in robot_outline_["rects"]:
+            xs += [(cx - w / 2) * 1000.0, (cx + w / 2) * 1000.0]
+            ys += [(cz - h / 2) * 1000.0, (cz + h / 2) * 1000.0]
+        for pcx, pcz, pw, ph in robot_outline_["pads"]:
+            xs += [(pcx - pw / 2) * 1000.0, (pcx + pw / 2) * 1000.0]
+            ys += [(pcz - ph / 2) * 1000.0, (pcz + ph / 2) * 1000.0]
+        bx, bz, bw, bh = robot_outline_["battery"]
+        xs += [(bx - bw / 2) * 1000.0, (bx + bw / 2) * 1000.0]
+        ys += [(bz - bh / 2) * 1000.0, (bz + bh / 2) * 1000.0]
+        for hx_, hz_ in (
+            list(robot_outline_["arm"]) + list(robot_outline_["rest_arm"])
+        ):
+            xs.append(hx_ * 1000.0)
+            ys.append(hz_ * 1000.0)
+        for (x1, z1), (x2, z2) in robot_outline_["gripper"]:
+            xs += [x1 * 1000.0, x2 * 1000.0]
+            ys += [z1 * 1000.0, z2 * 1000.0]
     min_x, max_x = min(xs) - 30, max(xs) + 30
     min_y, max_y = min(ys) - 30, max(ys) + 30
     scale = min(width / (max_x - min_x), height / (max_y - min_y))
@@ -378,16 +565,13 @@ def _projection_svg(
             'fill="#00E5FF" font-size="10">'
             f'{_esc(name.upper())}</text>'
         )
-    if projection == "front":
-        from .visuals import (
-            robot_layout,
-            robot_outline,
-            robot_state_default,
-        )
-
-        outline = robot_outline(
-            robot_layout(params), robot_state_default(params)
-        )
+    if projection in ("front", "side"):
+        # The robot teacher, from the shared outline in this
+        # plane: body rectangles, battery and pads, the arm as
+        # thick segments with its joint line, the rest arm, the
+        # servo housings and the gripper -- the same figure the
+        # dossier's robot drawing shows, at the sheet's scale.
+        outline = robot_outline_
         for cx, cz, w, h, _kind in outline["rects"]:
             out.append(
                 f'<rect x="{px(cx * 1000.0 - w * 500.0):.1f}" '
@@ -395,6 +579,30 @@ def _projection_svg(
                 f'width="{max(w * 1000.0 * scale, 2):.1f}" '
                 f'height="{max(h * 1000.0 * scale, 2):.1f}" fill="none" '
                 f'stroke="#8a929a" stroke-width="1.6"/>'
+            )
+        bx, bz, bw, bh = outline["battery"]
+        out.append(
+            f'<rect x="{px(bx * 1000.0 - bw * 500.0):.1f}" '
+            f'y="{py(bz * 1000.0 + bh * 500.0):.1f}" '
+            f'width="{max(bw * 1000.0 * scale, 2):.1f}" '
+            f'height="{max(bh * 1000.0 * scale, 2):.1f}" fill="#2e7d32" '
+            f'stroke="#2e7d32" stroke-width="1"/>'
+        )
+        for pcx, pcz, pw, ph in outline["pads"]:
+            out.append(
+                f'<rect x="{px(pcx * 1000.0 - pw * 500.0):.1f}" '
+                f'y="{py(pcz * 1000.0 + ph * 500.0):.1f}" '
+                f'width="{max(pw * 1000.0 * scale, 2):.1f}" '
+                f'height="{max(ph * 1000.0 * scale, 2):.1f}" fill="none" '
+                f'stroke="#8a929a" stroke-width="1.6"/>'
+            )
+        for x1, z1, x2, z2, radius in outline["arm_segments"]:
+            out.append(
+                f'<line x1="{px(x1 * 1000.0):.1f}" y1="{py(z1 * 1000.0):.1f}" '
+                f'x2="{px(x2 * 1000.0):.1f}" y2="{py(z2 * 1000.0):.1f}" '
+                f'stroke="#8a929a" '
+                f'stroke-width="{max(2 * radius * 1000.0 * scale, 2):.1f}" '
+                f'stroke-linecap="round"/>'
             )
         points = " ".join(
             f"{px(x * 1000.0):.1f},{py(z * 1000.0):.1f}"
@@ -404,6 +612,37 @@ def _projection_svg(
             f'<polyline points="{points}" fill="none" stroke="#00E5FF" '
             f'stroke-width="2"/>'
         )
+        rest_points = " ".join(
+            f"{px(x * 1000.0):.1f},{py(z * 1000.0):.1f}"
+            for x, z in outline["rest_arm"]
+        )
+        out.append(
+            f'<polyline points="{rest_points}" fill="none" stroke="#4a5158" '
+            f'stroke-width="2"/>'
+        )
+        for scx, scz, size, _kind in outline["servo_rects"]:
+            out.append(
+                f'<rect x="{px(scx * 1000.0 - size * 500.0):.1f}" '
+                f'y="{py(scz * 1000.0 + size * 500.0):.1f}" '
+                f'width="{max(size * 1000.0 * scale, 2):.1f}" '
+                f'height="{max(size * 1000.0 * scale, 2):.1f}" '
+                f'fill="#4a5158" stroke="#4a5158" stroke-width="1"/>'
+            )
+        for run in outline["cable"]:
+            cable_points = " ".join(
+                f"{px(x * 1000.0):.1f},{py(z * 1000.0):.1f}"
+                for x, z in run
+            )
+            out.append(
+                f'<polyline points="{cable_points}" fill="none" '
+                f'stroke="#6b7580" stroke-width="1.5"/>'
+            )
+        for (x1, z1), (x2, z2) in outline["gripper"]:
+            out.append(
+                f'<line x1="{px(x1 * 1000.0):.1f}" y1="{py(z1 * 1000.0):.1f}" '
+                f'x2="{px(x2 * 1000.0):.1f}" y2="{py(z2 * 1000.0):.1f}" '
+                f'stroke="#d94d33" stroke-width="2"/>'
+            )
     out.append(
         f'<text x="8" y="16" fill="#7A838D" font-size="11">'
         f'{_esc(projection.upper())} VIEW — AS DESIGNED</text>'
@@ -437,10 +676,17 @@ def _internals_svg(
         params, end_effector=end_effector,
         include_suspended_load=include_suspended_load,
     )
-    width, height = 860.0, 460.0
+    width, height = 860.0, 520.0
     label_w = 250.0
     # (name, centre, size) for every drawn item: the exploded
-    # machine parts, then the apparatus at its working place.
+    # machine parts, then the apparatus at its working place,
+    # then the robot teacher's own internals -- deck, battery,
+    # drive motors, pedestal, torso, controller and the joint
+    # servos -- at their working places, so the internals view
+    # shows the machine that moves the apparatus, not only the
+    # gantry. The robot's arm segments and prongs are left
+    # out: they move with the demo, and the internals view is
+    # the machine at rest.
     items: list[tuple[str, tuple, tuple]] = [
         (pl.name, pl.exploded_center_mm, pl.size_mm) for pl in parts
     ]
@@ -460,11 +706,76 @@ def _internals_svg(
                     isinstance(v, (int, float))
                     for v in list(size) + list(position)
                 )
+                # A diagonal derived segment (the optics ray
+                # lines) cannot be drawn as an axis-aligned rect:
+                # it would read as a solid bar on the paper.
+                # The axis-aligned derived details (tap, meniscus,
+                # water surfaces, pin heads) draw normally.
+                or (part.get("from_mm") is not None
+                    and part.get("to_mm") is not None)
             ):
                 continue
             items.append(
                 (str(name), tuple(position), tuple(size))
             )
+    from .robot_model import robot_parts_3d
+    from .visuals import (
+        robot_layout,
+        robot_state_default,
+    )
+
+    _robot_internals = (
+        "Base deck", "Battery",
+        "Drive motor, left", "Drive motor, right",
+        "Pedestal column", "Torso", "Robot controller",
+        "Shoulder servo", "Elbow servo", "Wrist servo",
+        "Gripper servo", "Head",
+    )
+    for part in robot_parts_3d(
+        robot_layout(params), robot_state_default(params)
+    ):
+        bare = str(part.get("name", "")).removeprefix("Robot — ")
+        if bare not in _robot_internals:
+            continue
+        size = part.get("size_mm")
+        position = part.get("position_mm")
+        if (
+            not isinstance(size, (list, tuple)) or len(size) != 3
+            or not isinstance(position, (list, tuple))
+            or len(position) != 3
+            or not all(
+                isinstance(v, (int, float))
+                for v in list(size) + list(position)
+            )
+        ):
+            continue
+        # The drawn size is the X-by-Z extent, not the raw
+        # size tuple: a cylinder's size is (diameter,
+        # diameter, length), and its length runs along its
+        # axis -- a drive motor on the Y axis is as tall as
+        # its diameter, not as short as its length.
+        if part.get("shape") == "cylinder" and part.get("axis"):
+            diameter, _d, length = (float(v) for v in size)
+            ax, _ay, az = (float(v) for v in part["axis"])
+            x_extent = (
+                diameter * math.sqrt(max(0.0, 1.0 - ax * ax))
+                + length * abs(ax)
+            )
+            z_extent = (
+                diameter * math.sqrt(max(0.0, 1.0 - az * az))
+                + length * abs(az)
+            )
+            size = (x_extent, float(size[1]), z_extent)
+        # The label reads "ROBOT — <name>": the controller's
+        # own name already starts with "Robot", so it keeps
+        # just that instead of doubling the prefix.
+        label_name = (
+            bare if bare.startswith("Robot")
+            else f"Robot — {bare}"
+        )
+        items.append(
+            (label_name, tuple(position), tuple(size))
+        )
     xs = [c[0] - s[0] / 2 for _n, c, s in items]
     xs += [c[0] + s[0] / 2 for _n, c, s in items]
     zs = [c[2] - s[2] / 2 for _n, c, s in items]
@@ -499,8 +810,44 @@ def _internals_svg(
             f'height="{max(sh * scale, 2):.1f}" fill="none" '
             f'stroke="{colour}" stroke-width="1.6"/>'
         )
+    # The labels, in a column to the right of the drawing:
+    # one row each, sorted top to bottom by the part's own
+    # height, staggered so no two rows share a line, clamped
+    # inside the canvas -- two parts at the same height used
+    # to print on top of each other ("07 UPRIGHT BRACKET"
+    # over "11 SLOTTED MASSES"), and the foot's label ran off
+    # the bottom. Each label carries a leader line back to
+    # its part's right edge, in the part's colour.
+    label_x = px(max_x) + 10
+    row_gap = 13.0
+    rows = sorted(
+        ((py(centre[2]), i, name) for i, (name, centre, _s) in enumerate(items)),
+        key=lambda row: row[0],
+    )
+    placed: list[float] = []
+    for natural_y, _i, _name in rows:
+        y = natural_y + 4.0
+        if placed:
+            y = max(y, placed[-1] + row_gap)
+        placed.append(y)
+    if placed and placed[-1] > height - 8:
+        shift = placed[-1] - (height - 8)
+        placed = [max(20.0, y - shift) for y in placed]
+    placed_y = {
+        i: y for (_natural, i, _name), y in zip(rows, placed)
+    }
+    for i, (name, centre, size) in enumerate(items):
+        cx, _cy, cz = centre
+        sw, _sd, _sh = size
+        colour = _PART_COLOURS[i % len(_PART_COLOURS)]
+        label_y = placed_y[i]
         out.append(
-            f'<text x="{px(max_x) + 10:.1f}" y="{py(cz) + 4:.1f}" '
+            f'<line x1="{px(cx + sw / 2):.1f}" y1="{py(cz):.1f}" '
+            f'x2="{label_x - 4:.1f}" y2="{label_y - 3:.1f}" '
+            f'stroke="{colour}" stroke-width="0.8"/>'
+        )
+        out.append(
+            f'<text x="{label_x:.1f}" y="{label_y:.1f}" '
             f'fill="#D7DDE3" font-size="11">'
             f'{i + 1:02d} {_esc(name.upper())}</text>'
         )
@@ -1737,7 +2084,11 @@ at this tier: {_money(plan.total_ngn)}.</p>
 <p class="meta">SIGN-OFF: {_esc(signoff)} · DESIGN FINGERPRINT {_esc((assessment.design_fingerprint or '')[:16])}</p>
 <table><thead><tr><th>HAZARD</th><th>SEVERITY / LIKELIHOOD</th><th>CONTROL</th></tr></thead>
 <tbody>{hazards_html}</tbody></table>
-{qnx_section_html()}
+{qnx_section_html(
+    params=params,
+    limits=_qnx_limits_from_specification(specification),
+    template_data=template_data,
+)}
 <h2>CONTROLLER CODE</h2>
 {code_summary}
 <h3>DESIGN PARAMETERS</h3>

@@ -41,7 +41,11 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from mimforge import blueprint, risk
-from mimforge.blueprint3d import scene_spec_from_params
+from mimforge.blueprint3d import (
+    _generated_axis_controls,
+    scene_spec_from_params,
+)
+from mimforge.generated_practical import build_generated_practical
 from mimforge.bom import TIERS, PartsDB, generate_bom
 from mimforge.delivery import (
     build_assessment,
@@ -640,16 +644,16 @@ def test_blueprint_bom_totals_differ_per_practical():
     titration = _full_build(
         proofgen.TITRATION_TEMPLATE, end_effector="servo_gate"
     )
-    assert "₦237,500" in hooke
-    assert "₦218,500" in moments
-    # ₦237,500, not ₦244,500, and ₦218,500, not ₦225,500:
+    assert "₦319,500" in hooke
+    assert "₦300,500" in moments
+    # ₦319,500, not ₦326,500, and ₦300,500, not ₦307,500:
     # the Hooke / moments BOMs no longer price the spool
     # drum (₦2,500) or the release servo (₦4,500) of a
     # pendulum release mechanism neither machine carries.
-    # ₦250,500, not ₦257,500: the servo-gate titration BOM no
+    # ₦332,500, not ₦339,500: the servo-gate titration BOM no
     # longer prices the spool drum (₦2,500) or the release
     # servo (₦4,500) it does not carry.
-    assert "₦250,500" in titration
+    assert "₦332,500" in titration
     assert "₦69,500" not in titration
 
 
@@ -698,7 +702,7 @@ def _generated_density_data():
 def test_density_and_optics_blueprints_carry_their_own_machine():
     density = _full_build(load_template_data("density"))
     # Tier totals: gantry (no spool) + apparatus + robot.
-    for total in ("₦259,500", "₦424,000", "₦772,500"):
+    for total in ("₦341,500", "₦547,000", "₦965,500"):
         assert total in density, total
     assert "clamp" in density  # manifest end effector
     assert "Spring balance" in density
@@ -710,7 +714,7 @@ def test_density_and_optics_blueprints_carry_their_own_machine():
     assert GENERATED_LABEL not in density
 
     optics = _full_build(load_template_data("optics"))
-    for total in ("₦220,100", "₦384,600", "₦733,100"):
+    for total in ("₦302,100", "₦507,600", "₦926,100"):
         assert total in optics, total
     assert "two_prong_gripper" in optics
     assert "Glass block" in optics
@@ -754,4 +758,231 @@ def test_generated_blueprint_is_labelled_teacher_confirm_everywhere():
     assert "Spool drum" not in doc
     assert "spool_radius" not in doc
     assert '"demo"' in doc
+
+
+def test_generated_blueprint_renders_materials_and_alignment():
+    """Gate 5f.6/5f.7: the practical's consumables reach the
+    blueprint's materials section (price to confirm, outside
+    the machine total), and the alignment record renders in
+    the verification section instead of living only in the
+    project. A library blueprint carries neither block."""
+    doc = _full_build(_generated_density_data())
+    assert (
+        "PRACTICAL MATERIALS — CONSUMABLES THE PRACTICAL "
+        "WORKS ON" in doc
+    )
+    assert ">water<" in doc
+    assert ">liquid L<" in doc
+    assert "Supplied per run — price to confirm" in doc
+    assert "ALIGNMENT — BUILT FROM THE VIDEO EVIDENCE" in doc
+    assert "ALIGNED ON RECOVERED EVIDENCE" in doc
+    assert "APPARATUS AND MATERIALS" in doc
+
+    library_doc = _full_build(load_template_data("density"))
+    assert "PRACTICAL MATERIALS" not in library_doc
+    assert "ALIGNMENT — BUILT FROM THE VIDEO EVIDENCE" not in library_doc
     assert "HOST-VERIFIED, ON-TARGET PENDING" in doc
+
+
+# ------------------------------------- stage labels, views, inspect (Fix B)
+
+
+def test_stage_carries_front_side_top_buttons_and_inspect_readout():
+    doc = _build()
+    for button_id in ("btn-front", "btn-side", "btn-top"):
+        assert f'id="{button_id}"' in doc
+    assert 'id="inspect-readout"' in doc
+    # The script wires the three fixed views and the
+    # click-to-inspect raycast.
+    assert "setView(entry[1], entry[2], entry[3])" in doc
+    assert "THREE.Raycaster" in doc
+    assert "INSPECT — " in doc
+
+
+def test_stage_labels_and_chest_screen_are_in_the_script():
+    doc = _build()
+    # One sprite per named part, above the part; sprites never
+    # intercept clicks.
+    assert "THREE.Sprite" in doc
+    assert "sprite.raycast = function () {}" in doc
+    assert "Robot — Stabiliser pad, front left" in doc
+    # The chest panel carries a live screen mirroring the demo
+    # readouts, drawn on a canvas texture.
+    assert "drawChestScreen" in doc
+    assert "THREE.CanvasTexture" in doc
+    assert "Robot — Chest panel" in doc
+
+
+def test_demo_arm_moves_the_joint_servos():
+    # The elbow servo rides the solved elbow; the wrist and
+    # gripper servos ride the solved hand, with the palm and
+    # prongs -- the demo must move the servos with the arm,
+    # not leave them floating at the base pose.
+    doc = _build()
+    assert "Robot — Elbow servo" in doc
+    assert "elbowServo.position.set(solved.elbow[0]" in doc
+    assert "Robot — Wrist servo" in doc
+    assert "Robot — Gripper servo" in doc
+
+
+def test_stage_script_uses_the_spec_camera_target():
+    doc = _build()
+    assert "spec.camera_target_mm" in doc
+    assert "spec.grid_centre_mm" in doc
+
+
+def test_blueprint_numbers_the_specification_section_03():
+    html = _build()
+    assert (
+        '<span class="secno">03</span>SPECIFICATION' in html
+    ), "spec section must be numbered 03 in the blueprint"
+    # ...while the dossier's own document keeps no numbering.
+    from mimforge.dossier import build_dossier_html
+
+    from mimforge.bom import TIERS, PartsDB, generate_bom
+    from mimforge.design import build_gantry
+
+    part_ids = build_gantry(PARAMS).part_ids
+    dossier_html = build_dossier_html(
+        project_title="Pendulum Bench",
+        template_data=TEMPLATE,
+        params=PARAMS,
+        tier_boms={
+            tier: generate_bom(PartsDB(), tier, part_ids)
+            for tier in TIERS
+        },
+        assessment=_signed_assessment(),
+        code=generate_checked_code(TEMPLATE, PARAMS),
+        images={},
+    )
+    assert '<span class="secno">03</span>' not in dossier_html
+
+
+def test_demo_script_renders_finishes_cables_gearboxes_and_pads():
+    from mimforge.blueprint import _SCENE_SCRIPT
+
+    # The realism wave's script plumbing: surface finishes
+    # by part, the servo-lead cables re-solved with the arm,
+    # the gearboxes riding their joints, and the gripper's
+    # rubber pads as children of the prongs.
+    assert "finishes = { metal: [0.7, 0.35]" in _SCENE_SCRIPT
+    assert "finishes[part.finish]" in _SCENE_SCRIPT
+    assert "cableMeshes" in _SCENE_SCRIPT
+    assert "moveCable(cableMeshes['Robot — Cable, upper arm']" in _SCENE_SCRIPT
+    assert "moveCable(cableMeshes['Robot — Cable, forearm']" in _SCENE_SCRIPT
+    assert "userData.cableOffset" in _SCENE_SCRIPT
+    assert "userData.jointOffset" in _SCENE_SCRIPT
+    assert "meshByName['Robot — Gearbox, elbow']" in _SCENE_SCRIPT
+    assert "meshByName['Robot — Gearbox, wrist']" in _SCENE_SCRIPT
+    assert "Gripper prong, left" in _SCENE_SCRIPT
+    assert "new THREE.BoxGeometry(size[0] * 0.9, 4, 12)" in _SCENE_SCRIPT
+
+
+# ------------------------------------------------------- integration wave
+# (generated-practical notes render; inspector axes uncapped)
+
+
+def _method_section(doc):
+    """The METHOD block of a blueprint document, on its own:
+    the procedure section, up to the next heading."""
+    match = re.search(
+        r"METHOD — THE STEPS THE MACHINE PERFORMS(.*?)<h3>",
+        doc,
+        flags=re.DOTALL,
+    )
+    assert match is not None
+    return match.group(1)
+
+
+def test_generated_blueprint_renders_technique_and_presentation_notes():
+    """GAP 3d: step technique notes render in the procedure
+    section, and presentation notes render as labelled notes
+    -- never as procedure steps."""
+    payload = {
+        "practical_title": "Making tea",
+        "apparatus": [{"name": "kettle"}, {"name": "knife"}],
+        "procedure_steps": [
+            {
+                "title": "Cut the lemon",
+                "detail": "Cut the lemon with the knife using the "
+                          "claw grip.",
+                "action": "grasp",
+                "technique_notes": [
+                    "Use the claw grip when cutting."
+                ],
+            },
+            {
+                "title": "Show the voltmeter",
+                "detail": "Show the voltmeter to the class.",
+                "action": "read",
+            },
+            {
+                "title": "Boil the water",
+                "detail": "Boil the water in the kettle.",
+                "action": "heat",
+            },
+        ],
+        "technique_notes": [
+            "Count a square only if half or more is inside."
+        ],
+    }
+    result = build_generated_practical(payload)
+    assert result.status == "ok", result.reasons
+    doc = _full_build(result.template_data)
+    method = _method_section(doc)
+    # The step's own technique note, and the top-level note
+    # the builder carried onto the first step, both render
+    # with their step in the procedure section.
+    assert "Use the claw grip when cutting." in method
+    assert "Count a square only if half or more is inside." in method
+    # The show/explain step is a presentation note: it is in
+    # the document, labelled as not a procedure step, and it
+    # is not in the method's procedure list.
+    assert "PRESENTATION NOTES — NOT PROCEDURE STEPS" in doc
+    assert "Show the voltmeter" in doc
+    method_list = re.search(
+        r"<ol>(.*?)</ol>", method, flags=re.DOTALL
+    ).group(1)
+    assert "Show the voltmeter" not in method_list
+
+
+def test_generated_inspector_controls_are_uncapped():
+    """GAP 3e (pattern 9): the inspector panel no longer caps
+    at 3 controls -- 5 recovered variation axes in, 5
+    controls out."""
+    template_data = {
+        "generated_practical": {
+            "variation_axes": [
+                {
+                    "name": f"axis {i}",
+                    "unit": "g",
+                    "values": [10 * i, 20 * i],
+                }
+                for i in range(1, 6)
+            ],
+        },
+    }
+    controls = _generated_axis_controls(template_data)
+    assert len(controls) == 5
+    assert [c["label"] for c in controls] == [
+        f"axis {i} (teacher to confirm)" for i in range(1, 6)
+    ]
+
+
+def test_generated_inspector_shows_every_recovered_value():
+    """GAP 3e (s73): the readings top-up is uncapped too --
+    all 11 recovered counts appear as settings, not the
+    first 8."""
+    template_data = {
+        "generated_practical": {"variation_axes": []},
+        "observation_spec": {
+            "columns": [
+                {"key": "count", "label": "count", "unit": ""}
+            ],
+            "rows": [{"count": n} for n in range(5, 16)],
+        },
+    }
+    controls = _generated_axis_controls(template_data)
+    assert len(controls) == 1
+    assert len(controls[0]["options"]) == 11
+    assert controls[0]["options"][-1]["label"] == "15"

@@ -1,0 +1,430 @@
+{
+ "template_id": "waec-chemistry-electrolysis-copper-sulfate",
+ "platform_id": "bench_gantry",
+ "practical": {
+  "id": "electrolysis-copper-sulfate",
+  "title": "Electrolysis of copper(II) sulfate solution using copper electrodes",
+  "subject": "Chemistry",
+  "syllabus_refs": [
+   "WAEC Chemistry syllabus: electrolysis - preferential discharge and mass changes at the electrodes - as listed in third-party-hosted copies of the WAEC syllabus; NOT yet confirmed against the official waecnigeria.org PDF or a serving WAEC teacher (see docs/TEACHER_VALIDATION.md)."
+  ],
+  "apparatus": [
+   {
+    "name": "electrolytic cell (beaker)",
+    "quantity": 1,
+    "specification": "250 cm3 glass beaker"
+   },
+   {
+    "name": "copper(II) sulfate solution",
+    "quantity": 1,
+    "specification": "1.0 mol/dm3"
+   },
+   {
+    "name": "copper anode",
+    "quantity": 1,
+    "specification": "copper rod, the positive electrode"
+   },
+   {
+    "name": "copper cathode",
+    "quantity": 1,
+    "specification": "copper rod, the negative electrode, cleaned and weighed before use"
+   },
+   {
+    "name": "DC power supply",
+    "quantity": 1,
+    "specification": "0-12 V, with ammeter and rheostat"
+   },
+   {
+    "name": "connecting leads with crocodile clips",
+    "quantity": 4
+   },
+   {
+    "name": "balance",
+    "quantity": 1,
+    "specification": "to 0.01 g"
+   },
+   {
+    "name": "stop clock",
+    "quantity": 1
+   }
+  ],
+  "hazard_profile": {
+   "hazards": [
+    "low-voltage DC only - mains must never reach the cell",
+    "copper(II) sulfate is harmful - wash splashes off skin",
+    "wet hands near electrical connections"
+   ],
+   "notes": "Low-voltage electrochemistry. Electrical interlock set only; current capped by the safety limits.",
+   "severity": "medium"
+  },
+  "outcome_spec": "Mass gained by the cathode within +/-5% of the value predicted by Faraday's first law for the charge passed."
+ },
+ "steps": [
+  {
+   "id": "setup",
+   "order": 1,
+   "title": "Set up the cell",
+   "apparatus_refs": [
+    "electrolytic cell (beaker)",
+    "copper(II) sulfate solution"
+   ],
+   "motion_primitives": [
+    {
+     "type": "translate"
+    },
+    {
+     "type": "hold"
+    }
+   ],
+   "narration": "Fill the cell about two-thirds with the copper(II) sulfate solution and stand it under the carriage.",
+   "expected_observation": "Solution is blue; cell centred at the working point.",
+   "check_question": "Which ions are present in the solution?",
+   "safety_notes": [
+    "Keep the power supply switched off while the circuit is assembled."
+   ]
+  },
+  {
+   "id": "weigh-cathode",
+   "order": 2,
+   "title": "Clean and weigh the cathode",
+   "apparatus_refs": [
+    "copper cathode",
+    "balance"
+   ],
+   "motion_primitives": [
+    {
+     "type": "grasp"
+    },
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "Clean the cathode rod, dry it, and record its mass before electrolysis.",
+   "expected_observation": "Initial cathode mass recorded to 0.01 g.",
+   "check_question": "Why must the cathode be clean and dry before weighing?",
+   "safety_notes": []
+  },
+  {
+   "id": "assemble",
+   "order": 3,
+   "title": "Mount the electrodes and connect the circuit",
+   "apparatus_refs": [
+    "copper anode",
+    "copper cathode",
+    "DC power supply",
+    "connecting leads with crocodile clips"
+   ],
+   "motion_primitives": [
+    {
+     "type": "translate"
+    },
+    {
+     "type": "hold"
+    }
+   ],
+   "narration": "Lower the cathode into the cell at the working point and fix the anode beside it, not touching. Connect the cathode to the negative terminal and the anode to the positive terminal.",
+   "expected_observation": "Electrodes parallel, immersed, not touching; polarity correct.",
+   "check_question": "To which terminal is the cathode connected, and why?",
+   "safety_notes": [
+    "Check polarity before switching on - reversed leads plate the wrong electrode."
+   ]
+  },
+  {
+   "id": "switch-on",
+   "order": 4,
+   "title": "Switch on and set the current",
+   "apparatus_refs": [
+    "DC power supply",
+    "stop clock"
+   ],
+   "motion_primitives": [
+    {
+     "type": "hold"
+    },
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "Switch on, adjust the rheostat to a steady 0.50 A, and start the clock.",
+   "expected_observation": "Ammeter steady at 0.50 A; timing started.",
+   "check_question": "Why is a steady current essential for the calculation?",
+   "safety_notes": []
+  },
+  {
+   "id": "run",
+   "order": 5,
+   "title": "Electrolyse for 30 minutes",
+   "apparatus_refs": [
+    "electrolytic cell (beaker)",
+    "copper anode",
+    "copper cathode"
+   ],
+   "motion_primitives": [
+    {
+     "type": "hold"
+    },
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "Hold the electrodes in place for 30 minutes, keeping the current steady. A pink coat of copper forms on the cathode; the anode slowly thins.",
+   "expected_observation": "Pink copper deposit on the cathode; blue colour of the solution unchanged.",
+   "check_question": "Why does the blue colour stay the same with copper electrodes?",
+   "safety_notes": []
+  },
+  {
+   "id": "switch-off",
+   "order": 6,
+   "title": "Switch off and remove the cathode",
+   "apparatus_refs": [
+    "DC power supply",
+    "copper cathode"
+   ],
+   "motion_primitives": [
+    {
+     "type": "hold"
+    },
+    {
+     "type": "grasp"
+    }
+   ],
+   "narration": "Stop the clock and switch off at exactly 30 minutes, then lift the cathode out without knocking the deposit off.",
+   "expected_observation": "Run time recorded; deposit intact on the cathode.",
+   "check_question": "Why must the deposit not be rubbed?",
+   "safety_notes": []
+  },
+  {
+   "id": "reweigh",
+   "order": 7,
+   "title": "Dry and reweigh the cathode",
+   "apparatus_refs": [
+    "copper cathode",
+    "balance"
+   ],
+   "motion_primitives": [
+    {
+     "type": "grasp"
+    },
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "Rinse the cathode gently, dry it, and record its new mass.",
+   "expected_observation": "Final cathode mass recorded; mass has increased.",
+   "check_question": "Where did the extra mass come from?",
+   "safety_notes": []
+  },
+  {
+   "id": "tabulate",
+   "order": 8,
+   "title": "Tabulate the results",
+   "apparatus_refs": [
+    "balance",
+    "stop clock"
+   ],
+   "motion_primitives": [
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "Record the current, the time, and the initial and final cathode masses in the table.",
+   "expected_observation": "Table complete; mass gain calculated.",
+   "check_question": "How is the charge passed calculated?",
+   "safety_notes": []
+  },
+  {
+   "id": "calculate",
+   "order": 9,
+   "title": "Test Faraday's first law",
+   "apparatus_refs": [
+    "copper cathode"
+   ],
+   "motion_primitives": [
+    {
+     "type": "read"
+    }
+   ],
+   "narration": "Calculate the charge passed and the mass of copper it should deposit, and compare with the measured gain.",
+   "expected_observation": "Measured gain within +/-5% of the predicted mass.",
+   "check_question": "State Faraday's first law of electrolysis.",
+   "safety_notes": []
+  }
+ ],
+ "observation_spec": {
+  "kind": "table",
+  "columns": [
+   {
+    "key": "quantity",
+    "label": "Quantity",
+    "precision": 2,
+    "unit": ""
+   },
+   {
+    "key": "value",
+    "label": "Value",
+    "precision": 2,
+    "unit": ""
+   }
+  ],
+  "rows": [
+   {
+    "quantity": "Current I (A)",
+    "value": 0.5
+   },
+   {
+    "quantity": "Time t (s)",
+    "value": 1800
+   },
+   {
+    "quantity": "Initial cathode mass (g)",
+    "value": 12.44
+   },
+   {
+    "quantity": "Final cathode mass (g)",
+    "value": 12.73
+   }
+  ],
+  "derived_quantities": [
+   "Q = I x t",
+   "mass of Cu = M x Q / (n x F), M = 63.5, n = 2, F = 96485 C/mol"
+  ],
+  "precision_notes": "Balance to +/-0.01 g; current held steady and re-checked during the run. No graph; the result is the comparison of measured and predicted mass.",
+  "tolerance": {
+   "band_percent": 5.0,
+   "expected_value": 0.296,
+   "target_band_percent": 3.0
+  },
+  "worked_result": {
+   "derived_constant": 0.29,
+   "derived_constant_unit": "g",
+   "slope": 900,
+   "slope_unit": "C"
+  }
+ },
+ "discrepancy_checks": [
+  {
+   "id": "loose-deposit",
+   "detects": "Deposit flakes off before the final weighing",
+   "diagnosis": "Lower the current density and handle the cathode by its edge only."
+  },
+  {
+   "id": "reversed-polarity",
+   "detects": "The anode gains mass instead of the cathode",
+   "diagnosis": "Leads reversed - the cathode must go to the negative terminal."
+  },
+  {
+   "id": "drifting-current",
+   "detects": "Current drifts during the run",
+   "diagnosis": "Re-adjust the rheostat; the charge is the current-time product, so drift falsifies it."
+  }
+ ],
+ "machine_design_hint": {
+  "platform_id": "bench_gantry",
+  "description": "Gantry carriage lowers the cathode into the cell on its clamp and holds it at the working point for the timed run; the anode stands fixed in the cell; the controller holds the current steady and times the run under the safety cap.",
+  "control_panel": [
+   "current control",
+   "run timer",
+   "readings table",
+   "stop"
+  ],
+  "bom_tiers": [
+   {
+    "tier": "prototype",
+    "description": "Plywood/MDF frame, hand-lowered electrode clamp, bench power supply with a student-read ammeter, Arduino-class timer."
+   },
+   {
+    "tier": "professional",
+    "description": "Aluminium extrusion gantry, motorised cathode clamp with timed immersion, regulated DC supply with current logging, enclosed E-stop panel."
+   },
+   {
+    "tier": "industrial",
+    "description": "Enclosed gantry, dual-cell station with automatic electrode weighing before and after, programmable current profile, dedicated controller."
+   }
+  ]
+ },
+ "precautions": [
+  "The power supply was switched off while the circuit was being assembled.",
+  "The electrodes were kept from touching each other in the cell.",
+  "The cathode deposit was not rubbed during rinsing and drying."
+ ],
+ "tracking": {
+  "name": "cathode-deposit",
+  "bgr_low": [
+   30,
+   60,
+   110
+  ],
+  "bgr_high": [
+   90,
+   140,
+   200
+  ],
+  "min_pixels": 20
+ },
+ "scene_props": [
+  {
+   "name": "Electrolytic cell",
+   "shape": "box",
+   "size_mm": [
+    200,
+    160,
+    150
+   ],
+   "colour": "#7fb7c9",
+   "at": "bench",
+   "offset_mm": [
+    0,
+    0,
+    75
+   ]
+  },
+  {
+   "name": "Anode (+)",
+   "shape": "cylinder",
+   "size_mm": [
+    16,
+    16,
+    300
+   ],
+   "colour": "#b87333",
+   "at": "working_point",
+   "offset_mm": [
+    -70,
+    0,
+    -120
+   ]
+  },
+  {
+   "name": "Cathode (-)",
+   "shape": "cylinder",
+   "size_mm": [
+    16,
+    16,
+    300
+   ],
+   "colour": "#d08a4a",
+   "at": "working_point",
+   "offset_mm": [
+    0,
+    0,
+    -120
+   ]
+  },
+  {
+   "name": "DC power supply",
+   "shape": "box",
+   "size_mm": [
+    120,
+    90,
+    60
+   ],
+   "colour": "#23262c",
+   "at": "bench",
+   "offset_mm": [
+    185,
+    -30,
+    30
+   ]
+  }
+ ]
+}

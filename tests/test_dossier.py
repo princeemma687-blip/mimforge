@@ -302,3 +302,71 @@ def test_generated_dossier_carries_the_label():
     assert doc.count(GENERATED_LABEL) >= 2
     assert "HOST-VERIFIED, ON-TARGET PENDING" in doc
     assert "Spool drum" not in doc
+
+
+def test_robot_outline_svg_labels_the_parts():
+    svg = dossier.robot_outline_svg(PARAMS)
+    for label in ("HEAD", "GEARBOX", "PANEL", "BATTERY", "PAD", "GRIPPER"):
+        assert label in svg, label
+    # The battery is drawn green, the gearboxes dark steel,
+    # the arm thick -- the figure is a machine, not a stick figure.
+    assert "#2e7d32" in svg
+    assert "#4a5158" in svg
+    # Still exactly eight circles: no new <circle> crept in.
+    assert svg.count("<circle") == 8
+
+
+def test_side_projection_draws_the_robot_profile():
+    svg = dossier._projection_svg(PARAMS, "side")
+    assert "SIDE VIEW" in svg
+    # The robot's pads and battery reach the side drawing:
+    # the profile is not the gantry alone.
+    assert "#2e7d32" in svg
+    assert "#4a5158" in svg
+
+
+def test_internals_labels_never_overlap_and_stay_on_canvas():
+    import re
+
+    svg = dossier._internals_svg(PARAMS)
+    ys = sorted(
+        float(y)
+        for y in re.findall(
+            r'<text x="[\d.]+" y="([\d.]+)" fill="#D7DDE3"', svg
+        )
+    )
+    assert len(ys) >= 20
+    assert all(b - a >= 12.0 for a, b in zip(ys, ys[1:])), ys
+    assert max(ys) <= 512.0
+    # Every label carries a leader line back to its part.
+    assert svg.count("<line") == len(ys)
+    # The robot's own internals are in the drawing.
+    for name in (
+        "ROBOT — BATTERY", "ROBOT — BASE DECK",
+        "ROBOT — DRIVE MOTOR, LEFT", "ROBOT — TORSO",
+        "ROBOT CONTROLLER", "ROBOT — SHOULDER SERVO",
+    ):
+        assert name in svg, name
+
+
+def test_internals_lists_derived_details_but_not_the_ray_lines():
+    from mimforge.blueprint3d import scene_spec_from_params
+
+    template = load_template_data("optics")
+    spec = scene_spec_from_params(
+        PARAMS,
+        scene_props=template.get("scene_props"),
+        template_data=template,
+    )
+    svg = dossier._internals_svg(
+        PARAMS, apparatus=spec.get("apparatus_parts", [])
+    )
+    # The axis-aligned derived details are real parts and are
+    # listed: the pin heads, the water surfaces, the tap.
+    assert "OPTICAL PIN P1 HEAD" in svg
+    assert "OPTICAL PIN P4 HEAD" in svg
+    # The diagonal ray lines cannot be drawn as rects, so they
+    # are left out rather than drawn as solid bars on the paper.
+    assert "INCIDENT RAY" not in svg
+    assert "REFRACTED RAY" not in svg
+    assert "EMERGENT RAY" not in svg

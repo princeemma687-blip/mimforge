@@ -199,3 +199,175 @@ def test_content_hash_ignores_empty_record_buckets(tmp_path):
     project.save()
     reopened = open_project(tmp_path, "demo-project")
     assert reopened.content_hash() == before
+
+
+# ------------------------------------------- function sweep D2/D3 (2026-12-11)
+
+
+def test_copy_project_duplicates_content_with_new_identity(tmp_path):
+    """D2: a copy carries identical content (records, media,
+    packages) under a fresh identity -- new id, new manifest,
+    new content hash, new database seal -- and reopens cleanly
+    under its own seal; the source is untouched."""
+    import json
+
+    from mimforge.projects import copy_project
+
+    source = create_project(tmp_path, "orig", "Same title")
+    source.put_record("practical", "p1", {"title": "First practical"})
+    source.put_record("draft", "current", {"steps": [1, 2, 3]})
+    source.add_media("clip.bin", b"fake-video-bytes")
+    (tmp_path / "orig" / "packages").mkdir(exist_ok=True)
+    (tmp_path / "orig" / "packages" / "notes.txt").write_text(
+        "handout", encoding="utf-8"
+    )
+    source.save()
+    source_manifest = json.loads(
+        (tmp_path / "orig" / "manifest.json").read_text(encoding="utf-8")
+    )
+
+    duplicated = copy_project(tmp_path, "orig", "orig-copy")
+
+    assert duplicated.project_id == "orig-copy"
+    assert duplicated.title == "Same title"
+    assert list_projects(tmp_path) == ["orig", "orig-copy"]
+    assert duplicated.get_record("practical", "p1") == {
+        "title": "First practical"
+    }
+    assert duplicated.get_record("draft", "current") == {"steps": [1, 2, 3]}
+    assert duplicated.read_media("clip.bin") == b"fake-video-bytes"
+    assert (tmp_path / "orig-copy" / "packages" / "notes.txt").read_text(
+        encoding="utf-8"
+    ) == "handout"
+    copy_manifest = json.loads(
+        (tmp_path / "orig-copy" / "manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert copy_manifest["project_id"] == "orig-copy"
+    assert copy_manifest["content_hash"] != source_manifest["content_hash"]
+    assert copy_manifest["db_sha256"] != source_manifest["db_sha256"]
+    # The copy reopens cleanly, and its seal still holds after a
+    # save -> reopen round trip.
+    reopened = open_project(tmp_path, "orig-copy")
+    assert reopened.verify() is True
+    assert reopened.save() == reopened.content_hash()
+    assert open_project(tmp_path, "orig-copy").content_hash() == (
+        reopened.content_hash()
+    )
+    # The source is untouched: same hash, still opens.
+    assert open_project(tmp_path, "orig").content_hash() == (
+        source.content_hash()
+    )
+
+
+def test_copy_project_refuses_missing_existing_and_unsafe_ids(tmp_path):
+    """D2: copying a missing project, copying onto an existing id,
+    copying onto the source's own id, or copying a project whose
+    seal is broken are all plain refusals -- never a partial
+    folder left behind."""
+    from mimforge.projects import IntegrityError, ProjectError, copy_project
+
+    create_project(tmp_path, "orig", "Original")
+    with pytest.raises(ProjectError):
+        copy_project(tmp_path, "ghost", "ghost-copy")
+    with pytest.raises(ProjectError):
+        copy_project(tmp_path, "orig", "orig")
+    create_project(tmp_path, "taken", "Taken")
+    with pytest.raises(ProjectError):
+        copy_project(tmp_path, "orig", "taken")
+    assert not (tmp_path / "ghost-copy").exists()
+    with pytest.raises(ProjectError):
+        copy_project(tmp_path, "../outside", "safe-copy")
+    assert not (tmp_path.parent / "outside").exists()
+
+    tampered = create_project(tmp_path, "tampered", "Tampered")
+    tampered.put_record("practical", "p1", {"title": "Original"})
+    tampered.save()
+    db = tmp_path / "tampered" / "project.db"
+    db.write_bytes(db.read_bytes().replace(b"Original", b"Modified"))
+    with pytest.raises(IntegrityError):
+        copy_project(tmp_path, "tampered", "tampered-copy")
+    assert not (tmp_path / "tampered-copy").exists()
+
+
+def test_delete_project_removes_folder_and_list_entry(tmp_path):
+    """D2: delete removes the folder and every file in it (records,
+    media, packages) and the id leaves the list; the other
+    projects are untouched."""
+    from mimforge.projects import delete_project
+
+    keep = create_project(tmp_path, "keep", "Keep me")
+    keep.put_record("note", "n1", {"text": "x"})
+    keep.save()
+    gone = create_project(tmp_path, "gone", "Delete me")
+    gone.add_media("clip.bin", b"fake-video-bytes")
+    (tmp_path / "gone" / "packages").mkdir(exist_ok=True)
+    (tmp_path / "gone" / "packages" / "notes.txt").write_text(
+        "handout", encoding="utf-8"
+    )
+    gone.save()
+    assert list_projects(tmp_path) == ["gone", "keep"]
+
+    delete_project(tmp_path, "gone")
+
+    assert list_projects(tmp_path) == ["keep"]
+    assert not (tmp_path / "gone").exists()
+    assert open_project(tmp_path, "keep").title == "Keep me"
+
+
+def test_delete_project_missing_is_a_plain_refusal(tmp_path):
+    """D2: deleting a project that is not there -- or deleting
+    the same project twice -- is a plain ProjectError, never a
+    raw filesystem error or a crash."""
+    from mimforge.projects import ProjectError, delete_project
+
+    create_project(tmp_path, "once", "Once")
+    delete_project(tmp_path, "once")
+    with pytest.raises(ProjectError):
+        delete_project(tmp_path, "once")
+    with pytest.raises(ProjectError):
+        delete_project(tmp_path, "never-existed")
+    with pytest.raises(ProjectError):
+        delete_project(tmp_path, "../outside")
+
+
+def test_trailing_garbage_appended_to_database_breaks_the_seal(tmp_path):
+    """D3: SQLite tolerates trailing garbage in project.db, so the
+    logical seal alone cannot see it -- the database-bytes seal
+    must: appending garbage refuses the open, and verify() answers
+    False, while the logical content is untouched."""
+    from mimforge.projects import IntegrityError
+
+    project = create_project(tmp_path, "demo-project", "Demo")
+    project.put_record("practical", "p1", {"title": "Original"})
+    project.save()
+    db_path = tmp_path / "demo-project" / "project.db"
+    with db_path.open("ab") as handle:
+        handle.write(b"\x00garbage-bytes-that-sqlite-ignores")
+    assert project.verify() is False
+    with pytest.raises(IntegrityError):
+        open_project(tmp_path, "demo-project")
+
+
+def test_project_saved_before_the_database_seal_still_opens(tmp_path):
+    """D3: backwards compatibility -- a manifest with no db_sha256
+    (a project saved before the database seal existed) still
+    opens and verifies on the logical seal alone; its next save
+    seals the database bytes too."""
+    import json
+
+    project = create_project(tmp_path, "legacy", "Legacy")
+    project.put_record("practical", "p1", {"title": "Original"})
+    project.save()
+    manifest_path = tmp_path / "legacy" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del manifest["db_sha256"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    reopened = open_project(tmp_path, "legacy")
+    assert reopened.verify() is True
+    reopened.save()
+    resealed = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert resealed["db_sha256"]
+    assert open_project(tmp_path, "legacy").verify() is True

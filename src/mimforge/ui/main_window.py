@@ -501,6 +501,29 @@ class SafetyPanel(QWidget):
             self.audit_label.setText(f"LOG: {entries[-1].detail}")
 
 
+class _AnalyseVideoRecorder:
+    """A stations-service delegate that remembers the
+    analyse-video result it returns. ``refine_with_worker``
+    keeps only ``result.analysis`` and drops
+    ``result.dropped``, so the caller needs the result itself
+    to carry the dropped count into the stored analysis and
+    the import line. Everything else delegates to the wrapped
+    service unchanged; a retry inside the refinement keeps the
+    LAST result, which is the one that decided the outcome."""
+
+    def __init__(self, service):
+        self._service = service
+        self.last_analyse_result = None
+
+    def analyse_video(self, *args, **kwargs):
+        result = self._service.analyse_video(*args, **kwargs)
+        self.last_analyse_result = result
+        return result
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_service"], name)
+
+
 class MainWindow(QMainWindow):
     """The Mimforge shell: nav rail + drafting canvas + status strip.
 
@@ -867,24 +890,23 @@ class MainWindow(QMainWindow):
     def _refresh_checker_ui(self) -> None:
         service = self.checker_service
         if not service.configured:
-            self.checker_button.setText("MUSE CHECK: NOT SET UP")
+            self.checker_button.setText("CHECK: NOT SET UP")
             self.checker_status_label.setText(
                 "NO ENDPOINT CONFIGURED — LOCAL RESULTS STAND"
             )
             return
         self.checker_button.setText(
-            "MUSE CHECK: ON" if service.enabled else "MUSE CHECK: OFF"
+            "CHECK: ON" if service.enabled else "CHECK: OFF"
         )
         self.checker_status_label.setText(
-            f"CHECKS TODAY: {service.calls_today} OF "
-            f"{service.daily_cap}"
+            f"CHECKS TODAY: {service.calls_today}"
         )
 
     def _toggle_checker(self) -> None:
         service = self.checker_service
         if not service.configured:
             self.statusBar().showMessage(
-                "MUSE CHECK IS NOT SET UP — NO ENDPOINT IS "
+                "CHECK IS NOT SET UP — NO ENDPOINT IS "
                 "CONFIGURED; LOCAL RESULTS STAND"
             )
             return
@@ -1014,7 +1036,7 @@ class MainWindow(QMainWindow):
             return f"{float(value):.0%}" if isinstance(value, (int, float)) else "—"
 
         segment = (
-            f"CLAUDE-ASSISTED: PERFORMER {_pct(performer)}, "
+            f"ASSISTED ANALYSIS: PERFORMER {_pct(performer)}, "
             f"ACTION {_pct(action)} (FROM SAMPLED FRAMES)"
         )
         dropped = assisted.get("dropped_count", 0)
@@ -1118,7 +1140,7 @@ class MainWindow(QMainWindow):
             )
         elif result.status == "not_set_up":
             panel.show_import_status(
-                "CLAUDE ANALYSIS: NOT SET UP — THE LOCAL RESULT STANDS"
+                "ASSISTED ANALYSIS: NOT SET UP — THE LOCAL RESULT STANDS"
             )
         else:
             panel.show_import_status(result.plain())
@@ -1143,7 +1165,7 @@ class MainWindow(QMainWindow):
     # the project, its video and its current template stand, and
     # nothing is built. In a library project the import stays
     # local; the same needful flow runs only on the explicit
-    # ASK MUSE TO BUILD FROM THIS VIDEO tap.
+    # BUILD FROM THIS VIDEO tap.
 
     def _is_from_video_project(self) -> bool:
         """Whether the open project was created from video, so
@@ -1226,19 +1248,47 @@ class MainWindow(QMainWindow):
     def _identification_evidence(
         demo, transcript_text, worker_apparatus=(), worker_sequence=""
     ):
+        """The identification evidence for a stored demonstration
+        record: the narration, the Worker's apparatus and
+        procedure summary, and the motion the import composed.
+        The motion is the track's own first: a recovered period
+        is "periodic"; a track that passed identity with no
+        period is "static" (positive static evidence -- the
+        thing followed is the expected object, holding still);
+        a track with no period and no such evidence is no
+        evidence either way, so the frame-difference signature
+        the import stored decides instead ("periodic" when the
+        frame differences repeat, "static" for a readable
+        non-repeating scene, "none" when nothing was measured).
+        """
         from ..identification import (
             IdentificationEvidence,
             motion_from_track,
         )
 
         periodic = (demo or {}).get("periodic") or None
+        identity = (demo or {}).get("track_identity") or {}
+        motion = motion_from_track(
+            (demo or {}).get("track"),
+            periodic,
+            static_evidence=bool(
+                (demo or {}).get("track") is not None
+                and isinstance(identity, dict)
+                and identity.get("passed")
+            ),
+        )
+        if motion == "none":
+            signature = (demo or {}).get("frame_motion_signature")
+            if (
+                isinstance(signature, dict)
+                and signature.get("motion") in ("periodic", "static")
+            ):
+                motion = signature["motion"]
         return IdentificationEvidence(
             transcript_text=transcript_text or "",
             worker_apparatus=tuple(worker_apparatus),
             worker_sequence=worker_sequence or "",
-            motion=motion_from_track(
-                (demo or {}).get("track"), periodic
-            ),
+            motion=motion,
             period_s=(
                 periodic.get("mean_period_s")
                 if isinstance(periodic, dict)
@@ -1397,16 +1447,23 @@ class MainWindow(QMainWindow):
         return draft, " · ".join(p for p in (segment, status) if p)
 
     def _apply_generated_template(
-        self, analysis_dict, design_dict, demo, transcript, segment=""
+        self, analysis_dict, design_dict, demo, transcript, segment="",
+        period_s=None, motion=None, correction=None,
     ):
         """Build the generated practical from the analysis (and
         the catalogue design, when the design station answered)
         and apply it, labelled, for teacher confirmation. A
-        refusal is plain and builds nothing."""
+        refusal is plain and builds nothing. ``period_s`` is a
+        period genuinely recovered from the video's tracked
+        motion and ``motion`` the import's motion signature: the
+        builder carries the period as a labelled teacher-confirm
+        reading (never a worked result) and records the explicit
+        NOT VERIFIED verification outcome."""
         from ..generated_practical import (
             GENERATED_LABEL,
             build_generated_practical,
         )
+        from ..muse_correction import correction_alignment_entry
         from ..templates import template_from_data
 
         record = dict(demo or {})
@@ -1415,6 +1472,13 @@ class MainWindow(QMainWindow):
             transcript_text=transcript.full_text,
             design=design_dict,
             source_name=str(record.get("source_name", "")),
+            period_s=period_s,
+            motion=motion,
+            correction=(
+                correction_alignment_entry(correction)
+                if isinstance(correction, dict)
+                else None
+            ),
         )
         if not result.ok or result.template_data is None:
             record["generated_refusal"] = {
@@ -1489,11 +1553,14 @@ class MainWindow(QMainWindow):
         the analyse station, score the library again, apply a
         HIGH known practical, or build the generated practical
         (design station first, when available, catalogue only).
-        Returns (draft_or_None, status, analyse_result_or_None).
-        Every failure is a plain cannot-tell and changes no
-        template."""
-        from ..identification import propose_template
-        from ..muse_stations import AnalyseVideoResult
+        Returns (draft_or_None, status, None). The online step
+        goes through the tested ``refine_with_worker`` path --
+        the local proposal is scored first and the Worker
+        refines it (one retry on "unavailable") -- never an
+        inline station call scored by hand here. Every failure
+        is a plain cannot-tell and changes no template."""
+        from ..identification import refine_with_worker
+        from ..muse_correction import offline_refusal_status
 
         if (
             local_proposal is not None
@@ -1518,22 +1585,63 @@ class MainWindow(QMainWindow):
             return None, self._cannot_tell_status(
                 "ONLINE ANALYSIS IS NOT SET UP ON THIS COMPUTER, "
                 "SO THE VIDEO CANNOT BE READ ONLINE — CONNECT IT "
-                "AND TAP 'ASK MUSE TO BUILD FROM THIS VIDEO'"
+                "AND TAP 'BUILD FROM THIS VIDEO'"
             ), None
         if path is None:
             return None, self._cannot_tell_status(
                 "THE VIDEO FILE IS NOT AVAILABLE TO READ — "
                 "ADD THE VIDEO AGAIN IN AUTHOR"
             ), None
-        try:
-            result = service.analyse_video(path)
-        except Exception:
-            result = AnalyseVideoResult(status="unavailable")
         record = dict(demo or {})
-        if result.status != "ok" or result.analysis is None:
-            record["muse_analysis_status"] = result.status
-            if result.analysis is not None:
-                record["muse_analysis"] = result.analysis.to_dict()
+        evidence = self._identification_evidence(
+            record, transcript.full_text
+        )
+        if evidence.motion == "none":
+            # No motion evidence was stored at import: measure
+            # the frame-difference signature now, so the third
+            # signal is not zeroed for want of a track.
+            try:
+                from ..perception import frame_motion_signature
+
+                signature = frame_motion_signature(path)
+            except Exception:
+                signature = None
+            if (
+                isinstance(signature, dict)
+                and signature.get("motion") in ("periodic", "static")
+            ):
+                record["frame_motion_signature"] = signature
+                evidence = self._identification_evidence(
+                    record, transcript.full_text
+                )
+        recorder = _AnalyseVideoRecorder(service)
+        proposal = refine_with_worker(
+            evidence,
+            video_path=path,
+            stations_service=recorder,
+        )
+        # ``refine_with_worker`` keeps only ``result.analysis``:
+        # carry the dropped count the station reported into the
+        # stored analysis, so the import line can say how much
+        # of the reply was unusable. The recorder holds the
+        # result the refinement actually answered with.
+        dropped = getattr(
+            recorder.last_analyse_result, "dropped", None
+        )
+        if (
+            isinstance(proposal.worker_analysis, dict)
+            and isinstance(dropped, dict)
+            and dropped
+        ):
+            proposal.worker_analysis = {
+                **proposal.worker_analysis,
+                "dropped": dict(dropped),
+            }
+        record["identification"] = proposal.to_dict()
+        if proposal.worker_status != "ok":
+            record["muse_analysis_status"] = proposal.worker_status
+            if proposal.worker_analysis is not None:
+                record["muse_analysis"] = proposal.worker_analysis
             self._store_demo_record(record)
             self.current_project.save()
             reasons = {
@@ -1542,14 +1650,10 @@ class MainWindow(QMainWindow):
                     "COMPUTER"
                 ),
                 "off": "ONLINE ANALYSIS IS SWITCHED OFF",
-                "capped": (
-                    "THE DAILY ONLINE-ANALYSIS LIMIT HAS BEEN "
-                    "REACHED"
-                ),
-                "unavailable": (
-                    "ONLINE ANALYSIS IS UNAVAILABLE — OFFLINE, "
-                    "OR THE SERVICE DID NOT ANSWER"
-                ),
+                # Offline: the upload path refuses honestly with
+                # a plain "needs a connection" status and stops
+                # -- no local substitute build.
+                "unavailable": offline_refusal_status(),
                 "invalid_response": (
                     "THE ONLINE ANALYSIS REPLY COULD NOT BE USED"
                 ),
@@ -1557,11 +1661,15 @@ class MainWindow(QMainWindow):
                     "NO FRAMES COULD BE SAMPLED FROM THE VIDEO"
                 ),
             }
-            if result.status == "unreadable":
+            if proposal.worker_status == "unreadable":
                 detail = ""
-                if result.analysis is not None:
+                readability = (proposal.worker_analysis or {}).get(
+                    "readability"
+                )
+                if isinstance(readability, dict):
                     detail = " ".join(
-                        result.analysis.readability.reasons
+                        str(reason)
+                        for reason in readability.get("reasons") or []
                     ).strip()
                 reason = (
                     "THE VIDEO COULD NOT BE READ CLEARLY ENOUGH "
@@ -1570,26 +1678,14 @@ class MainWindow(QMainWindow):
                 )
             else:
                 reason = reasons.get(
-                    result.status,
+                    proposal.worker_status,
                     "ONLINE ANALYSIS COULD NOT READ THE VIDEO",
                 )
-            return None, self._cannot_tell_status(reason), result
-        analysis = result.analysis
-        analysis_dict = analysis.to_dict()
+            return None, self._cannot_tell_status(reason), None
+        analysis_dict = proposal.worker_analysis or {}
         record["muse_analysis"] = analysis_dict
         record["muse_analysis_status"] = "ok"
-        segment = self._muse_analysis_segment(result)
-        proposal = propose_template(
-            self._identification_evidence(
-                record,
-                transcript.full_text,
-                worker_apparatus=tuple(
-                    item.name for item in analysis.apparatus
-                ),
-                worker_sequence=analysis.sequence,
-            )
-        )
-        record["identification"] = proposal.to_dict()
+        segment = self._muse_analysis_segment(analysis_dict)
         self._store_demo_record(record)
         self.current_project.save()
         if (
@@ -1600,7 +1696,25 @@ class MainWindow(QMainWindow):
             draft, status = self._apply_known_template(
                 proposal, record, transcript, segment=segment
             )
-            return draft, status, result
+            return draft, status, None
+        # The correction loop (generated path only -- the library
+        # path above is untouched): frames + transcript + the
+        # local draft go to the review route, and only the
+        # corrections that pass local validation reach the draft
+        # before design / blueprint. An unavailable route (the
+        # deployed Worker predates it) leaves the local draft
+        # standing, recorded honestly -- never a
+        # pretend-corrected draft.
+        correction_result = None
+        analysis_dict, correction_result = self._review_correct_draft(
+            path, transcript, analysis_dict, record
+        )
+        if correction_result is not None:
+            segment = " · ".join(
+                part
+                for part in (segment, correction_result.plain())
+                if part
+            )
         # Unknown practical: the design station configures the
         # standard platform from the analysis (catalogue modules
         # and end effector only -- the builder validates it);
@@ -1635,11 +1749,74 @@ class MainWindow(QMainWindow):
         draft, status = self._apply_generated_template(
             analysis_dict, design_dict, record, transcript,
             segment=segment,
+            period_s=evidence.period_s,
+            motion=evidence.motion,
+            correction=(
+                correction_result.to_dict()
+                if correction_result is not None
+                else None
+            ),
         )
-        return draft, status, result
+        return draft, status, None
+
+    def _review_correct_draft(self, path, transcript, analysis_dict, record):
+        """The correction loop over the local draft: frames +
+        transcript + draft go to the review route, and only the
+        corrections that pass local validation reach the draft.
+        Returns ``(draft, result)``: the corrected draft (or the
+        local draft unchanged when the review did not answer)
+        and the review result, recorded in the demonstration
+        record. Never raises: any failure returns the local
+        draft unchanged with the result recorded."""
+        from ..muse_correction import (
+            MuseCorrectionService,
+            build_draft_blueprint,
+        )
+
+        service = getattr(self, "correction_service", None)
+        if service is None:
+            try:
+                service = MuseCorrectionService(
+                    getattr(self, "checker_service", None),
+                    token_provider=self._worker_token,
+                )
+            except Exception:
+                return analysis_dict, None
+        transcript_text = ""
+        if transcript is not None:
+            full_text = getattr(transcript, "full_text", "")
+            transcript_text = (
+                full_text() if callable(full_text) else full_text
+            )
+        # No blueprint draft exists at the review point (design
+        # / blueprint run after the review): the blueprint sent
+        # is derived from the draft itself -- its title, its
+        # sequence, one section per procedure step -- real draft
+        # text, nothing invented, no empty fake sections.
+        draft_blueprint = build_draft_blueprint(analysis_dict)
+        try:
+            result = service.review(
+                video_path=path,
+                transcript_text=(
+                    str(transcript_text or "")
+                ),
+                draft=analysis_dict,
+                draft_blueprint=draft_blueprint,
+            )
+        except Exception:
+            return analysis_dict, None
+        record["correction"] = result.to_dict()
+        self._store_demo_record(record)
+        self.current_project.save()
+        if (
+            result.status == "ok"
+            and isinstance(result.corrected_analysis, dict)
+        ):
+            return result.corrected_analysis, result
+        return analysis_dict, result
 
     def run_muse_video_analysis(self):
-        """The one place the ASK MUSE TO BUILD FROM THIS VIDEO
+        """The one place the BUILD FROM THIS VIDEO
         button leads: explicit tap only in a library project
         (nothing auto-sends on import there). The needful flow
         applies a HIGH known practical or builds a generated
@@ -1650,8 +1827,7 @@ class MainWindow(QMainWindow):
         panel = self.author_panel
         if self.current_project is None:
             panel.show_import_status(
-                "OPEN A PROJECT BEFORE ASKING MUSE TO BUILD "
-                "FROM A VIDEO"
+                "OPEN A PROJECT BEFORE BUILDING FROM A VIDEO"
             )
             return None
         demo = self.current_project.get_record("demonstration", "current")
@@ -1682,27 +1858,36 @@ class MainWindow(QMainWindow):
         return result if result is not None else draft
 
     @staticmethod
-    def _muse_analysis_segment(result) -> str:
+    def _muse_analysis_segment(analysis_dict) -> str:
         """The Muse analysis figures for the import line:
         apparatus / materials / actions counted, the overall
-        confidence, and how many entries could not be used."""
-        analysis = result.analysis
+        confidence, and how many entries the station dropped
+        as unusable. Takes the analysis dict (the shape the
+        refinement path keeps), not the station result."""
+        analysis = analysis_dict or {}
         segment = (
-            "MUSE VIDEO ANALYSIS: COMPLETE — "
-            f"{len(analysis.apparatus)} APPARATUS, "
-            f"{len(analysis.materials)} MATERIALS, "
-            f"{len(analysis.actions)} ACTIONS IDENTIFIED"
+            "VIDEO ANALYSIS: COMPLETE — "
+            f"{len(analysis.get('apparatus') or [])} APPARATUS, "
+            f"{len(analysis.get('materials') or [])} MATERIALS, "
+            f"{len(analysis.get('actions') or [])} ACTIONS IDENTIFIED"
         )
-        overall = analysis.confidence.get("overall")
+        overall = (analysis.get("confidence") or {}).get("overall")
         if isinstance(overall, (int, float)) and not isinstance(
             overall, bool
         ):
             segment += f" — OVERALL CONFIDENCE {float(overall):.0%}"
-        dropped_total = sum(
-            int(value) for value in result.dropped.values()
-        )
-        if dropped_total:
-            segment += f" — {dropped_total} DROPPED AS UNUSABLE"
+        dropped = analysis.get("dropped") or {}
+        if isinstance(dropped, dict):
+            dropped_total = sum(
+                int(value)
+                for value in dropped.values()
+                if isinstance(value, (int, float))
+                and not isinstance(value, bool)
+            )
+            if dropped_total:
+                segment += (
+                    f" — {dropped_total} DROPPED AS UNUSABLE"
+                )
         return segment
 
     def _base_import_status(self, demo) -> str:
@@ -2174,8 +2359,8 @@ class MainWindow(QMainWindow):
         if _is_awaiting_video_data(self.current_template_data):
             summary += (
                 f" · {AWAITING_VIDEO_LABEL} — CANNOT TELL WHICH "
-                "PRACTICAL THIS IS YET; TAP 'ASK MUSE TO BUILD "
-                "FROM THIS VIDEO' TO TRY ONLINE ANALYSIS"
+                "PRACTICAL THIS IS YET; TAP 'BUILD FROM THIS VIDEO' "
+                "TO TRY ONLINE ANALYSIS"
             )
         else:
             generated = (
@@ -2414,7 +2599,7 @@ class MainWindow(QMainWindow):
         analysis = (demo or {}).get("muse_analysis")
         if not analysis:
             panel.set_status(
-                "ASK MUSE TO READ THE VIDEO FIRST — NO VIDEO ANALYSIS "
+                "READ THE VIDEO FIRST — NO VIDEO ANALYSIS "
                 "FOR THIS PROJECT YET"
             )
             return None
@@ -2451,7 +2636,7 @@ class MainWindow(QMainWindow):
             new_params.validate()
         except ValueError:
             panel.set_status(
-                "MUSE DESIGN: THE NEW DIMENSIONS DO NOT FIT TOGETHER — "
+                "DESIGN: THE NEW DIMENSIONS DO NOT FIT TOGETHER — "
                 "THE CURRENT DESIGN STANDS"
             )
             return result
@@ -2469,7 +2654,7 @@ class MainWindow(QMainWindow):
             self.bom_tables(),
         )
         parts = [
-            "MUSE DESIGN APPLIED — SHOWING MUSE DESIGN — "
+            "DESIGN APPLIED — SHOWING NEW DESIGN — "
             f"{len(design.modules)} MODULES"
         ]
         if design.end_effector:
@@ -2800,7 +2985,7 @@ class MainWindow(QMainWindow):
         """The vary report for the results readout: what was
         applied, what the revised machine is expected to do, what
         to watch, and -- in full -- what was rejected and why."""
-        lines = ["", "VARY — MUSE REVISED THE DESIGN"]
+        lines = ["", "VARY — THE DESIGN WAS REVISED"]
         for change in outcome.applied_changes:
             lines.append(
                 f"  APPLIED: {change.parameter} "
@@ -3886,8 +4071,8 @@ class MainWindow(QMainWindow):
         needful flow identifies a known practical at HIGH
         confidence or builds a generated one. In a library
         project the import stays local and sends nothing; a
-        cannot-tell identification offers the explicit ASK MUSE
-        TO BUILD FROM THIS VIDEO tap instead."""
+        cannot-tell identification offers the explicit BUILD FROM
+        THIS VIDEO tap instead."""
         import tempfile
 
         from ..config import LEAN_PROFILE
@@ -4167,15 +4352,46 @@ class MainWindow(QMainWindow):
         # is recorded in the draft's warnings and in the
         # demonstration record; the template the draft was built
         # from is unchanged by it -- the teacher still confirms.
+        # The motion is the track's own first: a recovered
+        # period is "periodic"; a track that passed identity
+        # with no period is "static" (positive static evidence);
+        # a track with no period and no such evidence is no
+        # evidence either way, so the frame-difference signature
+        # is measured instead -- it is stored with the record,
+        # so the needful path reuses it rather than measuring
+        # twice.
         from ..identification import (
             identification_warnings,
             motion_from_track,
             propose_template,
         )
 
+        identification_motion = motion_from_track(
+            track,
+            periodic,
+            static_evidence=bool(
+                track is not None
+                and isinstance(track_identity, dict)
+                and track_identity.get("passed")
+            ),
+        )
+        frame_signature = None
+        if identification_motion == "none":
+            try:
+                from ..perception import frame_motion_signature
+
+                frame_signature = frame_motion_signature(path)
+                if frame_signature.get("motion") in (
+                    "periodic",
+                    "static",
+                ):
+                    identification_motion = frame_signature["motion"]
+            except Exception:
+                frame_signature = None
+
         identification = propose_template(
             transcript=transcript,
-            motion=motion_from_track(track, periodic),
+            motion=identification_motion,
             period_s=(
                 periodic["mean_period_s"] if periodic is not None else None
             ),
@@ -4280,6 +4496,7 @@ class MainWindow(QMainWindow):
                     getattr(self, "_performer_attempted", False)
                 ),
                 "periodic": periodic,
+                "frame_motion_signature": frame_signature,
                 "identification": identification.to_dict(),
                 "transcript": {
                     "engine": transcript.engine,
@@ -4399,7 +4616,7 @@ class MainWindow(QMainWindow):
             # explicit tap that does.
             panel.show_import_status(
                 f"{import_status} · NOTHING WAS SENT — TAP "
-                "'ASK MUSE TO BUILD FROM THIS VIDEO' TO SEND "
+                "'BUILD FROM THIS VIDEO' TO SEND "
                 "SAMPLED FRAMES FOR ONLINE ANALYSIS AND BUILD "
                 "THE PRACTICAL"
             )

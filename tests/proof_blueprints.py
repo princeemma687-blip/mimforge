@@ -1410,13 +1410,13 @@ def main():
     }
     contracts = {
         "mimforge-blueprint-density.html": {
-            "expect_totals": ("₦259,500", "₦424,000", "₦772,500"),
+            "expect_totals": ("₦341,500", "₦547,000", "₦965,500"),
             "expect_effector": "clamp",
             "expect_primitives": ("translate", "hold", "read",
                                   "grasp"),
         },
         "mimforge-blueprint-optics.html": {
-            "expect_totals": ("₦220,100", "₦384,600", "₦733,100"),
+            "expect_totals": ("₦302,100", "₦507,600", "₦926,100"),
             "expect_effector": "two_prong_gripper",
             "expect_primitives": ("translate", "hold", "read"),
         },

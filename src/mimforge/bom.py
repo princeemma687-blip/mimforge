@@ -397,14 +397,38 @@ def _apparatus_parts() -> list[Part]:
 
 
 # Robot prices (editable estimates, NGN): the robot teacher as
-# six priced assemblies, one row per tier, covering all 27
+# ten priced assemblies, one row per tier, covering all 45
 # named parts in :data:`mimforge.robot_model.ROBOT_PART_NAMES`
 # between them -- the machine in the picture is costed whole,
-# not as a gantry alone.
+# not as a gantry alone. The battery, the pads, the actuators
+# and the on-board controller are their own assemblies: they
+# are the parts a builder buys separately, so they are priced
+# separately, and the wheeled base no longer hides a battery
+# it never contained. The gearboxes ride with the actuators
+# (a joint's drive train is servo plus gearbox), and the
+# servo leads ride with the controller (the board plus its
+# wiring); neither changes an assembly's price -- the
+# assemblies are priced whole, not per part.
 _ROBOT_PRICES: tuple[tuple[str, str, tuple[float, float, float], tuple[str, ...]], ...] = (
     ("base", "Robot wheeled base — deck, pedestal and wheels",
      (45000, 75000, 140000),
      ("Wheel, left", "Wheel, right", "Base deck", "Pedestal column")),
+    ("battery", "Robot battery — 12 V 7 Ah sealed lead-acid",
+     (15000, 20000, 28000),
+     ("Battery",)),
+    ("pads", "Robot stabiliser pads — four aluminium outriggers",
+     (12000, 18000, 30000),
+     ("Stabiliser pad, front left", "Stabiliser pad, front right",
+      "Stabiliser pad, rear left", "Stabiliser pad, rear right")),
+    ("actuators", "Robot actuators — four joint servos, two drive motors",
+     (35000, 55000, 90000),
+     ("Shoulder servo", "Elbow servo", "Wrist servo",
+      "Gripper servo", "Drive motor, left", "Drive motor, right",
+      "Gearbox, shoulder", "Gearbox, elbow", "Gearbox, wrist")),
+    ("controller", "Robot controller — on-board board on the torso rear",
+     (20000, 30000, 45000),
+     ("Robot controller", "Cable, torso", "Cable, upper arm",
+      "Cable, forearm")),
     ("torso", "Robot torso — pelvis, torso, chest panel and light",
      (25000, 40000, 70000),
      ("Pelvis", "Torso", "Chest panel", "Chest light")),
@@ -636,7 +660,7 @@ def generate_bom(
     words); without it the key is shown.
 
     ``include_robot`` adds the robot teacher's priced assemblies
-    (six lines covering all 27 named robot parts). With neither
+    (ten lines covering all 39 named robot parts). With neither
     apparatus nor robot -- the historical call -- the BOM is
     exactly the gantry alone, so existing totals do not move."""
     if tier not in TIERS:

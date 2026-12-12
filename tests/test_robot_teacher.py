@@ -38,6 +38,8 @@ import math
 
 import pytest
 
+from mimforge.robot_model import robot_proportions
+
 from mimforge import dossier, risk, visuals
 from mimforge.assembly import build_assembly_plan
 from mimforge.bom import TIERS, PartsDB, generate_bom
@@ -809,3 +811,120 @@ def test_prose_surfaces_read_in_the_grotesque(app):
     ).families()
     # The controller code stays mono.
     assert deliver.code_view.font().families() == mono_font(10).families()
+
+
+# ------------------------------------- outline as a real machine (Fix B)
+
+
+def test_robot_outline_rects_come_from_the_proportions():
+    from mimforge.robot_model import robot_proportions
+
+    layout = visuals.robot_layout(PARAMS)
+    outline = visuals.robot_outline(layout, _pose("hold", 0.0))
+    props = robot_proportions(layout)
+    by_kind = {r[4]: r for r in outline["rects"]}
+    # Torso 0.082 h wide (was a hardcoded 0.098), head 0.064 h
+    # (was 0.076): the 15-18% mismatch is gone.
+    assert by_kind["torso"][2] == pytest.approx(props["torso_size_m"][0])
+    assert by_kind["head"][2] == pytest.approx(props["head_size_m"][0])
+    assert by_kind["pelvis"][2] == pytest.approx(props["pelvis_size_m"][0])
+    assert by_kind["neck"][2] == pytest.approx(
+        2.0 * props["neck_radius_m"]
+    )
+    assert len(outline["rects"]) == 6
+    assert len(outline["circles"]) == 8
+
+
+def test_robot_outline_carries_pads_battery_servos_and_labels():
+    from mimforge.robot_model import robot_proportions
+
+    layout = visuals.robot_layout(PARAMS)
+    outline = visuals.robot_outline(layout, _pose("hold", 0.0))
+    props = robot_proportions(layout)
+    assert len(outline["pads"]) == 2
+    for cx, cz, w, h in outline["pads"]:
+        assert w == pytest.approx(props["pad_size_m"][0])
+        assert cz == pytest.approx(props["pad_centre_z_m"])
+    bx, bz, bw, bh = outline["battery"]
+    assert bw == pytest.approx(props["battery_size_m"][0])
+    assert bz == pytest.approx(props["battery_centre_z_m"])
+    assert len(outline["arm_segments"]) == 2
+    assert outline["arm_segments"][0][4] == pytest.approx(
+        props["upper_arm_radius_m"]
+    )
+    assert outline["arm_segments"][1][4] == pytest.approx(
+        props["forearm_radius_m"]
+    )
+    assert len(outline["rest_arm"]) == 3
+    assert len(outline["servo_rects"]) == 3
+    assert {s[3] for s in outline["servo_rects"]} == {
+        "shoulder gearbox", "elbow gearbox", "wrist gearbox",
+    }
+    assert {label[0] for label in outline["labels"]} == {
+        "HEAD", "GEARBOX", "PANEL", "BATTERY", "PAD", "GRIPPER",
+    }
+
+
+def test_robot_outline_side_plane_shows_the_profile():
+    layout = visuals.robot_layout(PARAMS)
+    pose = _pose("hold", 0.0)
+    side = visuals.robot_outline(layout, pose, plane="side")
+    assert side["plane"] == "side"
+    assert side["visor"] is None
+    assert len(side["rects"]) == 6
+    assert len(side["circles"]) == 8
+    # The rest arm hangs on the +Y side: in the profile it
+    # stands clear of the torso, not on top of it.
+    rest_ys = {x for x, _z in side["rest_arm"]}
+    assert len(rest_ys) == 1
+    assert next(iter(rest_ys)) > layout.station_y_m
+    # The wheels separate along Y in the profile.
+    wheels = [c for c in side["circles"] if c[3] == "wheel"]
+    assert wheels[0][0] != wheels[1][0]
+    # The arm points are the pose's Y coordinates, not X.
+    assert side["arm"][0][0] == pytest.approx(pose.shoulder_m[1])
+    assert side["arm"][2][0] == pytest.approx(pose.hand_m[1])
+
+
+def test_robot_outline_carries_the_servo_lead_cable():
+    layout = visuals.robot_layout(PARAMS)
+    pose = _pose("hold", 0.0)
+    props = robot_proportions(layout)
+    off = props["cable_offset_m"]
+    for plane in ("front", "side"):
+        outline = visuals.robot_outline(layout, pose, plane=plane)
+        cable = outline["cable"]
+        assert len(cable) == 2
+        # The arm run follows the arm's own points, offset
+        # off its centreline (Z in both planes, Y in the
+        # profile only).
+        arm = outline["arm"]
+        off_h = 0.0 if plane == "front" else off[1]
+        assert cable[1] == [
+            (arm[0][0] + off_h, arm[0][1] + off[2]),
+            (arm[1][0] + off_h, arm[1][1] + off[2]),
+            (arm[2][0] + off_h, arm[2][1] + off[2]),
+        ]
+        # The torso run starts at the controller and ends
+        # where the arm run begins.
+        assert cable[0][1] == cable[1][0]
+        assert cable[0][0][1] == pytest.approx(
+            layout.torso_base_m + 0.55 * layout.torso_height_m
+        )
+
+
+def test_robot_outline_gearbox_housings_are_wider_than_the_servos():
+    layout = visuals.robot_layout(PARAMS)
+    pose = _pose("hold", 0.0)
+    props = robot_proportions(layout)
+    outline = visuals.robot_outline(layout, pose)
+    sizes = {s[3]: s[2] for s in outline["servo_rects"]}
+    assert sizes["shoulder gearbox"] == pytest.approx(
+        props["shoulder_servo_diameter_m"] * 1.35
+    )
+    assert sizes["elbow gearbox"] == pytest.approx(
+        props["elbow_servo_diameter_m"] * 1.35
+    )
+    assert sizes["wrist gearbox"] == pytest.approx(
+        props["wrist_servo_diameter_m"] * 1.35
+    )

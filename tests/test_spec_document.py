@@ -120,12 +120,21 @@ def test_spec_builds_from_real_design_with_real_numbers():
     labels = [c["label"] for c in panels["controls"]]
     assert "E-STOP — LATCHING" in labels
     assert any(e["kind"] == "estop" for e in panels["safety_elements"])
-    # Wiring: the harness, from the wiring generator.
+    # Wiring: the harness, from the wiring generator -- the
+    # nine core nodes plus the robot band (battery, controller,
+    # actuators, chest panel: the robot's own on-board wiring),
+    # and the five robot runs with them.
     wiring = spec["wiring"]
     assert wiring["tier"] == "prototype"
-    assert len(wiring["nodes"]) == 9
-    assert len(wiring["runs"]) == 9
+    assert len(wiring["nodes"]) == 13
+    assert len(wiring["runs"]) == 14
     assert any(n["role"] == "estop" for n in wiring["nodes"])
+    assert {
+        n["role"] for n in wiring["nodes"]
+    } >= {
+        "robot_battery", "robot_controller",
+        "robot_actuators", "robot_chest",
+    }
     # Materials: every tier itemised, with the real totals.
     materials = spec["materials"]["tiers"]
     assert set(materials) == set(TIERS)
@@ -287,7 +296,7 @@ def test_export_signed_package_builds_a_spec_from_its_files(tmp_path):
     assert stored["what_it_is"]["project_title"] == "Demo"
     # Whole-machine BOM (gantry + apparatus + robot), the same
     # total the blueprint prices for the pendulum bench.
-    assert stored["materials"]["tiers"]["prototype"]["total_ngn"] == 238500
+    assert stored["materials"]["tiers"]["prototype"]["total_ngn"] == 320500
     assert stored["limits"]["reach_mm"] == 200.0
 
 
@@ -458,8 +467,8 @@ def test_density_optics_specification_totals_and_effectors():
     from mimforge.blueprint3d import includes_suspended_load
 
     expected = {
-        "density": ("clamp", [259500, 424000, 772500]),
-        "optics": ("two_prong_gripper", [220100, 384600, 733100]),
+        "density": ("clamp", [341500, 547000, 965500]),
+        "optics": ("two_prong_gripper", [302100, 507600, 926100]),
     }
     for name, (effector, totals) in expected.items():
         data = load_template_data(name)

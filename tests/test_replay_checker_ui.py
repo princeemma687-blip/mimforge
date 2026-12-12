@@ -173,14 +173,14 @@ def test_checker_agree_is_noted_and_counted(app, tmp_path):
     service, calls = _fake_service(tmp_path, {"verdict": "agree"})
     window.checker_service = service
     window._refresh_checker_ui()
-    assert window.checker_button.text() == "MUSE CHECK: ON"
+    assert window.checker_button.text() == "CHECK: ON"
     window.simulate_panel.run_button.click()
     assert window.last_verification is not None  # local result stands
     assert len(calls) == 1
     record = window.current_project.get_record("checks", "current")
     assert record["entries"][0]["step"] == "verification"
     assert record["entries"][0]["verdict"] == "agree"
-    assert "CHECKS TODAY: 1 OF 50" in window.checker_status_label.text()
+    assert "CHECKS TODAY: 1" in window.checker_status_label.text()
 
 
 def test_checker_flag_is_shown_and_stored(app, tmp_path):
@@ -209,7 +209,7 @@ def test_checker_off_makes_no_calls_and_changes_nothing(app, tmp_path):
     service.set_enabled(False)
     window.checker_service = service
     window._refresh_checker_ui()
-    assert window.checker_button.text() == "MUSE CHECK: OFF"
+    assert window.checker_button.text() == "CHECK: OFF"
     window.simulate_panel.run_button.click()
     assert window.last_verification is not None
     assert calls == []
@@ -223,10 +223,10 @@ def test_checker_toggle_flips_and_persists(app, tmp_path):
     window._refresh_checker_ui()
     window.checker_button.click()
     assert not service.enabled
-    assert window.checker_button.text() == "MUSE CHECK: OFF"
+    assert window.checker_button.text() == "CHECK: OFF"
     window.checker_button.click()
     assert service.enabled
-    assert window.checker_button.text() == "MUSE CHECK: ON"
+    assert window.checker_button.text() == "CHECK: ON"
 
 
 def test_checker_not_set_up_by_default_and_steps_still_work(
@@ -235,7 +235,7 @@ def test_checker_not_set_up_by_default_and_steps_still_work(
     monkeypatch.setenv("MIMFORGE_WORKER_URL", "")  # explicit disable
     window = _window(tmp_path)
     assert not window.checker_service.configured
-    assert window.checker_button.text() == "MUSE CHECK: NOT SET UP"
+    assert window.checker_button.text() == "CHECK: NOT SET UP"
     window.simulate_panel.run_button.click()
     assert window.last_verification is not None
     assert window.current_project.get_record("checks", "current") is None

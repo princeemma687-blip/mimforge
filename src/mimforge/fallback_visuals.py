@@ -29,7 +29,7 @@ THE BOUNDARY, in code structure as well as in words:
   ``__post_init__``; they cannot be constructed away), so a UI
   layer cannot show one unlabelled.
 
-ENGAGEMENT -- all four must hold, in this order:
+ENGAGEMENT -- all three must hold, in this order:
 
 (a) a local render genuinely failed or is unavailable: the caller
     passes a :class:`LocalRenderFailure` token it created when
@@ -41,17 +41,17 @@ ENGAGEMENT -- all four must hold, in this order:
 (c) the app is online -- judged by the fetch itself, the same
     availability machinery as the checker: any transport error is
     the ``unavailable`` outcome, never an exception;
-(d) the daily cap is not reached. CAP: fallback visuals SHARE the
-    checker's cap accounting -- the same ``CheckerService``
-    counter and the same ``DEFAULT_DAILY_CAP`` pool; a completed
-    fallback fetch counts exactly like one completed check, and
-    failed/unconfigured/capped attempts count nothing.
+USAGE: fallback visuals SHARE the checker's usage accounting --
+the same ``CheckerService`` counter; a completed fallback fetch
+counts exactly like one completed check, and failed/unconfigured
+attempts count nothing. The count is display only: there is no
+daily cap (Prince, 2026-12-11).
 
-Offline, unconfigured, capped, toggle off, or any error: the
-outcome carries the same style of status as the checker
-(``not_set_up`` / ``unavailable`` / ``capped`` / ``off``), the
-caller keeps its existing local 2D fallback, and NO visual is
-ever fabricated locally to fill the gap.
+Offline, unconfigured, toggle off, or any error: the outcome
+carries the same style of status as the checker
+(``not_set_up`` / ``unavailable`` / ``off``), the caller keeps
+its existing local 2D fallback, and NO visual is ever fabricated
+locally to fill the gap.
 
 RESPONSE CONTRACT (documented, validated before accepting):
 ``POST {worker_url}/fallback-visual`` with
@@ -81,7 +81,7 @@ from .checker import WORKER_USER_AGENT, CheckerService
 #: The exact label every fallback visual carries, human-readable.
 #: The wrapper also embeds it in ``to_dict()`` for machine readers.
 FALLBACK_LABEL = (
-    "AI FALLBACK ILLUSTRATION — PRODUCED BY CLAUDE, NOT RENDERED BY THE APP"
+    "FALLBACK ILLUSTRATION — NOT RENDERED BY THE APP"
 )
 
 #: The only kinds of visual this module may ever request. Anything
@@ -208,7 +208,7 @@ class FallbackVisual:
 @dataclass
 class FallbackOutcome:
     """The result of one fallback request. ``status`` is one of:
-    ok, not_engaged, not_set_up, unavailable, capped, off. On any
+    ok, not_engaged, not_set_up, unavailable, off. On any
     status but ``ok`` there is no visual and the caller keeps its
     existing local 2D fallback."""
 
@@ -227,11 +227,6 @@ class FallbackOutcome:
             return "FALLBACK VISUAL: NOT SET UP — THE LOCAL FALLBACK STANDS"
         if self.status == "unavailable":
             return "FALLBACK VISUAL: NOT AVAILABLE — THE LOCAL FALLBACK STANDS"
-        if self.status == "capped":
-            return (
-                "FALLBACK VISUAL: DAILY CAP REACHED — "
-                "THE LOCAL FALLBACK STANDS"
-            )
         if self.status == "off":
             return "FALLBACK VISUAL: OFF — THE LOCAL FALLBACK STANDS"
         return "FALLBACK VISUAL: THE LOCAL FALLBACK STANDS"
@@ -240,12 +235,12 @@ class FallbackOutcome:
 def fallback_may_engage(
     failure, checker_service: Optional[CheckerService]
 ) -> bool:
-    """The engagement predicate, conditions (a), (b) and (d) --
+    """The engagement predicate, conditions (a) and (b) --
     (c) online is judged by the fetch itself, exactly as the
     checker judges it. True only when a local render genuinely
     failed (a real :class:`LocalRenderFailure` token with a
-    reason), the endpoint is configured, the toggle is on, and
-    the shared daily cap has room."""
+    reason), the endpoint is configured, and the toggle is on.
+    There is no cap (Prince, 2026-12-11)."""
     if not isinstance(failure, LocalRenderFailure):
         return False
     if not str(failure.reason).strip():
@@ -256,7 +251,7 @@ def fallback_may_engage(
         return False
     if not checker_service.configured:
         return False
-    return checker_service.calls_today < checker_service.daily_cap
+    return True
 
 
 class FallbackVisualClient:
@@ -367,10 +362,10 @@ def _validate_visual(body, brief: VisualBrief) -> Optional[FallbackVisual]:
 
 class FallbackVisualService:
     """The gated fallback path: predicate first, fetch second,
-    shared cap accounting last (only a completed fetch counts).
+    shared usage accounting last (only a completed fetch counts).
 
     ``checker_service`` supplies the endpoint configuration, the
-    toggle, and the shared daily cap (see the module docstring).
+    toggle, and the shared usage counter (see the module docstring).
     ``client`` may be injected (tests); otherwise one is built
     over the checker client's Worker URL -- the same endpoint.
     ``token_provider`` is passed to a client built here (an
@@ -419,9 +414,6 @@ class FallbackVisualService:
         # (b) the endpoint must be configured.
         if service is None or not service.configured or self.client is None:
             return FallbackOutcome("not_set_up", checked_at=stamp)
-        # (d) the shared daily cap must have room.
-        if service.calls_today >= service.daily_cap:
-            return FallbackOutcome("capped", checked_at=stamp)
         # (c) online: the fetch itself is the availability check.
         visual = self.client.fetch(brief)
         if visual is None:

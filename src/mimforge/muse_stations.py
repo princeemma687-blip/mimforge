@@ -36,15 +36,16 @@ Binding rules, mirroring :mod:`mimforge.checker` and
   advise and configure; they never override safety and never
   touch the safety kernel or its limits.
 - Every Muse-produced artefact carries provenance
-  :data:`PROVENANCE` (``"CLAUDE-ASSISTED ANALYSIS"``), reused
+  :data:`PROVENANCE` (``"ASSISTED ANALYSIS"``), reused
   from :mod:`mimforge.assisted_analysis`.
 - Frame sampling reuses :func:`assisted_analysis.sample_frames`;
   there is no second video reader here.
 - Clients never raise: transport failure, a bad reply, or a
   reply that fails validation is a status (``unavailable`` /
   ``invalid_response``), never an exception. Only a completed
-  call (status ``ok``) counts against the shared daily cap, via
-  :meth:`checker.CheckerService.record_completed_call`.
+  call (status ``ok``) counts towards the shared daily usage
+  count, via :meth:`checker.CheckerService.record_completed_call`.
+  There is no cap (Prince, 2026-12-11).
 - Validation is strict and mirrors the Worker's: an entry that
   fails a rule is dropped and counted, never silently repaired.
   A reply with nothing usable left is ``invalid_response``.
@@ -55,9 +56,18 @@ Binding rules, mirroring :mod:`mimforge.checker` and
   which the client reports as ``unavailable``. No token value is
   ever stored or logged here.
 
-Timeout: 120 seconds per call for all four routes -- the Worker
-budgets 45 seconds per provider attempt plus one retry, so 120
-seconds covers both attempts with margin.
+Timeout: 120 seconds per call attempt for all four routes --
+the Worker budgets 45 seconds per provider attempt, and each
+client-side attempt gets the full 120 s. A retryable failure
+(5xx, timeout, network) is retried up to three attempts with
+exponential backoff (see :mod:`mimforge.assisted_analysis`:
+:data:`~mimforge.assisted_analysis.MAX_WORKER_ATTEMPTS`); a
+4xx failure is never retried. A green health check does not
+prove the station answers -- the 2026-12-11 sweep lost 8
+videos to stations that failed the call and the one permitted
+retry while health stayed green -- so the call itself is
+retried, and an exhausted call is the honest ``unavailable``
+status carrying the attempt count, never a silent loss.
 """
 
 from __future__ import annotations
@@ -73,12 +83,16 @@ from typing import Callable, Optional
 
 from .assisted_analysis import (
     ACTION_VOCABULARY,
+    MAX_WORKER_ATTEMPTS,
     PROVENANCE,
+    RETRY_BACKOFF_S,
     SAMPLE_INTERVAL_S,
     SampledFrame,
+    is_retryable_worker_error,
+    normalise_provenance,
     sample_frames,
 )
-from .checker import DEFAULT_DAILY_CAP, WORKER_USER_AGENT, CheckerService
+from .checker import WORKER_USER_AGENT, CheckerService
 from .design import GantryParameters
 
 __all__ = [
@@ -131,11 +145,13 @@ STATIONS_PROVENANCE = PROVENANCE
 
 #: Label carried by every explain answer.
 EXPLAIN_LABEL = (
-    "AI ANSWER — PRODUCED BY CLAUDE FROM THE CURRENT PROJECT CONTEXT"
+    "ANSWER — FROM THE CURRENT PROJECT CONTEXT"
 )
 
 #: Timeout for all four station routes (seconds): the Worker
-#: budgets 45 s per provider attempt plus one retry.
+#: budgets 45 s per provider attempt, with up to
+#: :data:`MAX_WORKER_ATTEMPTS` attempts; each client-side
+#: attempt gets the full timeout.
 DEFAULT_TIMEOUT_S = 120.0
 
 #: The Worker routes, relative to the Worker base URL.
@@ -168,6 +184,12 @@ _MAX_VARIATION_AXES = 20
 _MAX_VALUES_SEEN = 50
 _MAX_READINGS = 100
 _MAX_READABILITY_REASONS = 10
+#: A step's visible effect is the Worker-side bound (300 chars).
+_MAX_EFFECT_CHARS = 300
+#: Hazards mirror the Worker's validator: at most 20, each a
+#: plain string of at most 120 chars.
+_MAX_HAZARDS = 20
+_MAX_HAZARD_CHARS = 120
 #: The Worker's plain reason when an unreadable verdict carries
 #: no reasons of its own.
 _UNREADABLE_DEFAULT_REASON = (
@@ -340,6 +362,78 @@ def _auth_headers(token_provider) -> dict:
     return headers
 
 
+def _post_json_with_attempts(
+    url: str,
+    route: str,
+    payload: dict,
+    timeout_s: float,
+    opener: Callable,
+    token_provider,
+    sleep: Optional[Callable[[float], None]] = None,
+) -> tuple[Optional[dict], int]:
+    """One POST to the Worker, retried on retryable failures.
+
+    Returns ``(body, attempts)``: the parsed JSON object and
+    how many attempts the call made, or ``(None, attempts)``
+    for every failure: transport error, HTTP error status,
+    unparsable body, a non-object body, or a body carrying an
+    ``error`` key (the Worker's error shape). Never raises.
+
+    Retry rule (2026-12-11 sweep fix): a retryable failure --
+    a 5xx status, a timeout, or a network/transport failure
+    (see :func:`is_retryable_worker_error`) -- is retried up
+    to :data:`MAX_WORKER_ATTEMPTS` attempts with exponential
+    backoff (:data:`RETRY_BACKOFF_S`). A 4xx status (auth,
+    validation, not found) is NOT retried: the station has
+    already decided. A reply that arrived but cannot be used
+    (unparsable body, ``error`` body) is not retried either:
+    it is a reply, not a lost call. A green health check does
+    not prove the station answers -- the sweep lost 8 videos
+    to stations that failed the call and the one permitted
+    retry while health stayed green -- so the call itself is
+    retried, and an exhausted call reports its attempt count
+    to the caller instead of failing silently.
+    """
+    sleep = sleep or time.sleep
+    data = json.dumps(payload).encode("utf-8")
+    attempts = 0
+    while attempts < MAX_WORKER_ATTEMPTS:
+        attempts += 1
+        request = urllib.request.Request(
+            f"{url}{route}",
+            data=data,
+            headers=_auth_headers(token_provider),
+            method="POST",
+        )
+        try:
+            with opener(request, timeout=timeout_s) as resp:
+                status = getattr(resp, "status", 200)
+                raw = resp.read()
+        except Exception as exc:
+            if (
+                is_retryable_worker_error(exc)
+                and attempts < MAX_WORKER_ATTEMPTS
+            ):
+                sleep(RETRY_BACKOFF_S[attempts - 1])
+                continue
+            return None, attempts
+        if isinstance(status, int) and status >= 500:
+            if attempts < MAX_WORKER_ATTEMPTS:
+                sleep(RETRY_BACKOFF_S[attempts - 1])
+                continue
+            return None, attempts
+        if isinstance(status, int) and status >= 400:
+            return None, attempts
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            return None, attempts
+        if not isinstance(body, dict) or "error" in body:
+            return None, attempts
+        return body, attempts
+    return None, attempts
+
+
 def _post_json(
     url: str,
     route: str,
@@ -352,28 +446,11 @@ def _post_json(
     or None for every failure: transport error, HTTP error
     status, unparsable body, a non-object body, or a body
     carrying an ``error`` key (the Worker's error shape). Never
-    raises."""
-    data = json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(
-        f"{url}{route}",
-        data=data,
-        headers=_auth_headers(token_provider),
-        method="POST",
+    raises. Kept for callers that only need the body; clients
+    use :func:`_post_json_with_attempts` for the attempt count."""
+    body, _attempts = _post_json_with_attempts(
+        url, route, payload, timeout_s, opener, token_provider
     )
-    try:
-        with opener(request, timeout=timeout_s) as resp:
-            status = getattr(resp, "status", 200)
-            raw = resp.read()
-    except Exception:  # offline, timeout, HTTP error -- all the same
-        return None
-    if isinstance(status, int) and status >= 400:
-        return None
-    try:
-        body = json.loads(raw.decode("utf-8"))
-    except Exception:
-        return None
-    if not isinstance(body, dict) or "error" in body:
-        return None
     return body
 
 
@@ -439,16 +516,23 @@ class ProcedureStep:
     """One procedure step actually performed in the frames.
 
     ``action`` is a controlled-vocabulary label, or ``""`` when
-    the step carries none (the Worker omits the key then)."""
+    the step carries none (the Worker omits the key then).
+    ``effect`` is the visible result of the step the Worker
+    saw ("" when nothing was seen) -- carried verbatim, never
+    invented here; the builder turns it into the step's
+    recovered cause-effect."""
 
     title: str
     detail: str
     action: str = ""
+    effect: str = ""
 
     def to_dict(self) -> dict:
         out: dict = {"title": self.title, "detail": self.detail}
         if self.action:
             out["action"] = self.action
+        if self.effect:
+            out["effect"] = self.effect
         return out
 
 
@@ -539,6 +623,7 @@ class VideoAnalysis:
     measured_quantities: tuple = ()
     variation_axes: tuple = ()
     readings: tuple = ()
+    hazards: tuple = ()
     readability: Readability = field(default_factory=Readability)
 
     def to_dict(self) -> dict:
@@ -565,6 +650,7 @@ class VideoAnalysis:
                 axis.to_dict() for axis in self.variation_axes
             ],
             "readings": [reading.to_dict() for reading in self.readings],
+            "hazards": list(self.hazards),
             "readability": self.readability.to_dict(),
         }
 
@@ -717,7 +803,7 @@ def validate_analyse_video_payload(
     Returns ``(analysis, dropped)`` where ``dropped`` counts
     the entries dropped per section (apparatus, materials,
     actions, quantities, procedure_steps, measured_quantities,
-    variation_axes, readings). ``analysis`` is None when the
+    variation_axes, readings, hazards). ``analysis`` is None when the
     reply is not an object, the duration is unusable, or a
     readable reply carries nothing usable (no apparatus,
     materials, actions or procedure steps). An unreadable
@@ -736,14 +822,18 @@ def validate_analyse_video_payload(
     0..1, non-numeric to 0. Rich fields: practical_title
     (160 chars) and subject (80) are trimmed strings or ``""``;
     procedure steps (at most 30) need a title (160) and detail
-    (600), with an optional vocabulary action; measured
+    (600), with an optional vocabulary action and an optional
+    visible effect (300 chars -- a malformed effect drops
+    only the effect, never the step); measured
     quantities (at most 30) need a name (80), unit (40) and
     role (120) optional but strings when present; variation
     axes (at most 20) need a name (80), an optional unit (40),
     and at least one finite value in ``values_seen``
     (de-duplicated, at most 50); readings (at most 100) need
     a label (120), a finite numeric value, an optional unit
-    (40), and a ``seen``/``heard`` source. Readability reasons
+    (40), and a ``seen``/``heard`` source; hazards (at most
+    20) are plain strings (120 chars each), malformed entries
+    dropped and counted. Readability reasons
     are at most 10 strings of 300 chars. An old-shape reply
     (no rich fields) gets empty rich defaults and readability
     derived from whether any content survived: apparatus,
@@ -765,6 +855,7 @@ def _analyse_dropped() -> dict:
         "measured_quantities": 0,
         "variation_axes": 0,
         "readings": 0,
+        "hazards": 0,
     }
 
 
@@ -926,8 +1017,19 @@ def _validate_analyse_video_payload(
                 if action not in _VOCABULARY_SET:
                     dropped["procedure_steps"] += 1
                     continue
+            # The step's visible effect, when the Worker saw
+            # one: a malformed effect drops only the effect,
+            # never the step -- mirroring the Worker.
+            effect = _optional_text(
+                item.get("effect"), _MAX_EFFECT_CHARS
+            )
+            if effect is None:
+                effect = ""
             procedure_steps.append(
-                ProcedureStep(title=title, detail=detail, action=action)
+                ProcedureStep(
+                    title=title, detail=detail, action=action,
+                    effect=effect,
+                )
             )
     elif raw_steps is not None:
         dropped["procedure_steps"] += 1
@@ -1020,6 +1122,27 @@ def _validate_analyse_video_payload(
     elif raw_readings is not None:
         dropped["readings"] += 1
 
+    # Visible hazards, mirroring the Worker: plain strings
+    # (at most 20, each at most 120 chars); a malformed entry
+    # is dropped and counted, never invented or repaired.
+    hazards: list[str] = []
+    raw_hazards = payload.get("hazards")
+    if isinstance(raw_hazards, list):
+        for item in raw_hazards:
+            if len(hazards) >= _MAX_HAZARDS:
+                dropped["hazards"] += 1
+                continue
+            if not isinstance(item, str):
+                dropped["hazards"] += 1
+                continue
+            text = item.strip()[:_MAX_HAZARD_CHARS]
+            if not text:
+                dropped["hazards"] += 1
+                continue
+            hazards.append(text)
+    elif raw_hazards is not None:
+        dropped["hazards"] += 1
+
     raw_readability = payload.get("readability")
     readability_source = (
         raw_readability if isinstance(raw_readability, dict) else None
@@ -1054,7 +1177,9 @@ def _validate_analyse_video_payload(
     if preserve_provenance:
         stored = _clean_text(payload.get("provenance"), _MAX_NAME_CHARS)
         if stored is not None:
-            provenance = stored
+            # Display/storage normalisation: an older saved
+            # analysis may carry the legacy provenance string.
+            provenance = normalise_provenance(stored)
 
     if not readable:
         # The refusal clears every content field: invented
@@ -1090,6 +1215,7 @@ def _validate_analyse_video_payload(
             measured_quantities=tuple(measured_quantities),
             variation_axes=tuple(variation_axes),
             readings=tuple(readings),
+            hazards=tuple(hazards),
             readability=Readability(readable=True, reasons=tuple(reasons)),
         ),
         dropped,
@@ -1471,34 +1597,38 @@ def validate_polish_payload(payload, requested_ids) -> tuple[dict, dict]:
 # ------------------------------------------------------------- results
 
 
-def _plain_gate(station: str, status: str) -> str:
-    """The one-line gate status, in the checker's plain style."""
+def _plain_gate(station: str, status: str, attempts: int = 0) -> str:
+    """The one-line gate status, in the checker's plain style.
+    An exhausted ``unavailable`` names its attempt count: the
+    station was retried (up to :data:`MAX_WORKER_ATTEMPTS`)
+    and still did not answer -- never a silent loss."""
     if status == "not_set_up":
-        return f"MUSE STATIONS — {station}: NOT SET UP — THE LOCAL RESULT STANDS"
+        return f"{station}: NOT SET UP — THE LOCAL RESULT STANDS"
     if status == "off":
-        return f"MUSE STATIONS — {station}: OFF — THE LOCAL RESULT STANDS"
-    if status == "capped":
-        return (
-            f"MUSE STATIONS — {station}: DAILY CAP REACHED — "
-            "THE LOCAL RESULT STANDS"
-        )
+        return f"{station}: OFF — THE LOCAL RESULT STANDS"
     if status == "no_frames":
         return (
-            f"MUSE STATIONS — {station}: NO FRAMES COULD BE SAMPLED — "
+            f"{station}: NO FRAMES COULD BE SAMPLED — "
             "THE LOCAL RESULT STANDS"
         )
     if status == "invalid_response":
         return (
-            f"MUSE STATIONS — {station}: THE REPLY COULD NOT BE USED — "
+            f"{station}: THE REPLY COULD NOT BE USED — "
             "THE LOCAL RESULT STANDS"
         )
     if status == "unreadable":
         return (
-            f"MUSE STATIONS — {station}: THE VIDEO COULD NOT BE READ "
+            f"{station}: THE VIDEO COULD NOT BE READ "
             "CLEARLY ENOUGH TO IDENTIFY THE PRACTICAL — "
             "THE LOCAL RESULT STANDS"
         )
-    return f"MUSE STATIONS — {station}: NOT AVAILABLE — THE LOCAL RESULT STANDS"
+    if status == "unavailable" and attempts:
+        word = "ATTEMPT" if attempts == 1 else "ATTEMPTS"
+        return (
+            f"{station}: NOT AVAILABLE AFTER "
+            f"{attempts} {word} — THE LOCAL RESULT STANDS"
+        )
+    return f"{station}: NOT AVAILABLE — THE LOCAL RESULT STANDS"
 
 
 @dataclass
@@ -1506,7 +1636,7 @@ class AnalyseVideoResult:
     """The outcome of one ``/ai/analyse-video`` request.
 
     ``status`` is one of: ``ok``, ``not_set_up``, ``off``,
-    ``capped``, ``unavailable``, ``invalid_response``,
+    ``unavailable``, ``invalid_response``,
     ``no_frames``, ``unreadable``. ``unreadable`` is the honest
     refusal: ``analysis`` is the cleared analysis (no content)
     carrying ``readability.readable == False`` and the plain
@@ -1521,13 +1651,14 @@ class AnalyseVideoResult:
     sampled_frames: int = 0
     provenance: str = PROVENANCE
     checked_at: str = ""
+    attempts: int = 0
 
     def plain(self) -> str:
         """The one-line status, in the checker's plain style."""
         if self.status == "ok" and self.analysis is not None:
             dropped_total = sum(int(v) for v in self.dropped.values())
             line = (
-                "MUSE STATIONS — VIDEO ANALYSIS: COMPLETE — "
+                "VIDEO ANALYSIS: COMPLETE — "
                 f"{len(self.analysis.apparatus)} APPARATUS, "
                 f"{len(self.analysis.materials)} MATERIALS, "
                 f"{len(self.analysis.actions)} ACTIONS IDENTIFIED"
@@ -1538,13 +1669,13 @@ class AnalyseVideoResult:
         if self.status == "unreadable" and self.analysis is not None:
             reasons = " ".join(self.analysis.readability.reasons)
             line = (
-                "MUSE STATIONS — VIDEO ANALYSIS: THE VIDEO COULD NOT "
+                "VIDEO ANALYSIS: THE VIDEO COULD NOT "
                 "BE READ CLEARLY ENOUGH TO IDENTIFY THE PRACTICAL"
             )
             if reasons:
                 line += f" — {reasons}"
             return line + "; THE LOCAL RESULT STANDS"
-        return _plain_gate("VIDEO ANALYSIS", self.status)
+        return _plain_gate("VIDEO ANALYSIS", self.status, self.attempts)
 
     def to_dict(self) -> dict:
         return {
@@ -1554,6 +1685,7 @@ class AnalyseVideoResult:
             "dropped": dict(self.dropped),
             "sampled_frames": self.sampled_frames,
             "checked_at": self.checked_at,
+            "attempts": self.attempts,
         }
 
 
@@ -1562,7 +1694,7 @@ class DesignResult:
     """The outcome of one ``/ai/design`` request.
 
     ``status`` is one of: ``ok``, ``not_set_up``, ``off``,
-    ``capped``, ``unavailable``, ``invalid_response``.
+    ``unavailable``, ``invalid_response``.
     """
 
     status: str
@@ -1570,20 +1702,21 @@ class DesignResult:
     dropped: dict = field(default_factory=dict)
     provenance: str = PROVENANCE
     checked_at: str = ""
+    attempts: int = 0
 
     def plain(self) -> str:
         """The one-line status, in the checker's plain style."""
         if self.status == "ok" and self.design is not None:
             dropped_total = sum(int(v) for v in self.dropped.values())
             line = (
-                "MUSE STATIONS — DESIGN: COMPLETE — "
+                "DESIGN: COMPLETE — "
                 f"{len(self.design.modules)} MODULES, "
                 f"{len(self.design.script_steps)} SCRIPT STEPS"
             )
             if dropped_total:
                 line += f"; {dropped_total} DROPPED AS UNUSABLE"
             return line + "; THE LOCAL RESULT STANDS"
-        return _plain_gate("DESIGN", self.status)
+        return _plain_gate("DESIGN", self.status, self.attempts)
 
     def to_dict(self) -> dict:
         return {
@@ -1592,6 +1725,7 @@ class DesignResult:
             "design": self.design.to_dict() if self.design else None,
             "dropped": dict(self.dropped),
             "checked_at": self.checked_at,
+            "attempts": self.attempts,
         }
 
 
@@ -1600,7 +1734,7 @@ class VaryResult:
     """The outcome of one ``/ai/vary`` request.
 
     ``status`` is one of: ``ok``, ``not_set_up``, ``off``,
-    ``capped``, ``unavailable``, ``invalid_response``. A revised
+    ``unavailable``, ``invalid_response``. A revised
     plan is only ever returned on ``ok`` -- an out-of-range
     value in the reply is ``invalid_response`` and nothing from
     it is applied.
@@ -1611,17 +1745,18 @@ class VaryResult:
     dropped: dict = field(default_factory=dict)
     provenance: str = PROVENANCE
     checked_at: str = ""
+    attempts: int = 0
 
     def plain(self) -> str:
         """The one-line status, in the checker's plain style."""
         if self.status == "ok" and self.outcome is not None:
             return (
-                "MUSE STATIONS — VARY: COMPLETE — "
+                "VARY: COMPLETE — "
                 f"{len(self.outcome.applied_changes)} CHANGES APPLIED, "
                 f"{len(self.outcome.rejected_changes)} REJECTED; "
                 "THE LOCAL RESULT STANDS"
             )
-        return _plain_gate("VARY", self.status)
+        return _plain_gate("VARY", self.status, self.attempts)
 
     def to_dict(self) -> dict:
         return {
@@ -1630,6 +1765,7 @@ class VaryResult:
             "outcome": self.outcome.to_dict() if self.outcome else None,
             "dropped": dict(self.dropped),
             "checked_at": self.checked_at,
+            "attempts": self.attempts,
         }
 
 
@@ -1638,7 +1774,7 @@ class ExplainResult:
     """The outcome of one ``/ai/explain`` request.
 
     ``status`` is one of: ``ok``, ``not_set_up``, ``off``,
-    ``capped``, ``unavailable``, ``invalid_response``.
+    ``unavailable``, ``invalid_response``.
     """
 
     status: str
@@ -1646,12 +1782,13 @@ class ExplainResult:
     label: str = EXPLAIN_LABEL
     provenance: str = PROVENANCE
     checked_at: str = ""
+    attempts: int = 0
 
     def plain(self) -> str:
         """The one-line status, in the checker's plain style."""
         if self.status == "ok":
-            return "MUSE STATIONS — EXPLAIN: ANSWER READY"
-        return _plain_gate("EXPLAIN", self.status)
+            return "ANSWER READY"
+        return _plain_gate("EXPLAIN", self.status, self.attempts)
 
     def to_dict(self) -> dict:
         return {
@@ -1660,6 +1797,7 @@ class ExplainResult:
             "answer": self.answer,
             "label": self.label,
             "checked_at": self.checked_at,
+            "attempts": self.attempts,
         }
 
 
@@ -1668,7 +1806,7 @@ class PolishResult:
     """The outcome of one ``/ai/polish-document`` request.
 
     ``status`` is one of: ``ok``, ``not_set_up``, ``off``,
-    ``capped``, ``unavailable``, ``invalid_response``,
+    ``unavailable``, ``invalid_response``,
     ``no_sections``. Nothing is applied until the user
     approves the polished text; the local document stands in
     every other case.
@@ -1684,6 +1822,7 @@ class PolishResult:
     dropped: dict = field(default_factory=dict)
     provenance: str = PROVENANCE
     checked_at: str = ""
+    attempts: int = 0
 
     def plain(self) -> str:
         """The one-line status, in plain style."""
@@ -1695,20 +1834,21 @@ class PolishResult:
             )
         if self.status == "not_set_up":
             return (
-                "FINAL TOUCHES — NOT SET UP — THE CLOUD AI SERVICE "
+                "FINAL TOUCHES — NOT SET UP — THE SERVICE "
                 "IS NOT CONNECTED IN THIS COPY"
             )
         if self.status == "off":
             return "FINAL TOUCHES — TURNED OFF"
-        if self.status == "capped":
-            return (
-                "FINAL TOUCHES — DAILY LIMIT REACHED — "
-                "YOUR LOCAL DOCUMENT STANDS"
-            )
         if self.status == "unavailable":
+            attempts = (
+                f" AFTER {self.attempts} "
+                f"{'ATTEMPT' if self.attempts == 1 else 'ATTEMPTS'}"
+                if self.attempts
+                else ""
+            )
             return (
-                "FINAL TOUCHES — THE CLOUD AI SERVICE DID NOT ANSWER — "
-                "YOUR LOCAL DOCUMENT STANDS"
+                "FINAL TOUCHES — THE SERVICE DID NOT "
+                f"ANSWER{attempts} — YOUR LOCAL DOCUMENT STANDS"
             )
         if self.status == "invalid_response":
             return (
@@ -1718,7 +1858,7 @@ class PolishResult:
         if self.status == "no_sections":
             return "FINAL TOUCHES — THIS BLUEPRINT HAS NO POLISHABLE TEXT"
         return (
-            "FINAL TOUCHES — THE CLOUD AI SERVICE DID NOT ANSWER — "
+            "FINAL TOUCHES — THE SERVICE DID NOT ANSWER — "
             "YOUR LOCAL DOCUMENT STANDS"
         )
 
@@ -1729,6 +1869,7 @@ class PolishResult:
             "sections": dict(self.sections),
             "dropped": dict(self.dropped),
             "checked_at": self.checked_at,
+            "attempts": self.attempts,
         }
 
 
@@ -1746,11 +1887,13 @@ class AnalyseVideoClient:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         opener: Optional[Callable] = None,
         token_provider: Optional[Callable[[], Optional[str]]] = None,
+        sleep: Optional[Callable[[float], None]] = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.timeout_s = timeout_s
         self._opener = opener or urllib.request.urlopen
         self.token_provider = token_provider
+        self._sleep = sleep or time.sleep
 
     def analyse(
         self,
@@ -1792,19 +1935,21 @@ class AnalyseVideoClient:
         }
         if hints is not None:
             payload["hints"] = str(hints)[:500]
-        body = _post_json(
+        body, attempts = _post_json_with_attempts(
             self.url,
             ANALYSE_VIDEO_ROUTE,
             payload,
             self.timeout_s,
             self._opener,
             self.token_provider,
+            self._sleep,
         )
         if body is None:
             return AnalyseVideoResult(
                 status="unavailable",
                 sampled_frames=len(frames),
                 checked_at=stamp,
+                attempts=attempts,
             )
         analysis, dropped = validate_analyse_video_payload(
             body, float(duration_s)
@@ -1830,6 +1975,7 @@ class AnalyseVideoClient:
             dropped=dropped,
             sampled_frames=len(frames),
             checked_at=stamp,
+            attempts=attempts,
         )
 
 
@@ -1844,11 +1990,13 @@ class DesignClient:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         opener: Optional[Callable] = None,
         token_provider: Optional[Callable[[], Optional[str]]] = None,
+        sleep: Optional[Callable[[float], None]] = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.timeout_s = timeout_s
         self._opener = opener or urllib.request.urlopen
         self.token_provider = token_provider
+        self._sleep = sleep or time.sleep
 
     def design(
         self,
@@ -1865,23 +2013,30 @@ class DesignClient:
         payload: dict = {"analysis": analysis_wire}
         if isinstance(practical_family, str) and practical_family.strip():
             payload["practical_family"] = practical_family.strip()[:100]
-        body = _post_json(
+        body, attempts = _post_json_with_attempts(
             self.url,
             DESIGN_ROUTE,
             payload,
             self.timeout_s,
             self._opener,
             self.token_provider,
+            self._sleep,
         )
         if body is None:
-            return DesignResult(status="unavailable", checked_at=stamp)
+            return DesignResult(
+                status="unavailable", checked_at=stamp, attempts=attempts
+            )
         design, dropped = validate_design_payload(body)
         if design is None:
             return DesignResult(
                 status="invalid_response", dropped=dropped, checked_at=stamp
             )
         return DesignResult(
-            status="ok", design=design, dropped=dropped, checked_at=stamp
+            status="ok",
+            design=design,
+            dropped=dropped,
+            checked_at=stamp,
+            attempts=attempts,
         )
 
 
@@ -1897,11 +2052,13 @@ class VaryClient:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         opener: Optional[Callable] = None,
         token_provider: Optional[Callable[[], Optional[str]]] = None,
+        sleep: Optional[Callable[[float], None]] = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.timeout_s = timeout_s
         self._opener = opener or urllib.request.urlopen
         self.token_provider = token_provider
+        self._sleep = sleep or time.sleep
 
     def vary(self, design, changes: dict) -> VaryResult:
         stamp = _stamp()
@@ -1910,23 +2067,30 @@ class VaryClient:
             return VaryResult(status="invalid_response", checked_at=stamp)
         if not isinstance(changes, dict) or not changes:
             return VaryResult(status="invalid_response", checked_at=stamp)
-        body = _post_json(
+        body, attempts = _post_json_with_attempts(
             self.url,
             VARY_ROUTE,
             {"design": design_wire, "changes": changes},
             self.timeout_s,
             self._opener,
             self.token_provider,
+            self._sleep,
         )
         if body is None:
-            return VaryResult(status="unavailable", checked_at=stamp)
+            return VaryResult(
+                status="unavailable", checked_at=stamp, attempts=attempts
+            )
         outcome, dropped = validate_vary_payload(body, design)
         if outcome is None:
             return VaryResult(
                 status="invalid_response", dropped=dropped, checked_at=stamp
             )
         return VaryResult(
-            status="ok", outcome=outcome, dropped=dropped, checked_at=stamp
+            status="ok",
+            outcome=outcome,
+            dropped=dropped,
+            checked_at=stamp,
+            attempts=attempts,
         )
 
 
@@ -1941,11 +2105,13 @@ class ExplainClient:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         opener: Optional[Callable] = None,
         token_provider: Optional[Callable[[], Optional[str]]] = None,
+        sleep: Optional[Callable[[float], None]] = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.timeout_s = timeout_s
         self._opener = opener or urllib.request.urlopen
         self.token_provider = token_provider
+        self._sleep = sleep or time.sleep
 
     def explain(
         self,
@@ -1964,20 +2130,25 @@ class ExplainClient:
         payload: dict = {"question": question.strip()}
         if isinstance(context, dict):
             payload["context"] = context
-        body = _post_json(
+        body, attempts = _post_json_with_attempts(
             self.url,
             EXPLAIN_ROUTE,
             payload,
             self.timeout_s,
             self._opener,
             self.token_provider,
+            self._sleep,
         )
         if body is None:
-            return ExplainResult(status="unavailable", checked_at=stamp)
+            return ExplainResult(
+                status="unavailable", checked_at=stamp, attempts=attempts
+            )
         answer = validate_explain_payload(body)
         if answer is None:
             return ExplainResult(status="invalid_response", checked_at=stamp)
-        return ExplainResult(status="ok", answer=answer, checked_at=stamp)
+        return ExplainResult(
+            status="ok", answer=answer, checked_at=stamp, attempts=attempts
+        )
 
 
 class PolishDocumentClient:
@@ -1991,11 +2162,13 @@ class PolishDocumentClient:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         opener: Optional[Callable] = None,
         token_provider: Optional[Callable[[], Optional[str]]] = None,
+        sleep: Optional[Callable[[float], None]] = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.timeout_s = timeout_s
         self._opener = opener or urllib.request.urlopen
         self.token_provider = token_provider
+        self._sleep = sleep or time.sleep
 
     def polish(self, sections) -> PolishResult:
         stamp = _stamp()
@@ -2031,23 +2204,30 @@ class PolishDocumentClient:
                 }
             )
             requested_ids.append(section_id)
-        body = _post_json(
+        body, attempts = _post_json_with_attempts(
             self.url,
             POLISH_DOCUMENT_ROUTE,
             {"sections": wire_sections},
             self.timeout_s,
             self._opener,
             self.token_provider,
+            self._sleep,
         )
         if body is None:
-            return PolishResult(status="unavailable", checked_at=stamp)
+            return PolishResult(
+                status="unavailable", checked_at=stamp, attempts=attempts
+            )
         polished, dropped = validate_polish_payload(body, requested_ids)
         if not polished:
             return PolishResult(
                 status="invalid_response", dropped=dropped, checked_at=stamp
             )
         return PolishResult(
-            status="ok", sections=polished, dropped=dropped, checked_at=stamp
+            status="ok",
+            sections=polished,
+            dropped=dropped,
+            checked_at=stamp,
+            attempts=attempts,
         )
 
 
@@ -2055,14 +2235,16 @@ def build_station_clients(
     url: str,
     opener: Optional[Callable] = None,
     token_provider: Optional[Callable[[], Optional[str]]] = None,
+    sleep: Optional[Callable[[float], None]] = None,
 ) -> tuple[AnalyseVideoClient, DesignClient, VaryClient, ExplainClient]:
     """The four station clients over one Worker address, sharing
-    one opener and one token provider."""
+    one opener and one token provider. ``sleep`` is the retry
+    backoff sleeper passed to each client (tests pass a no-op)."""
     return (
-        AnalyseVideoClient(url, opener=opener, token_provider=token_provider),
-        DesignClient(url, opener=opener, token_provider=token_provider),
-        VaryClient(url, opener=opener, token_provider=token_provider),
-        ExplainClient(url, opener=opener, token_provider=token_provider),
+        AnalyseVideoClient(url, opener=opener, token_provider=token_provider, sleep=sleep),
+        DesignClient(url, opener=opener, token_provider=token_provider, sleep=sleep),
+        VaryClient(url, opener=opener, token_provider=token_provider, sleep=sleep),
+        ExplainClient(url, opener=opener, token_provider=token_provider, sleep=sleep),
     )
 
 
@@ -2071,10 +2253,11 @@ def build_station_clients(
 
 class MuseStationsService:
     """The gated stations path: the toggle and the shared daily
-    cap come from the :class:`~mimforge.checker.CheckerService`
+    usage counter come from the :class:`~mimforge.checker.CheckerService`
     (the same counter the checker and the fallback visuals
     draw from); the four clients do the calls. Only a
-    completed call (status ``ok``) counts against the cap.
+    completed call (status ``ok``) counts towards the usage
+    count. There is no cap (Prince, 2026-12-11).
 
     Clients may be injected (tests); otherwise one of each is
     built over the checker client's Worker URL. A
@@ -2128,19 +2311,17 @@ class MuseStationsService:
 
     def _gate(self, client) -> Optional[str]:
         """The gate status, or None when the call may proceed:
-        toggle off first, then unconfigured, then the cap --
-        the checker's own order."""
+        toggle off first, then unconfigured -- the checker's own
+        order. There is no cap (Prince, 2026-12-11)."""
         service = self.checker_service
         if service is not None and not service.enabled:
             return "off"
         if service is None or client is None:
             return "not_set_up"
-        if service.calls_today >= service.daily_cap:
-            return "capped"
         return None
 
     def _finish(self, result):
-        """Count a completed call against the shared cap."""
+        """Count a completed call towards the shared usage count."""
         if (
             result.status == "ok"
             and self.checker_service is not None

@@ -860,77 +860,295 @@ def robot_state_default(params: GantryParameters) -> RobotState:
 
 
 def robot_outline(
-    layout: RobotLayout, pose: RobotState
+    layout: RobotLayout, pose: RobotState, plane: str = "front"
 ) -> dict:
-    """The robot as drafting geometry in the front plane (X-Z,
-    metres): body rectangles, the arm as a jointed polyline
-    through the solved shoulder / elbow / hand points, and the
+    """The robot as drafting geometry in one plane (metres):
+    body rectangles, the arm as a jointed polyline through
+    the solved shoulder / elbow / hand points, and the
     gripper as two prongs at the hand. The Qt elevations, the
-    canvas fallback and the dossier's SVG all draw from this one
-    description, so the robot is the same figure everywhere."""
+    canvas fallback and the dossier's SVG all draw from this
+    one description, so the robot is the same figure
+    everywhere.
+
+    ``plane`` is "front" (X-Z, the default -- the view the
+    drawing sheet and the dossier's robot figure use) or
+    "side" (Y-Z, the profile: the rest arm, which hangs on
+    the +Y side and hides behind the torso in the front
+    plane, shows in full). The body rectangles' sizes come
+    from :func:`mimforge.robot_model.robot_proportions` in
+    both planes -- the torso is 0.082 of the robot's height
+    wide in X and 0.087 in Y, the head 0.064 by 0.067 -- never
+    a hardcoded width that drifts from the model. The six
+    ``rects`` and the eight ``circles`` keep exactly their
+    old meanings (the tests pin both counts); the pads, the
+    battery, the thick arm segments, the rest arm, the
+    gearbox housings, the servo-lead cable and the part
+    labels travel in their own keys, so a caller that only
+    reads ``rects`` / ``circles`` / ``arm`` / ``gripper`` /
+    ``visor`` sees the figure it always saw.
+    The visor is a face symbol, not a projection: it is the
+    visor's own Y-by-Z size from the proportions, centred on
+    the head's -X edge. In the side plane there is no visor
+    to draw -- the face is edge-on there -- so ``visor`` is
+    None, and the eyes and chest light stay as the dots they
+    are (the eyes are separated in Y, so the profile shows
+    both; the chest light sits on the torso's centre line).
+    """
     # Local import: robot_model imports this module, so the
     # shared proportions are fetched at call time, not load time.
     from .robot_model import robot_proportions
 
+    if plane not in ("front", "side"):
+        raise ValueError(
+            f"unknown outline plane: {plane!r} (expected 'front' or 'side')"
+        )
     p = robot_proportions(layout)
     sx = layout.station_x_m
+    sy = layout.station_y_m
+    # The horizontal axis: design X in the front plane,
+    # design Y in the profile.
+    haxis = 0 if plane == "front" else 1
+    sh = sx if plane == "front" else sy
     leg = layout.leg_height_m
     torso_base = layout.torso_base_m
     torso_top = torso_base + layout.torso_height_m
     head_bottom = layout.height_m - 0.0875
+    pelvis_x, pelvis_y, pelvis_h = p["pelvis_size_m"]
+    torso_x, torso_y, _torso_z = p["torso_size_m"]
+    head_x, head_y, head_z = p["head_size_m"]
+    pelvis_w = pelvis_x if plane == "front" else pelvis_y
+    torso_w = torso_x if plane == "front" else torso_y
+    head_w = head_x if plane == "front" else head_y
     rects = [
-        # (centre_x, centre_z, width, height, kind) -- the wheeled
+        # (centre_h, centre_z, width, height, kind) -- the wheeled
         # base: a deck disc and the pedestal column, not a legs
         # block (the wheels themselves are circles, below).
-        (sx, p["deck_centre_z_m"], 2.0 * p["deck_radius_m"],
+        (sh, p["deck_centre_z_m"], 2.0 * p["deck_radius_m"],
          p["deck_height_m"], "deck"),
-        (sx, p["pedestal_centre_z_m"], 2.0 * p["pedestal_radius_m"],
+        (sh, p["pedestal_centre_z_m"], 2.0 * p["pedestal_radius_m"],
          p["pedestal_height_m"], "column"),
-        (sx, leg + 0.022, 0.088, 0.045, "pelvis"),
-        (sx, (torso_base + torso_top) / 2, 0.098, layout.torso_height_m, "torso"),
-        (sx, (torso_top + head_bottom) / 2, 0.030,
-         max(head_bottom - torso_top, 0.0), "neck"),
-        (sx, layout.height_m - 0.045, 0.076, 0.085, "head"),
+        (sh, leg + pelvis_h / 2.0, pelvis_w, pelvis_h, "pelvis"),
+        (sh, (torso_base + torso_top) / 2, torso_w,
+         layout.torso_height_m, "torso"),
+        (sh, (torso_top + head_bottom) / 2, 2.0 * p["neck_radius_m"],
+         p["neck_height_m"], "neck"),
+        (sh, p["head_centre_z_m"], head_w, head_z, "head"),
     ]
-    hx, _hy, hz = pose.hand_m
+    hx, hy, hz = pose.hand_m
     spread = 0.006 + 0.014 * pose.grip_open
-    gripper = [
-        ((hx - spread, hz + 0.012), (hx - spread, hz - 0.034)),
-        ((hx + spread, hz + 0.012), (hx + spread, hz - 0.034)),
-    ]
+    if plane == "front":
+        gripper = [
+            ((hx - spread, hz + 0.012), (hx - spread, hz - 0.034)),
+            ((hx + spread, hz + 0.012), (hx + spread, hz - 0.034)),
+        ]
+        arm = [
+            (pose.shoulder_m[0], pose.shoulder_m[2]),
+            (pose.elbow_m[0], pose.elbow_m[2]),
+            (hx, hz),
+        ]
+    else:
+        gripper = [
+            ((hy - spread, hz + 0.012), (hy - spread, hz - 0.034)),
+            ((hy + spread, hz + 0.012), (hy + spread, hz - 0.034)),
+        ]
+        arm = [
+            (pose.shoulder_m[1], pose.shoulder_m[2]),
+            (pose.elbow_m[1], pose.elbow_m[2]),
+            (hy, hz),
+        ]
     head_cz = p["head_centre_z_m"]
     eye_r = p["eye_diameter_m"] / 2.0
     eye_dx = p["eye_separation_m"] / 2.0
     chest_z = torso_base + 0.55 * layout.torso_height_m
     chest_x = sx - p["torso_size_m"][0] / 2.0 - p["chest_panel_size_m"][0] / 2.0
     circles = [
-        # (centre_x, centre_z, radius, kind)
-        (pose.shoulder_m[0], pose.shoulder_m[2],
+        # (centre_h, centre_z, radius, kind)
+        (pose.shoulder_m[haxis], pose.shoulder_m[2],
          p["shoulder_radius_m"], "shoulder"),
-        (pose.elbow_m[0], pose.elbow_m[2],
+        (pose.elbow_m[haxis], pose.elbow_m[2],
          p["elbow_radius_m"], "elbow"),
-        (hx, hz, p["wrist_radius_m"], "wrist"),
-        (sx - eye_dx, head_cz, eye_r, "eye"),
-        (sx + eye_dx, head_cz, eye_r, "eye"),
-        (chest_x, chest_z, p["chest_light_diameter_m"] / 2.0, "chest_light"),
+        (hx if plane == "front" else hy, hz, p["wrist_radius_m"], "wrist"),
+        (sh - eye_dx, head_cz, eye_r, "eye"),
+        (sh + eye_dx, head_cz, eye_r, "eye"),
+        (chest_x if plane == "front" else sh, chest_z,
+         p["chest_light_diameter_m"] / 2.0, "chest_light"),
         # The Y-axis wheels project to circles in the front plane;
-        # both wheels share this centre and radius.
-        (sx, p["wheel_radius_m"], p["wheel_radius_m"], "wheel"),
-        (sx, p["wheel_radius_m"], p["wheel_radius_m"], "wheel"),
+        # both wheels share this centre and radius. In the profile
+        # they separate along Y, one per wheel.
+        (sh, p["wheel_radius_m"], p["wheel_radius_m"], "wheel"),
+        (sh, p["wheel_radius_m"], p["wheel_radius_m"], "wheel"),
+    ]
+    if plane == "side":
+        circles[6] = (
+            sy - p["wheel_track_m"] / 2.0,
+            p["wheel_radius_m"], p["wheel_radius_m"], "wheel",
+        )
+        circles[7] = (
+            sy + p["wheel_track_m"] / 2.0,
+            p["wheel_radius_m"], p["wheel_radius_m"], "wheel",
+        )
+    # The visor, from its own proportions: Y-by-Z size, centred
+    # on the head's -X edge. None in the profile -- the face is
+    # edge-on there, so there is no visor to draw.
+    visor_x, visor_y, visor_z = p["visor_size_m"]
+    if plane == "front":
+        visor = (
+            sx - head_x / 2.0,
+            head_cz,
+            visor_y,
+            visor_z,
+        )
+    else:
+        visor = None
+    # -- the new parts, in their own keys. The pads: two
+    #    rectangles in this plane (front/rear in X, left/right
+    #    in Y), sitting on the floor at the deployed rectangle's
+    #    corners. The battery: the box low in the base.
+    pad_sx, pad_sy, pad_sz = p["pad_size_m"]
+    if plane == "front":
+        pad_half = p["pad_half_x_m"]
+        pad_centres = (
+            sx - (pad_half - pad_sx / 2.0),
+            sx + (pad_half - pad_sx / 2.0),
+        )
+        pad_w = pad_sx
+    else:
+        pad_half = p["pad_half_y_m"]
+        pad_centres = (
+            sy - (pad_half - pad_sy / 2.0),
+            sy + (pad_half - pad_sy / 2.0),
+        )
+        pad_w = pad_sy
+    pads = [
+        (centre, p["pad_centre_z_m"], pad_w, pad_sz)
+        for centre in pad_centres
+    ]
+    battery_size = p["battery_size_m"]
+    battery = (
+        sh,
+        p["battery_centre_z_m"],
+        battery_size[haxis],
+        battery_size[2],
+    )
+    # -- the arm as thick segments, not a 2 px line: the
+    #    upper arm and forearm at their own radii from the
+    #    proportions, and the rest arm hanging on the +Y side.
+    arm_segments = [
+        (
+            arm[0][0], arm[0][1], arm[1][0], arm[1][1],
+            p["upper_arm_radius_m"],
+        ),
+        (
+            arm[1][0], arm[1][1], arm[2][0], arm[2][1],
+            p["forearm_radius_m"],
+        ),
+    ]
+    rest_y = sy + torso_y / 2.0 + p["rest_arm_cap_radius_m"] * 0.6
+    rest_shoulder_z = float(layout.shoulder_z_m)
+    rest_elbow_z = rest_shoulder_z - 0.90 * float(layout.upper_arm_m)
+    rest_hand_z = (
+        float(layout.leg_height_m) + 0.40 * p["pelvis_height_m"]
+    )
+    if plane == "front":
+        rest_arm = [
+            (sx, rest_shoulder_z),
+            (sx, rest_elbow_z),
+            (sx, rest_hand_z),
+        ]
+    else:
+        rest_arm = [
+            (rest_y, rest_shoulder_z),
+            (rest_y, rest_elbow_z),
+            (rest_y, rest_hand_z),
+        ]
+    # -- the joint gearboxes: squares on their joints, the
+    #    machined housings the servos drive through (the
+    #    housing is what you see from the front -- the copper
+    #    motor body sits inside it). The shoulder gearbox
+    #    never moves; the elbow and wrist gearboxes ride the arm.
+    gearbox = 1.35
+    servo_rects = [
+        (
+            pose.shoulder_m[haxis], pose.shoulder_m[2],
+            p["shoulder_servo_diameter_m"] * gearbox, "shoulder gearbox",
+        ),
+        (
+            pose.elbow_m[haxis], pose.elbow_m[2],
+            p["elbow_servo_diameter_m"] * gearbox, "elbow gearbox",
+        ),
+        (
+            hx if plane == "front" else hy, hz,
+            p["wrist_servo_diameter_m"] * gearbox, "wrist gearbox",
+        ),
+    ]
+    # -- the servo leads: one run from the controller to the
+    #    shoulder, then one clipped alongside the arm, offset
+    #    off the arm's centreline (the offset's Z component
+    #    shows in both planes, its Y component only in the
+    #    profile). Two polylines, in the plane's own (h, z).
+    off = p["cable_offset_m"]
+    off_h = 0.0 if plane == "front" else off[1]
+    off_z = off[2]
+    ctrl_h = (
+        sx + torso_x / 2.0 + p["controller_size_m"][0] / 2.0
+        if plane == "front" else sy
+    )
+    ctrl_z = torso_base + 0.55 * layout.torso_height_m
+    cable = [
+        [
+            (ctrl_h, ctrl_z),
+            (arm[0][0] + off_h, arm[0][1] + off_z),
+        ],
+        [
+            (arm[0][0] + off_h, arm[0][1] + off_z),
+            (arm[1][0] + off_h, arm[1][1] + off_z),
+            (arm[2][0] + off_h, arm[2][1] + off_z),
+        ],
+    ]
+    # -- part labels: (text, anchor_h, anchor_z, anchor) --
+    #    "start" draws the text right of the anchor, "end"
+    #    left of it, so each label sits in the empty space
+    #    beside its part instead of across the figure.
+    hand_h = hx if plane == "front" else hy
+    pad_rear = pad_centres[1] + pad_w / 2.0
+    labels = [
+        ("HEAD", sh + head_w / 2.0 + 0.01, head_cz, "start"),
+        (
+            "GEARBOX",
+            pose.shoulder_m[haxis]
+            - p["shoulder_servo_diameter_m"] * 1.35 / 2.0 - 0.01,
+            pose.shoulder_m[2],
+            "end",
+        ),
+        (
+            "PANEL",
+            (chest_x - 0.01) if plane == "front" else (sh - 0.06),
+            chest_z,
+            "end",
+        ),
+        ("BATTERY", sh + p["deck_radius_m"] + 0.01,
+         p["battery_centre_z_m"], "start"),
+        ("PAD", pad_rear + 0.01, p["pad_centre_z_m"], "start"),
+        ("GRIPPER", hand_h + 0.02, hz - 0.05, "start"),
     ]
     return {
         "rects": rects,
         "circles": circles,
-        "arm": [
-            (pose.shoulder_m[0], pose.shoulder_m[2]),
-            (pose.elbow_m[0], pose.elbow_m[2]),
-            (hx, hz),
-        ],
+        "arm": arm,
         "gripper": gripper,
-        "visor": (sx - 0.040, layout.height_m - 0.045, 0.055, 0.020),
+        "visor": visor,
         "height_m": layout.height_m,
         "station_x_m": sx,
+        "station_y_m": sy,
         "action": pose.action,
+        "plane": plane,
+        "pads": pads,
+        "battery": battery,
+        "arm_segments": arm_segments,
+        "rest_arm": rest_arm,
+        "servo_rects": servo_rects,
+        "cable": cable,
+        "labels": labels,
     }
 
 
@@ -1466,14 +1684,19 @@ def _apparatus_xml(apparatus) -> tuple[str, str]:
     """The render-model XML for the practical's apparatus
     parts, as (materials, geoms): one material per part, from
     the part's own ``colour`` hex, and one geom per part -- a
-    box at half extents, or a cylinder (radius, half length)
-    standing upright in the design frame. ``apparatus`` is
-    the resolved list from :mod:`mimforge.blueprint3d`
-    (``name``, ``shape``, ``size_mm``, ``position_mm``,
-    ``colour``, optional ``axis``); a part that is malformed
-    in any way, or a cylinder whose axis is neither Z nor X
-    nor Y, is left out rather than drawn wrong. Empty when
-    there is no apparatus."""
+    box at half extents, a sphere at its radius, or a cylinder
+    (radius, half length) standing upright in the design
+    frame. A helix spring renders as its bounding cylinder
+    (the coarse render draws envelopes, not coils).
+    ``apparatus`` is the resolved list from
+    :mod:`mimforge.blueprint3d` (``name``, ``shape``,
+    ``size_mm``, ``position_mm``, ``colour``, optional
+    ``axis``); a part that is malformed in any way, a
+    cylinder whose axis is neither Z nor X nor Y, or a
+    diagonal from/to segment (a ray line: the coarse render
+    has no diagonal geoms, and a 2 mm line on the paper is
+    invisible at render scale) is left out rather than drawn
+    wrong. Empty when there is no apparatus."""
     materials: list[str] = []
     geoms: list[str] = []
     if not isinstance(apparatus, (list, tuple)):
@@ -1485,7 +1708,12 @@ def _apparatus_xml(apparatus) -> tuple[str, str]:
         size = part.get("size_mm")
         position = part.get("position_mm")
         colour = part.get("colour")
-        if shape not in ("box", "cylinder"):
+        if shape not in ("box", "cylinder", "sphere", "helix"):
+            continue
+        if shape == "cylinder" and (
+            part.get("from_mm") is not None
+            and part.get("to_mm") is not None
+        ):
             continue
         if (
             not isinstance(size, (list, tuple)) or len(size) != 3
@@ -1514,6 +1742,14 @@ def _apparatus_xml(apparatus) -> tuple[str, str]:
             geoms.append(
                 f'    <geom name="{name}" type="box" '
                 f'size="{hx:.4f} {hy:.4f} {hz:.4f}" '
+                f'pos="{x:.4f} {y:.4f} {z:.4f}" material="{name}"/>'
+            )
+            continue
+        if shape == "sphere":
+            radius = float(size[0]) / 2000.0
+            geoms.append(
+                f'    <geom name="{name}" type="sphere" '
+                f'size="{radius:.4f}" '
                 f'pos="{x:.4f} {y:.4f} {z:.4f}" material="{name}"/>'
             )
             continue

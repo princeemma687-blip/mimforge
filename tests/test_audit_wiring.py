@@ -574,7 +574,7 @@ def _finish_enumeration(window, tmp_path, monkeypatch, backend, fake):
     lesson_html = (html_file.read_text(encoding="utf-8")
                    if html_file.is_file() else "")
     check("Playback · EXPORT HTML",
-          html_file.is_file() and "AI VOICE" in lesson_html,
+          html_file.is_file() and "APP VOICE" in lesson_html,
           "lesson page written with its AI-voice label intact")
 
     # ---- Rail: MOTION + checker -------------------------------------------
@@ -587,7 +587,7 @@ def _finish_enumeration(window, tmp_path, monkeypatch, backend, fake):
           and motion_module.motion_enabled() == motion_before,
           "motion preference flipped and restored")
     window.checker_button.click()
-    check("Rail · MUSE CHECK button (not set up — honest)",
+    check("Rail · CHECK button (not set up — honest)",
           "NOT SET UP" in window.checker_button.text()
           and "NOT SET UP" in window.statusBar().currentMessage(),
           f"button: {window.checker_button.text()!r}; "
@@ -672,7 +672,7 @@ def test_line_a_checker_configured_toggles_honestly(app, tmp_path, monkeypatch):
     off_text = window.checker_button.text()
     window.checker_button.click()
     on_text = window.checker_button.text()
-    verdict("Rail · MUSE CHECK toggle (configured)", "WIRED",
+    verdict("Rail · CHECK toggle (configured)", "WIRED",
             f"toggle flipped the label {off_text!r} -> {on_text!r}")
     assert off_text != on_text
     assert "NOT SET UP" not in on_text
@@ -917,7 +917,7 @@ def test_line_a_frame_capture_survives_broken_driver_world(tmp_path):
 
 # ------------------------------------------------------------ the upgrade
 # enumeration (2026-12-03 pre-ship audit): the controls the big
-# upgrade added -- IMPORT PHOTO, ASK CLAUDE TO ANALYSE THIS VIDEO,
+# upgrade added -- IMPORT PHOTO, ANALYSE THIS VIDEO,
 # and the Deliver QNX section -- driven through the real window,
 # with stubs only at the documented seams (the file dialog, the
 # photo segmenter class, the assisted service's client).
@@ -974,7 +974,7 @@ def test_line_a_upgrade_controls_enumeration(app, tmp_path, monkeypatch):
           not window.simulate_panel.replay_button.isEnabled(),
           "a photo has no motion, so replay must not enable")
 
-    # ---- Author: ASK CLAUDE TO ANALYSE THIS VIDEO -------------------
+    # ---- Author: ANALYSE THIS VIDEO -------------------
     # Seed the low-coverage video record the offer rule fires on,
     # with an assisted service that has no client (the honest
     # NOT SET UP case): the click must say so plainly and leave
@@ -1000,10 +1000,10 @@ def test_line_a_upgrade_controls_enumeration(app, tmp_path, monkeypatch):
     offered = not ap.assisted_button.isHidden()
     ap.assisted_button.click()
     after = window.current_project.get_record("demonstration", "current")
-    check("Author · ASK CLAUDE TO ANALYSE THIS VIDEO",
+    check("Author · ANALYSE THIS VIDEO",
           offered
           and ap.import_status_label.text() == (
-              "CLAUDE ANALYSIS: NOT SET UP — THE LOCAL RESULT STANDS"
+              "ASSISTED ANALYSIS: NOT SET UP — THE LOCAL RESULT STANDS"
           )
           and after.get("assisted") is None
           and after.get("track", {}).get("coverage_measured") == 0.92,

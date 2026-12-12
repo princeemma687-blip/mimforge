@@ -100,7 +100,17 @@ def test_manifest_derives_from_a_real_gantry_design():
         "monitor_priority": 60,
         "controller_priority": 50,
         "heartbeat_priority": 51,
+        "resmgr_priority": 40,
+        "simulated_gate_priority": 45,
         "heartbeat_ms": 100,
+        "heartbeat_deadline_ms": 300,
+        "heartbeat_deadline_rule": (
+            "3x the heartbeat interval declared in HELLO"
+        ),
+        "latching": (
+            "first stop reason wins; only a deliberate RESET clears "
+            "a latched stop; a stop never auto-resumes"
+        ),
         "protocol": "safety_protocol.h",
         "protocol_version": 1,
         "speed_cap_um_s": 250000,

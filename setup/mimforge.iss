@@ -45,6 +45,14 @@ Source: "..\dist\Mimforge\*"; DestDir: "{app}"; Flags: ignoreversion recursesubd
 ; Licence notices ship inside the app folder (see mimforge.spec datas).
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\SBOM.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+; Legal docs (gate 2026-12-11 §4): bundled by mimforge.spec into
+; dist\Mimforge\docs and therefore already inside the wildcard copy
+; above; listed explicitly here, as SBOM.md is, so they are
+; guaranteed to land in {app}\docs. A teacher opens them from the
+; installed app folder (File Explorer > Mimforge > docs).
+Source: "..\docs\TERMS_OF_USE.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\PRIVACY_POLICY.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\ABOUT.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\Mimforge.exe"

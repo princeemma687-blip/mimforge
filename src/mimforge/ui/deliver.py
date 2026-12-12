@@ -181,8 +181,16 @@ class DeliverPanel(QWidget):
             "ONE FILE — EVERYTHING FOR THIS PROJECT IS INSIDE IT"
         )
         layout.addWidget(self.blueprint_caption)
+        # The final-touches button is neutral on purpose: the
+        # step sends the blueprint's prose for polishing and the
+        # teacher reviews every change before anything is
+        # applied. Naming the service on the button would break
+        # the invisibility rule (no model / service / cloud
+        # wording in workflow UI), and making the step automatic
+        # would send prose without a tap -- so the button stays
+        # an explicit tap, with a neutral label.
         self.touches_button = QPushButton(
-            "✦  UPLOAD TO OUR CLOUD AI SERVICE FOR FINAL TOUCHES"
+            "✦  POLISH THIS BLUEPRINT"
         )
         self.touches_button.setFont(mono_font(11, bold=True))
         self.touches_button.setIcon(make_icon("check", 20))

@@ -72,7 +72,7 @@ def test_author_panel_voice_label_states(app):
     panel = AuthoringPanel()
     draft = _draft()
     panel.load_draft(draft)
-    assert "AI VOICE WILL READ THIS STEP" in panel.voice_label.text()
+    assert "APP VOICE WILL READ THIS STEP" in panel.voice_label.text()
     draft.steps[0].voice_audio = StepAudio.teacher(_tiny_wav(0.9)).to_dict()
     panel.refresh_voice_label()
     assert "TEACHER VOICE" in panel.voice_label.text()
@@ -144,5 +144,5 @@ def test_build_lesson_carries_teacher_and_ai_voices(app, tmp_path, monkeypatch):
     assert by_order[2].audio.label == AI_VOICE_LABEL
     message = window.statusBar().currentMessage()
     assert "TEACHER VOICE ON 1 STEP(S)" in message
-    assert "AI VOICE" in message
+    assert "APP VOICE" in message
     window.close()

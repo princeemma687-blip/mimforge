@@ -158,10 +158,18 @@ def _sine_track(area=770.0, cy=500.0, amp=150.0):
     track has. ``amp=0`` is the still load a static assessment
     needs: a sine track assessed as static would now (correctly)
     fail the spread check, so static assessments must use a
-    track that actually stays in one place."""
+    track that actually stays in one place. The positions carry
+    deterministic sub-pixel jitter, as a filmed object's
+    centroid does -- an exactly constant track is a static
+    graphic, and the footage identity check rightly fails it."""
     t = np.linspace(0, 20, 601)
-    xs = 360.0 + amp * np.sin(2 * np.pi * t / 1.9)
-    ys = np.full_like(t, cy)
+    rng = np.random.default_rng(7)
+    xs = (
+        360.0
+        + amp * np.sin(2 * np.pi * t / 1.9)
+        + rng.uniform(-0.5, 0.5, t.size)
+    )
+    ys = np.full_like(t, cy) + rng.uniform(-0.5, 0.5, t.size)
     return TrackResult(
         times=t,
         xs=xs,

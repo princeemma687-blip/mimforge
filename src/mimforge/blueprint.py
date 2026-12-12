@@ -61,7 +61,14 @@ from .delivery import (
 from .design import PLATFORM_ID, GantryParameters
 from .manifest import CapabilityManifest, manifest_digest
 from .risk import RiskAssessment
-from .robot_model import robot_stability_budget
+from .robot_model import (
+    BATTERY_AVERAGE_DRAW_W,
+    BATTERY_CAPACITY_AH,
+    BATTERY_VOLTAGE_V,
+    battery_runtime_hours,
+    robot_proportions,
+    robot_stability_budget,
+)
 from .variations import build_variations, payload_for_template
 from .visuals import robot_layout
 from .worked_example import build_worked_example
@@ -141,6 +148,8 @@ section.frame { border:1px solid #343A42; background:#1B1E24;
   margin:10px 0 0; font-size:12px; letter-spacing:1px; color:#D7DDE3; }
 #demo-readouts b { color:#8A929A; font-weight:normal; margin-right:6px; }
 #demo-state { font-size:12px; letter-spacing:1px; color:#00E5FF;
+  margin:6px 0 0; }
+#inspect-readout { font-size:12px; letter-spacing:1px; color:#FFB020;
   margin:6px 0 0; }
 """
 
@@ -378,9 +387,14 @@ _SCENE_SCRIPT = """
   var meshByName = {};
   var lineMesh = null;
   var armMeshes = {};
+  var cableMeshes = {};
   var shoulderMm = null, armL1 = 0, armL2 = 0, baseHandMm = null;
   var gripOffsets = {};
   var demoBase = null, demoRun = null;
+  // ---- click-to-inspect state: the highlighted part's box,
+  // and the chest panel's live screen (canvas texture).
+  var inspectBox = null;
+  var chestCanvas = null, chestTexture = null;
   // ---- the demo's arm solve: the same two-link solve the
   // app runs in Python (visuals.solve_robot_pose), in
   // millimetres in the design frame, starting from the solved
@@ -423,24 +437,79 @@ _SCENE_SCRIPT = """
       new THREE.Vector3(0, 1, 0), dir.normalize());
     mesh.scale.set(1, len, 1);
   }
-  function applyArmMm(handMm) {
+  function applyArmMm(handMm, gripOpen) {
     if (!shoulderMm || !armMeshes['Robot — Upper arm']) { return; }
     var solved = solveArmMm(handMm);
     setSegmentMm(armMeshes['Robot — Upper arm'], shoulderMm, solved.elbow);
     setSegmentMm(armMeshes['Robot — Forearm'], solved.elbow, solved.hand);
+    // The joint servos ride the arm: the elbow servo sits on
+    // the solved elbow, the wrist and gripper servos on the
+    // solved hand (the shoulder servo never moves -- it is
+    // bolted to the torso at the shoulder).
+    var elbowServo = meshByName['Robot — Elbow servo'];
+    if (elbowServo) {
+      elbowServo.position.set(solved.elbow[0], solved.elbow[1], solved.elbow[2]);
+    }
+    // The gearboxes ride their joints with the offset they
+    // were built with (the shoulder gearbox is static, like
+    // the shoulder servo); the servo leads ride the arm,
+    // re-solved from the solved joints with their own offset
+    // off the arm's centreline.
+    var elbowGearbox = meshByName['Robot — Gearbox, elbow'];
+    if (elbowGearbox && elbowGearbox.userData.jointOffset) {
+      var eo = elbowGearbox.userData.jointOffset;
+      elbowGearbox.position.set(
+        solved.elbow[0] + eo[0], solved.elbow[1] + eo[1],
+        solved.elbow[2] + eo[2]);
+    }
+    var wristGearbox = meshByName['Robot — Gearbox, wrist'];
+    if (wristGearbox && wristGearbox.userData.jointOffset) {
+      var wo = wristGearbox.userData.jointOffset;
+      wristGearbox.position.set(
+        solved.hand[0] + wo[0], solved.hand[1] + wo[1],
+        solved.hand[2] + wo[2]);
+    }
+    function moveCable(mesh, fromMm, toMm) {
+      if (!mesh || !mesh.userData.cableOffset) { return; }
+      var o = mesh.userData.cableOffset;
+      setSegmentMm(mesh,
+        [fromMm[0] + o[0], fromMm[1] + o[1], fromMm[2] + o[2]],
+        [toMm[0] + o[0], toMm[1] + o[1], toMm[2] + o[2]]);
+    }
+    moveCable(cableMeshes['Robot — Cable, upper arm'],
+              shoulderMm, solved.elbow);
+    moveCable(cableMeshes['Robot — Cable, forearm'],
+              solved.elbow, solved.hand);
     var wrist = meshByName['Robot — Wrist'];
     if (wrist) { wrist.position.set(solved.hand[0], solved.hand[1], solved.hand[2]); }
-    ['Robot — Gripper palm', 'Robot — Gripper prong, left',
-     'Robot — Gripper prong, right'].forEach(function (name) {
+    var grip = (gripOpen === undefined || gripOpen === null) ? 0.15 : gripOpen;
+    ['Robot — Wrist servo', 'Robot — Gripper servo',
+     'Robot — Gripper palm'].forEach(function (name) {
       var mesh = meshByName[name], off = gripOffsets[name];
       if (mesh && off) {
         mesh.position.set(solved.hand[0] + off[0], solved.hand[1] + off[1],
                           solved.hand[2] + off[2]);
       }
     });
+    // The prongs spread with the grip, 6 mm half-gap closed
+    // to 20 mm open -- the Python outline's
+    // 0.006 + 0.014 * grip_open, in millimetres, along the
+    // design Y the prongs straddle.
+    ['Robot — Gripper prong, left',
+     'Robot — Gripper prong, right'].forEach(function (name) {
+      var mesh = meshByName[name], off = gripOffsets[name];
+      if (mesh && off) {
+        var sign = off[1] >= 0 ? 1 : -1;
+        mesh.position.set(solved.hand[0] + off[0],
+                          solved.hand[1] + sign * (6 + 14 * grip),
+                          solved.hand[2] + off[2]);
+      }
+    });
   }
   function cloneDemoState(state) {
-    var out = { parts: {}, hand: state.hand ? state.hand.slice() : null };
+    var out = { parts: {}, hand: state.hand ? state.hand.slice() : null,
+                grip: (state.grip === undefined || state.grip === null)
+                  ? 0.15 : state.grip };
     Object.keys(state.parts).forEach(function (name) {
       var p = state.parts[name];
       out.parts[name] = {
@@ -472,7 +541,10 @@ _SCENE_SCRIPT = """
         size: specPart ? specPart.size_mm.slice() : null
       };
     });
-    demoBase = { parts: parts, hand: baseHandMm ? baseHandMm.slice() : null };
+    // The base grip is the pose's own grip_open (0.15, nearly
+    // closed): the gripper rests as the pose solved it.
+    demoBase = { parts: parts, hand: baseHandMm ? baseHandMm.slice() : null,
+                 grip: 0.15 };
   }
   function applyDemoState(state) {
     Object.keys(state.parts).forEach(function (name) {
@@ -499,7 +571,7 @@ _SCENE_SCRIPT = """
       if (st.rotation) { mesh.rotation.set(st.rotation[0], st.rotation[1], st.rotation[2]); }
       if (st.colour) { mesh.material.color.set(st.colour); }
     });
-    applyArmMm(state.hand || demoBase.hand);
+    applyArmMm(state.hand || demoBase.hand, state.grip);
   }
   function demoStateEl() { return document.getElementById('demo-state'); }
   function demoReadoutsEl() { return document.getElementById('demo-readouts'); }
@@ -515,6 +587,37 @@ _SCENE_SCRIPT = """
       span.appendChild(document.createTextNode(readouts[key]));
       box.appendChild(span);
     });
+    // The chest panel mirrors the same readouts, live: the
+    // first two entries on the robot's own screen, or READY
+    // when nothing is running.
+    var keys = Object.keys(readouts);
+    drawChestScreen(
+      keys.length ? keys[0] + ' ' + readouts[keys[0]] : 'READY',
+      keys.length > 1 ? keys[1] + ' ' + readouts[keys[1]] : ''
+    );
+  }
+  // The chest panel's screen: a canvas texture on a plane on
+  // the panel's -X face, drawn by drawChestScreen and kept
+  // live by showDemoReadouts. Two lines, no more -- the panel
+  // is 56 mm wide, and a third line would be unreadable.
+  function drawChestScreen(line1, line2) {
+    if (!chestCanvas || !chestTexture) { return; }
+    var ctx = chestCanvas.getContext('2d');
+    ctx.fillStyle = '#101216';
+    ctx.fillRect(0, 0, chestCanvas.width, chestCanvas.height);
+    ctx.strokeStyle = '#00e5ff';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(2, 2, chestCanvas.width - 4, chestCanvas.height - 4);
+    ctx.fillStyle = '#00e5ff';
+    ctx.font = 'bold 24px monospace';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(line1).slice(0, 18), 12, 44);
+    if (line2) {
+      ctx.fillStyle = '#d7dde3';
+      ctx.font = '20px monospace';
+      ctx.fillText(String(line2).slice(0, 20), 12, 86);
+    }
+    chestTexture.needsUpdate = true;
   }
   function startDemoStep(run, index) {
     var step = spec.demo.steps[index];
@@ -522,6 +625,9 @@ _SCENE_SCRIPT = """
     run.tMs = 0;
     run.from = cloneDemoState(run.current);
     run.to = cloneDemoState(run.current);
+    // A demo moves the arm: drop the inspect highlight, or
+    // it would point at where the part used to be.
+    clearInspect();
     Object.keys(step.moves || {}).forEach(function (name) {
       var move = step.moves[name];
       if (!run.to.parts[name]) { run.to.parts[name] = {}; }
@@ -532,6 +638,8 @@ _SCENE_SCRIPT = """
       if (move.line_to_mm) { run.to.parts[name].lineTo = move.line_to_mm.slice(); }
     });
     run.to.hand = step.hand_mm ? step.hand_mm.slice() : demoBase.hand;
+    run.to.grip = (step.grip_open === undefined || step.grip_open === null)
+      ? run.current.grip : step.grip_open;
     var stateEl = demoStateEl();
     if (stateEl) { stateEl.textContent = step.label; }
     showDemoReadouts(step.readouts || {});
@@ -587,6 +695,11 @@ _SCENE_SCRIPT = """
     blended.hand = fromHand.map(function (v, i) {
       return v + (toHand[i] - v) * s;
     });
+    var fromGrip = (run.from.grip === undefined || run.from.grip === null)
+        ? 0.15 : run.from.grip,
+        toGrip = (run.to.grip === undefined || run.to.grip === null)
+        ? 0.15 : run.to.grip;
+    blended.grip = fromGrip + (toGrip - fromGrip) * s;
     applyDemoState(blended);
     if (frac >= 1) {
       run.current = cloneDemoState(run.to);
@@ -675,18 +788,48 @@ _SCENE_SCRIPT = """
     // the same rotated group as the machine and share this one
     // renderer.
     var glowWords = ['visor', 'eye', 'light', 'antenna tip'];
+    // Surface finish: the robot's parts carry their material --
+    // brushed aluminium arm segments, matte plastic torso and
+    // head, rubber wheels and cables, machined copper motors --
+    // so the figure reads as built things, not flat colour.
+    // Parts without a finish keep the old neutral material.
+    var finishes = { metal: [0.7, 0.35], plastic: [0.05, 0.75],
+                    rubber: [0.0, 0.95], motor: [0.6, 0.4] };
     function renderShapedPart(part) {
       var size = part.size_mm, pos = part.position_mm;
       var lower = part.name.toLowerCase();
       var glow = glowWords.some(function (w) { return lower.indexOf(w) >= 0; });
+      var fin = finishes[part.finish] || [0.25, 0.6];
       var material = new THREE.MeshStandardMaterial({
         color: new THREE.Color(part.colour),
         emissive: glow ? new THREE.Color(part.colour) : new THREE.Color(0x000000),
         emissiveIntensity: glow ? 0.35 : 0,
-        metalness: 0.25, roughness: 0.6 });
+        metalness: fin[0], roughness: fin[1],
+        transparent: (typeof part.opacity === 'number'),
+        opacity: (typeof part.opacity === 'number') ? part.opacity : 1 });
       var mesh = null;
       var up = new THREE.Vector3(0, 1, 0);
-      if (part.shape === 'sphere') {
+      if (part.shape === 'helix') {
+        // A coil, drawn as a line in the part's own local frame
+        // (centred at the origin, so the demo's scale and
+        // position stretch and move it exactly like the solid
+        // cylinder it replaces): the Hooke spring, 10 turns.
+        var turns = part.helix_turns || 10;
+        var radius = size[0] / 2, height = size[2];
+        var points = [];
+        var segs = turns * 16;
+        for (var i = 0; i <= segs; i++) {
+          var t = i / segs * turns * Math.PI * 2;
+          points.push(new THREE.Vector3(
+            radius * Math.cos(t), radius * Math.sin(t),
+            -height / 2 + height * i / segs));
+        }
+        mesh = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(points),
+          new THREE.LineBasicMaterial({
+            color: new THREE.Color(part.colour) }));
+        mesh.position.set(pos[0], pos[1], pos[2]);
+      } else if (part.shape === 'sphere') {
         mesh = new THREE.Mesh(
           new THREE.SphereGeometry(size[0] / 2, 20, 14), material);
         mesh.position.set(pos[0], pos[1], pos[2]);
@@ -705,7 +848,22 @@ _SCENE_SCRIPT = """
           material);
         mesh.position.copy(from.clone().add(to).multiplyScalar(0.5));
         mesh.quaternion.setFromUnitVectors(up, dir.normalize());
-        mesh.scale.set(1, len, 1);
+        // A segment may start hidden (the optics ray lines,
+        // drawn by the demo): its initial scale comes from
+        // the part when one is declared, else unit-by-length.
+        if (part.initial_scale) {
+          mesh.scale.set(part.initial_scale[0], part.initial_scale[1],
+                         part.initial_scale[2]);
+        } else {
+          mesh.scale.set(1, len, 1);
+        }
+        // A cable run is re-solved with the arm it rides, so
+        // it is tracked by name and its offset off the arm's
+        // centreline is kept on the mesh.
+        if (part.cable_offset_mm) {
+          mesh.userData.cableOffset = part.cable_offset_mm;
+          cableMeshes[part.name] = mesh;
+        }
         if (part.name === 'Robot — Upper arm' ||
             part.name === 'Robot — Forearm') {
           armMeshes[part.name] = mesh;
@@ -726,16 +884,147 @@ _SCENE_SCRIPT = """
           new THREE.BoxGeometry(size[0], size[1], size[2]), material);
         mesh.position.set(pos[0], pos[1], pos[2]);
       }
+      // A gearbox rides its joint: its offset from the
+      // joint's own centre is kept on the mesh, so the demo
+      // can move it with the solved elbow and hand (the
+      // shoulder gearbox never moves -- the shoulder is
+      // bolted to the torso).
+      if (part.name.indexOf('Robot — Gearbox, ') === 0) {
+        var joint = part.name.slice('Robot — Gearbox, '.length);
+        joint = joint.charAt(0).toUpperCase() + joint.slice(1);
+        var jointPart = null;
+        (spec.robot_parts || []).forEach(function (q) {
+          if (q.name === 'Robot — ' + joint) { jointPart = q; }
+        });
+        if (jointPart) {
+          mesh.userData.jointOffset = [
+            pos[0] - jointPart.position_mm[0],
+            pos[1] - jointPart.position_mm[1],
+            pos[2] - jointPart.position_mm[2]];
+        }
+      }
+      // The gripper's rubber pads: small dark boxes on the
+      // prongs' inner faces at their tips, children of the
+      // prong meshes so they ride the prong spread exactly --
+      // a separate part would detach from its prong the
+      // moment the grip changed. The left prong's inner face
+      // is +Y, the right's -Y.
+      if (part.name === 'Robot — Gripper prong, left' ||
+          part.name === 'Robot — Gripper prong, right') {
+        var padSign = part.name.indexOf('left') >= 0 ? 1 : -1;
+        var pad = new THREE.Mesh(
+          new THREE.BoxGeometry(size[0] * 0.9, 4, 12),
+          new THREE.MeshStandardMaterial({
+            color: new THREE.Color(0x23262c),
+            metalness: 0.0, roughness: 0.95 }));
+        pad.position.set(
+          0, padSign * (size[1] / 2 + 2), -size[2] / 2 + 6);
+        mesh.add(pad);
+      }
       machine.add(mesh);
       meshByName[part.name] = mesh;
     }
     (spec.robot_parts || []).forEach(renderShapedPart);
     (spec.apparatus_parts || []).forEach(renderShapedPart);
+    // ---- stage labels: one sprite per named part -- the
+    // machine's own parts, the practical's apparatus, and the
+    // robot's landmarks -- floating just above the part, so
+    // the stage reads as a labelled drawing, not an anonymous
+    // pile of boxes. Sprites never intercept clicks (their
+    // raycast is disabled); the labels are for reading, the
+    // meshes underneath are for inspecting.
+    var labelNames = {};
+    (spec.parts || []).forEach(function (p) { labelNames[p.name] = p; });
+    // Derived apparatus details (the burette tap, the meniscus,
+    // the water surfaces, the pin heads, the ray lines) carry
+    // no label of their own: the burette, the pins and the
+    // water already carry the labels, and a sprite per detail
+    // would turn the stage into a parts list.
+    (spec.apparatus_parts || []).forEach(function (p) {
+      if (!p.derived) { labelNames[p.name] = p; }
+    });
+    ['Robot — Head', 'Robot — Torso', 'Robot — Battery',
+     'Robot — Chest panel', 'Robot — Shoulder', 'Robot — Wrist',
+     'Robot — Gripper palm', 'Robot — Stabiliser pad, front left'
+    ].forEach(function (name) {
+      (spec.robot_parts || []).forEach(function (p) {
+        if (p.name === name) { labelNames[name] = p; }
+      });
+    });
+    Object.keys(labelNames).forEach(function (name) {
+      var part = labelNames[name];
+      var size = part.size_mm, pos = part.position_mm;
+      var centre = pos.slice();
+      if (part.from_mm && part.to_mm) {
+        centre = [(part.from_mm[0] + part.to_mm[0]) / 2,
+                  (part.from_mm[1] + part.to_mm[1]) / 2,
+                  (part.from_mm[2] + part.to_mm[2]) / 2];
+      }
+      var canvas = document.createElement('canvas');
+      var measure = canvas.getContext('2d');
+      measure.font = 'bold 26px monospace';
+      var textW = Math.ceil(measure.measureText(name).width);
+      canvas.width = textW + 24;
+      canvas.height = 40;
+      var ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'rgba(16,18,22,0.88)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = '#00e5ff';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(1, 1, canvas.width - 2, canvas.height - 2);
+      ctx.font = 'bold 26px monospace';
+      ctx.fillStyle = '#d7dde3';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(name, 12, canvas.height / 2 + 1);
+      var sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: new THREE.CanvasTexture(canvas), depthTest: true }));
+      sprite.scale.set(canvas.width * 0.85, 34, 1);
+      sprite.position.set(centre[0], centre[1],
+                          centre[2] + size[2] / 2 + 30);
+      sprite.raycast = function () {};
+      machine.add(sprite);
+    });
+    // ---- chest panel screen: a plane on the panel's -X
+    // face, in world coordinates (the machine group is
+    // rotated, so the panel's design position maps to world
+    // as (x, z, -y)). The plane spans the panel's Y extent
+    // (world Z, horizontal) by its Z extent (world Y,
+    // vertical), facing -X -- the side the camera opens on --
+    // so the text reads left to right for the viewer.
+    (function addChestScreen() {
+      var panel = null;
+      (spec.robot_parts || []).forEach(function (p) {
+        if (p.name === 'Robot — Chest panel') { panel = p; }
+      });
+      if (!panel) { return; }
+      var pos = panel.position_mm, size = panel.size_mm;
+      chestCanvas = document.createElement('canvas');
+      chestCanvas.width = 256;
+      chestCanvas.height = 128;
+      chestTexture = new THREE.CanvasTexture(chestCanvas);
+      var screen = new THREE.Mesh(
+        new THREE.PlaneGeometry(size[1] * 0.92, size[2] * 0.92),
+        new THREE.MeshBasicMaterial({ map: chestTexture }));
+      screen.position.set(pos[0] - size[0] / 2 - 1.5, pos[2], -pos[1]);
+      screen.rotation.y = -Math.PI / 2;
+      scene.add(screen);
+      drawChestScreen('READY', '');
+    })();
     var overall = spec.overall_mm;
     var span = Math.max(overall[0], overall[1]);
-    var grid = new THREE.GridHelper(span * 1.6, 16, 0x00e5ff, 0x343a42);
+    var grid = new THREE.GridHelper(spec.grid_size_mm || span * 1.6, 16, 0x00e5ff, 0x343a42);
+    if (spec.grid_centre_mm) {
+      grid.position.set(spec.grid_centre_mm[0], 0, spec.grid_centre_mm[1]);
+    }
     scene.add(grid);
-    centre = new THREE.Vector3(0, overall[2] / 2, 0);
+    // The look-at point is the machine-plus-robot centre
+    // (spec.camera_target_mm), at half the machine's top
+    // height -- the middle of the thing being looked at, not
+    // the gantry's centre, so the robot beside the bench is
+    // in the picture. A spec without one keeps the old
+    // centre, so a hand-made scene still frames.
+    var targetMm = spec.camera_target_mm || [0, overall[2] / 2, 0];
+    centre = new THREE.Vector3(targetMm[0], targetMm[1], targetMm[2]);
     // The default ISO view stands on the side the robot
     // teacher's face points: spec.camera_home_mm is computed
     // from the visor, so the face is visible in the view the
@@ -777,7 +1066,8 @@ _SCENE_SCRIPT = """
                            elbow[2] - shoulder[2]);
         armL2 = Math.hypot(hand[0] - elbow[0], hand[1] - elbow[1],
                            hand[2] - elbow[2]);
-        ['Robot — Gripper palm', 'Robot — Gripper prong, left',
+        ['Robot — Wrist servo', 'Robot — Gripper servo',
+         'Robot — Gripper palm', 'Robot — Gripper prong, left',
          'Robot — Gripper prong, right'].forEach(function (name) {
           var pos = partPos(name);
           if (pos) {
@@ -824,6 +1114,93 @@ _SCENE_SCRIPT = """
     controls.target.copy(centre);
     controls.update();
   });
+  // ---- FRONT / SIDE / TOP: fixed elevations at the same
+  // framing distance as the ISO home, looking at the same
+  // centre. FRONT is the bench front (world -Z, the side the
+  // robot stands on); SIDE is the robot's face side (world
+  // -X); TOP is steeply from above (a hair off vertical, so
+  // the orbit controls keep a defined up direction).
+  var viewDist = Math.hypot(home.x - centre.x, home.z - centre.z);
+  function setView(dx, dy, dz) {
+    camera.position.set(centre.x + dx * viewDist,
+                        centre.y + dy * viewDist,
+                        centre.z + dz * viewDist);
+    controls.target.copy(centre);
+    controls.update();
+  }
+  [['btn-front', 0, 0, -1], ['btn-side', -1, 0, 0],
+   ['btn-top', 0, 1, -0.08]].forEach(function (entry) {
+    var btn = document.getElementById(entry[0]);
+    if (btn) {
+      btn.addEventListener('click', function () {
+        setView(entry[1], entry[2], entry[3]);
+      });
+    }
+  });
+  // ---- click-to-inspect: a click (not a drag -- the pointer
+  // must move less than 6 px between down and up) raycasts
+  // the meshes under it, highlights the first hit with a
+  // yellow box, and names the part, its role and its size in
+  // the inspect readout. The suspension line is a line, not
+  // a mesh, so it is skipped -- it cannot be clicked
+  // reliably. Clicking empty space clears the highlight.
+  function clearInspect() {
+    if (inspectBox) {
+      scene.remove(inspectBox);
+      inspectBox.geometry.dispose();
+      inspectBox.material.dispose();
+      inspectBox = null;
+    }
+    var el = document.getElementById('inspect-readout');
+    if (el) { el.textContent = ''; }
+  }
+  var raycaster = new THREE.Raycaster();
+  var pointerDownAt = null;
+  renderer.domElement.addEventListener('pointerdown', function (e) {
+    pointerDownAt = [e.clientX, e.clientY];
+  });
+  renderer.domElement.addEventListener('pointerup', function (e) {
+    if (!pointerDownAt) { return; }
+    var moved = Math.hypot(e.clientX - pointerDownAt[0],
+                           e.clientY - pointerDownAt[1]);
+    pointerDownAt = null;
+    if (moved > 6) { return; }
+    var rect = renderer.domElement.getBoundingClientRect();
+    var pointer = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    raycaster.setFromCamera(pointer, camera);
+    var hits = raycaster.intersectObjects(machine.children, true)
+      .filter(function (hit) { return !hit.object.isLine; });
+    clearInspect();
+    if (!hits.length) { return; }
+    var hit = hits[0].object;
+    var foundName = null, foundPart = null;
+    Object.keys(meshByName).forEach(function (name) {
+      if (meshByName[name] === hit) { foundName = name; }
+    });
+    if (!foundName) { return; }
+    (spec.parts || []).concat(spec.robot_parts || [],
+      spec.apparatus_parts || []).forEach(function (p) {
+      if (p.name === foundName) { foundPart = p; }
+    });
+    inspectBox = new THREE.BoxHelper(hit, 0xffb020);
+    scene.add(inspectBox);
+    var role = 'MACHINE';
+    if (foundName.indexOf('Robot — ') === 0) { role = 'ROBOT TEACHER'; }
+    else if (spec.apparatus_parts && spec.apparatus_parts.some(
+      function (p) { return p.name === foundName; })) { role = 'APPARATUS'; }
+    var sizeText = '';
+    if (foundPart && foundPart.size_mm) {
+      sizeText = ' · ' + foundPart.size_mm.map(function (v) {
+        return Math.round(v);
+      }).join(' × ') + ' mm';
+    }
+    var inspectEl = document.getElementById('inspect-readout');
+    if (inspectEl) {
+      inspectEl.textContent = 'INSPECT — ' + foundName + ' · ' + role + sizeText;
+    }
+  });
   window.addEventListener('resize', function () {
     camera.aspect = container.clientWidth / container.clientHeight;
     camera.updateProjectionMatrix();
@@ -856,10 +1233,16 @@ def _scene_section_html(
     # When the practical declares apparatus props and they are
     # in the scene, the intro names them -- the names come from
     # the spec itself, so no per-practical wording lives here.
+    # Derived details (the burette tap, the meniscus, the pin
+    # heads, the ray lines) are not named: the burette, the
+    # pins and the water already carry the sentence, exactly
+    # as they carry the stage labels.
     apparatus_sentence = ""
     if spec.get("apparatus_parts"):
         names = ", ".join(
-            _esc(part["name"]) for part in spec["apparatus_parts"]
+            _esc(part["name"])
+            for part in spec["apparatus_parts"]
+            if not part.get("derived")
         )
         apparatus_sentence = (
             " Also in the scene, from the practical's own "
@@ -1001,10 +1384,14 @@ depth {spec['overall_mm'][1]:.0f} mm, overall height
 <div class="stage-tools">
 <button id="btn-rotate" type="button">AUTO-ROTATE</button>
 <button id="btn-reset" type="button">RESET VIEW</button>
+<button id="btn-front" type="button">FRONT</button>
+<button id="btn-side" type="button">SIDE</button>
+<button id="btn-top" type="button">TOP</button>
 <button id="btn-demo" type="button" style="display:none">PLAY DEMO</button>
 </div>
 <div id="demo-readouts"></div>
 <div id="demo-state"></div>
+<div id="inspect-readout"></div>
 {inspector_html}
 <script type="application/json" id="scene-spec">{spec_json}</script>
 <script>{three_js.decode('utf-8')}</script>
@@ -1170,6 +1557,117 @@ def _task_plans_html(task_plans) -> str:
 
 
 # ------------------------------------------------------ verification
+
+
+def _practical_materials_html(template_data) -> str:
+    """The consumables the practical works on (the garlic in
+    the pan, the sponge in the tray), from the template's
+    practical materials list. These are supplied per run,
+    not built into the machine, so they carry no machine
+    price: each is listed price-to-confirm for the teacher,
+    never folded into the machine materials total and never
+    priced by invention. A template with no materials list
+    renders nothing -- the section is exactly as before.
+    Malformed entries are skipped, never fatal."""
+    if not isinstance(template_data, dict):
+        return ""
+    practical = template_data.get("practical")
+    if not isinstance(practical, dict):
+        return ""
+    materials = practical.get("materials")
+    if not isinstance(materials, (list, tuple)):
+        return ""
+    rows = []
+    for item in materials:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        notes = str(
+            item.get("notes") or item.get("specification") or ""
+        ).strip()
+        rows.append(
+            "<tr>"
+            f"<td>{_esc(name)}</td>"
+            f"<td>{_esc(notes) if notes else '—'}</td>"
+            "<td>Supplied per run — price to confirm; not in "
+            "the machine materials total.</td>"
+            "</tr>"
+        )
+    if not rows:
+        return ""
+    return (
+        "<h3>PRACTICAL MATERIALS — CONSUMABLES THE PRACTICAL "
+        "WORKS ON</h3>"
+        "<p>These materials are used up by the practical "
+        "itself. They are not part of the machine build, so "
+        "they are listed for the teacher to supply and price, "
+        "outside the machine totals above.</p>"
+        "<table><thead><tr><th>MATERIAL</th><th>NOTES</th>"
+        "<th>COST</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
+    )
+
+
+def _alignment_html(template_data) -> str:
+    """The built practical's alignment record against the
+    video evidence, rendered into the verification section:
+    the overall \"n of n\" line, the three fractions, and any
+    unmatched items named plainly. The record otherwise
+    lives only in the project, so the exported blueprint
+    stated no alignment at all (gate 5f.7). Generated
+    practicals only -- a library template carries no
+    alignment record and renders nothing. Malformed input
+    renders nothing."""
+    if not isinstance(template_data, dict):
+        return ""
+    metadata = template_data.get("generated_practical")
+    if not isinstance(metadata, dict):
+        return ""
+    alignment = metadata.get("alignment")
+    if not isinstance(alignment, dict):
+        return ""
+    overall = str(alignment.get("overall") or "").strip()
+    if not overall:
+        return ""
+    out = ["<h3>ALIGNMENT — BUILT FROM THE VIDEO EVIDENCE</h3>"]
+    out.append(f"<p>{_esc(overall)}</p>")
+    rows = []
+    for key, label in (
+        ("sequence_match", "SEQUENCE"),
+        ("apparatus_match", "APPARATUS AND MATERIALS"),
+        ("measured_behaviour_match", "MEASURED BEHAVIOUR"),
+    ):
+        match = alignment.get(key)
+        if not isinstance(match, dict):
+            continue
+        coverage = str(match.get("coverage") or "").strip()
+        if not coverage:
+            continue
+        unmatched = [
+            str(item).strip()
+            for item in (match.get("unmatched") or [])
+            if str(item).strip()
+        ]
+        note = str(match.get("note") or "").strip()
+        detail = (
+            "Not carried into the practical: "
+            + "; ".join(unmatched)
+            if unmatched
+            else (note or "Every recovered item is carried.")
+        )
+        rows.append(
+            f"<tr><td>{label}</td><td>{_esc(coverage)}</td>"
+            f"<td>{_esc(detail)}</td></tr>"
+        )
+    if rows:
+        out.append(
+            "<table><thead><tr><th>CHECK</th><th>CARRIED</th>"
+            "<th>DETAIL</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table>"
+        )
+    return "\n".join(out)
 
 
 def _verification_html(verification, template_data=None) -> str:
@@ -1438,7 +1936,13 @@ def _worked_example_html(template_data: dict) -> str:
     method summary (the template's own step titles), the
     precautions, and the discrepancy checks -- so a reader can
     follow the run and knows what the machine does when the
-    numbers disagree."""
+    numbers disagree. A generated practical's steps may carry
+    technique notes (``notes`` on a step, or the metadata's
+    ``technique_notes``): they render with the step they
+    belong to, in the method list. Presentation notes (the
+    metadata's ``presentation_notes`` -- show/explain wording
+    that is not a machine procedure step) render as labelled
+    notes of their own, never as procedure steps."""
     try:
         example = build_worked_example(template_data)
     except Exception:
@@ -1463,13 +1967,90 @@ def _worked_example_html(template_data: dict) -> str:
     )
     method = example.get("method") or []
     method_html = ""
+    shown_technique_notes: set = set()
     if method:
-        items = "".join(
-            f"<li>{_esc(title)}</li>" for title in method
+        # Technique notes ride with their step: the method
+        # titles come from the template's own steps, in
+        # order, so each title takes the notes of the first
+        # still-unused step carrying that title.
+        ordered_steps = sorted(
+            (
+                s for s in (template_data.get("steps") or [])
+                if isinstance(s, dict)
+            ),
+            key=lambda s: s.get("order", 0)
+            if isinstance(s.get("order", 0), (int, float))
+            else 0,
         )
+        used_steps: set = set()
+        items = ""
+        for title in method:
+            notes: list = []
+            for index, step in enumerate(ordered_steps):
+                if index in used_steps:
+                    continue
+                if str(step.get("title", "")).strip() != title:
+                    continue
+                used_steps.add(index)
+                for note in step.get("notes") or []:
+                    text = str(note).strip()
+                    if text:
+                        notes.append(text)
+                        shown_technique_notes.add(text)
+                break
+            notes_html = ""
+            if notes:
+                notes_items = "".join(
+                    "<li>Technique note: "
+                    f"{_esc(note)}</li>"
+                    for note in notes
+                )
+                notes_html = f"<ul>{notes_items}</ul>"
+            items += f"<li>{_esc(title)}{notes_html}</li>"
         method_html = (
             "<h3>METHOD — THE STEPS THE MACHINE PERFORMS</h3>"
             f"<ol>{items}</ol>"
+        )
+    # Presentation notes are notes, never procedure steps:
+    # they render here, labelled, outside the method list.
+    generated = template_data.get("generated_practical") or {}
+    presentation_html = ""
+    if isinstance(generated, dict):
+        presentation = [
+            str(note).strip()
+            for note in (generated.get("presentation_notes") or [])
+            if str(note).strip()
+        ]
+        if presentation:
+            items = "".join(
+                f'<p class="meta">Presentation note: '
+                f"{_esc(note)}</p>"
+                for note in presentation
+            )
+            presentation_html = (
+                "<h3>PRESENTATION NOTES — NOT PROCEDURE STEPS</h3>"
+                f"{items}"
+            )
+        # Top-level technique notes the builder did not
+        # attach to a step: shown once, under their own
+        # heading, never repeated when a step already shows
+        # them.
+        extra_technique = [
+            str(note).strip()
+            for note in (generated.get("technique_notes") or [])
+            if str(note).strip()
+            and str(note).strip() not in shown_technique_notes
+        ]
+    else:
+        extra_technique = []
+    technique_html = ""
+    if extra_technique:
+        items = "".join(
+            f"<li>{_esc(note)}</li>" for note in extra_technique
+        )
+        technique_html = (
+            "<h3>TECHNIQUE NOTES</h3>"
+            f"<ul>{items}</ul>"
         )
     precautions = example.get("precautions") or []
     precautions_html = ""
@@ -1550,6 +2131,8 @@ def _worked_example_html(template_data: dict) -> str:
         + f"<ol>{steps}</ol>"
         f"{notes}"
         f"{method_html}"
+        f"{presentation_html}"
+        f"{technique_html}"
         f"{precautions_html}"
         f"{checks_html}"
     )
@@ -1679,25 +2262,33 @@ def _architecture_html(
         "</tr>"
         for d in budget["directions"]
     )
-    binding = min(
-        budget["directions"], key=lambda d: d["safety_factor"]
-    )
+    binding = budget["binding"]
+    binding_wheels = budget["binding_wheels"]
     payload = budget["payload_kg"]
+    cap_text = (
+        f"{float(speed_cap):.0f} mm/s"
+        if speed_cap is not None
+        else "the design's speed cap"
+    )
     return (
         "<h3>THE ROBOT TEACHER — PARTS AND STABILITY</h3>"
         "<p>One robot teacher stands at every machine the app "
-        "builds: a wheeled disc base, a pedestal column, a "
-        "torso with a chest panel, a head with a visor and "
-        "glowing eyes, a working arm ending in the two-prong "
-        "gripper, and a rest arm parked at its side. The same "
-        "figure stands in the 3D scene and on the drawing "
-        "sheet, drawn from the one robot definition.</p>"
+        "builds: a wheeled disc base carrying a battery and two "
+        "drive motors, four stabiliser pads it deploys onto the "
+        "floor before the arm moves, a pedestal column, a "
+        "torso with a chest panel and an on-board controller, a "
+        "head with a visor and glowing eyes, a working arm "
+        "whose shoulder, elbow, wrist and gripper each carry "
+        "their own servo, ending in the two-prong gripper, and "
+        "a rest arm parked at its side. The same figure stands "
+        "in the 3D scene and on the drawing sheet, drawn from "
+        "the one robot definition.</p>"
         "<table><tbody>"
         f"{facts_html}</tbody></table>"
         "<h3>MASS MODEL — STATED, SO THE ARITHMETIC CAN BE CHECKED</h3>"
         "<p>The robot has no weighed prototype: the masses "
         "below are the design's stated assumptions, grouped "
-        "from the robot's 27 named parts, with each group's "
+        "from the robot's 39 named parts, with each group's "
         "centre height taken from the design's own proportions. "
         "If the built robot weighs differently, this budget "
         "must be recomputed from the real masses.</p>"
@@ -1730,11 +2321,16 @@ def _architecture_html(
         "Each overturning term is a mass times gravity times "
         "its horizontal offset from the base centre; each "
         "restoring moment is the whole robot's weight times "
-        "the support half-width. The app's robot has no "
-        "stabiliser pads: its support polygon is its wheeled "
-        "base, deck edge forward and wheel line sideways, and "
-        "the budget is computed on that base, not on pads it "
-        "does not have.</p>"
+        "the support half-width. The robot works on its four "
+        "deployed stabiliser pads: the pad rectangle is the "
+        "working support polygon, and the two 'pads deployed' "
+        "rows are the working numbers. The wheeled base is "
+        "the drive-in support only — the robot drives to its "
+        "station on wheels and deploys its pads before the "
+        "arm moves — so the two 'on wheels' rows are shown "
+        "beside the working ones, not hidden: on wheels the "
+        "machine would bind far earlier, which is why the "
+        "pads are deployed first.</p>"
         "<table><thead><tr><th>OVERTURNING TERM</th><th>WORKING</th>"
         "<th class='num'>MOMENT (N·m)</th>"
         "</tr></thead><tbody>"
@@ -1752,10 +2348,13 @@ def _architecture_html(
         f"{direction_rows}</tbody></table>"
         f"<p><b>Safety factor {binding['safety_factor']:.2f} "
         f"({binding['direction']}) is the binding one</b> — the "
-        "smallest of the two directions. The static tip angle "
+        "smallest of the working (pads-deployed) directions. "
+        f"On wheels, with the pads stowed, the binding factor "
+        f"is {binding_wheels['safety_factor']:.2f} "
+        f"({binding_wheels['direction']}). The static tip angle "
         "is the tilt the machine must be pushed past before "
         "it can tip at all. No tilt cut is claimed here: the "
-        "app's safety is the monitor's 250 mm/s speed cap, "
+        f"app's safety is the monitor's {cap_text} speed cap, "
         "the wired E-stop chain and the heartbeat in the QNX "
         "section, not a tilt sensor the design does not "
         "state.</p>"
@@ -1780,6 +2379,10 @@ def _time_and_space_html(params: GantryParameters, plan) -> str:
     bench_d = bench["half_extents_mm"][1] * 2.0
     bay_w = robot["half_extents_mm"][0] * 2.0
     bay_d = robot["half_extents_mm"][1] * 2.0
+    proportions = robot_proportions(layout)
+    pad_w = proportions["pad_span_x_m"] * 1000.0
+    pad_d = proportions["pad_span_y_m"] * 1000.0
+    runtime_h = battery_runtime_hours()
     reach_mm = (
         layout.upper_arm_m + layout.forearm_m + layout.gripper_m
     ) * 1000.0
@@ -1796,6 +2399,11 @@ def _time_and_space_html(params: GantryParameters, plan) -> str:
         "<tr><td>ROBOT PARKING BAY</td>"
         f"<td>{bay_w:.0f} × {bay_d:.0f} mm — the robot's deck disc, "
         "standing clear of the bench at its station</td></tr>"
+        "<tr><td>WORKING FOOTPRINT (PADS DEPLOYED)</td>"
+        f"<td>{pad_w:.0f} × {pad_d:.0f} mm — the four stabiliser "
+        "pads on the floor around the gantry feet, the working "
+        "support polygon of the stability budget; keep this "
+        "floor clear while the robot demonstrates</td></tr>"
         "<tr><td>WORKING ENVELOPE</td>"
         f"<td>Arm reach {reach_mm:.0f} mm from the shoulder, over "
         "the bench to the working point; keep 1 m clear in "
@@ -1808,11 +2416,14 @@ def _time_and_space_html(params: GantryParameters, plan) -> str:
         "minutes per step (fitting, fastening and checking "
         "each step). Not a measured time</td></tr>"
         "<tr><td>POWER</td>"
-        "<td>Not stated: the design gives no supply rating. "
-        "The wiring is extra-low voltage only, from a "
-        "current-limited bench supply through the bench "
-        "power inlet; no battery capacity or run time is "
-        "claimed</td></tr>"
+        f"<td>{BATTERY_VOLTAGE_V:.0f} V {BATTERY_CAPACITY_AH:.0f} Ah "
+        "sealed lead-acid battery in the robot's base — about "
+        f"{runtime_h:.1f} hours of demonstrating at the stated "
+        f"{BATTERY_AVERAGE_DRAW_W:.0f} W average draw, an "
+        "estimate from the stated capacity, not a measured run "
+        "time. The bench wiring is extra-low voltage only, "
+        "from a current-limited bench supply through the bench "
+        "power inlet</td></tr>"
         "</tbody></table>"
     )
 
@@ -1939,6 +2550,16 @@ def build_blueprint_html(
             specification = None
     spec_html = dossier.specification_section_html(
         _apply_spec_prose(specification, prose)
+    )
+    # The blueprint numbers its sections 01..13, and the
+    # specification is section 03 -- the dossier's own
+    # document has no numbering, so the number is added here,
+    # in the blueprint only, not in the dossier's section.
+    spec_html = spec_html.replace(
+        "<h2>SPECIFICATION — WHAT THIS MACHINE IS</h2>",
+        '<h2><span class="secno">03</span>'
+        "SPECIFICATION — WHAT THIS MACHINE IS</h2>",
+        1,
     )
     label = dossier.generated_label(template_data)
     if label and label not in spec_html:
@@ -2107,6 +2728,7 @@ here to scale from the same design.</p>
 <section class="frame">
 <h2><span class="secno">06</span>MATERIALS &amp; COST — EVERY TIER</h2>
 {materials_html}
+{_practical_materials_html(template_data)}
 </section>
 <section class="frame">
 <h2><span class="secno">07</span>BUILD STEPS — STEP-BY-STEP COUPLING</h2>
@@ -2124,6 +2746,7 @@ at this tier: {_money(plan.total_ngn)}.{assembly_total_note}</p>
 <section class="frame">
 <h2><span class="secno">09</span>VERIFICATION RESULTS</h2>
 {_verification_html(verification, template_data)}
+{_alignment_html(template_data)}
 {_identification_html(identification, template_data)}
 {_tracking_identity_html(demonstration, template_data)}
 {_worked_example_html(template_data)}
@@ -2141,7 +2764,11 @@ at this tier: {_money(plan.total_ngn)}.{assembly_total_note}</p>
 {_time_and_space_html(params, plan)}
 </section>
 <section class="frame">
-{dossier.qnx_section_html()}
+{dossier.qnx_section_html(
+    params=params,
+    limits=dossier._qnx_limits_from_specification(specification),
+    template_data=template_data,
+)}
 </section>
 <section class="frame">
 <h2><span class="secno">13</span>CONTROLLER CODE</h2>

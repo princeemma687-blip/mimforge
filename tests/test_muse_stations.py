@@ -206,7 +206,7 @@ def test_end_effectors_include_the_two_prong_gripper():
     assert {"electromagnet", "servo_gate", "mass_hanger", "clamp"} <= END_EFFECTORS
 
 
-def test_default_timeout_covers_two_worker_attempts():
+def test_default_timeout_covers_worker_attempts():
     assert DEFAULT_TIMEOUT_S == 120.0
     for client_cls in (AnalyseVideoClient, DesignClient, VaryClient, ExplainClient):
         assert client_cls("https://worker.example").timeout_s == 120.0
@@ -224,7 +224,7 @@ def test_valid_analyse_reply_lands_with_provenance():
     )
     result = client.analyse(_frames(), 2.0, hints="teacher hint")
     assert result.status == "ok"
-    assert result.provenance == PROVENANCE == "CLAUDE-ASSISTED ANALYSIS"
+    assert result.provenance == PROVENANCE == "ASSISTED ANALYSIS"
     analysis = result.analysis
     assert [item.name for item in analysis.apparatus] == ["stand", "thread"]
     assert analysis.apparatus[1].quantity == 1
@@ -251,6 +251,7 @@ def test_valid_analyse_reply_lands_with_provenance():
         "measured_quantities": 0,
         "variation_axes": 0,
         "readings": 0,
+        "hazards": 0,
     }
     # Old shape: empty rich defaults, readability derived readable.
     assert analysis.practical_title == ""
@@ -325,6 +326,7 @@ def test_analyse_validator_drops_each_invalid_field_class():
         "measured_quantities": 0,
         "variation_axes": 0,
         "readings": 0,
+        "hazards": 0,
     }
     assert [item.name for item in analysis.apparatus] == ["stand"]
     assert [item.name for item in analysis.materials] == ["water"]
@@ -429,6 +431,7 @@ def _rich_analyse_payload():
                     "title": "Fill the burette",
                     "detail": "Pour acid into the burette.",
                     "action": "Pour",
+                    "effect": "The acid fills the burette.",
                 },
                 {
                     "title": "Read the titre",
@@ -460,6 +463,7 @@ def _rich_analyse_payload():
                 },
             ],
             "readability": {"readable": True, "reasons": ["one frame is blurred"]},
+            "hazards": ["corrosive acid", "broken glass"],
         }
     )
     return payload
@@ -483,6 +487,11 @@ def test_rich_analyse_reply_lands_with_every_rich_field():
         ("Fill the burette", "Pour acid into the burette.", "pour"),
         ("Read the titre", "Read the burette scale at eye level.", ""),
     ]
+    assert [step.effect for step in analysis.procedure_steps] == [
+        "The acid fills the burette.",
+        "",
+    ]
+    assert analysis.hazards == ("corrosive acid", "broken glass")
     assert [
         (item.name, item.unit, item.role)
         for item in analysis.measured_quantities
@@ -506,6 +515,7 @@ def test_rich_analyse_reply_lands_with_every_rich_field():
         "measured_quantities": 0,
         "variation_axes": 0,
         "readings": 0,
+        "hazards": 0,
     }
     # to_dict is the Worker/stored shape, rich fields included;
     # a step without an action omits the key, as the Worker does.
@@ -517,9 +527,11 @@ def test_rich_analyse_reply_lands_with_every_rich_field():
             "title": "Fill the burette",
             "detail": "Pour acid into the burette.",
             "action": "pour",
+            "effect": "The acid fills the burette.",
         },
         {"title": "Read the titre", "detail": "Read the burette scale at eye level."},
     ]
+    assert stored["hazards"] == ["corrosive acid", "broken glass"]
     assert stored["measured_quantities"] == [
         {"name": "titre", "unit": "ml", "role": "volume of acid used"}
     ]
@@ -634,6 +646,46 @@ def test_rich_non_list_sections_are_dropped_and_counted():
     assert dropped["readings"] == 1
 
 
+def test_analyse_hazards_and_effect_validation():
+    """Worker hazards and step effects: plain strings land,
+    malformed entries are dropped and counted, caps mirror
+    the Worker (20 hazards, 120 chars each; effect 300
+    chars) -- and a malformed effect drops only the effect,
+    never the step."""
+    payload = _rich_analyse_payload()
+    payload["hazards"] = [
+        "sharp knife or blade",
+        42,  # non-string: dropped
+        "   ",  # blank: dropped
+        "x" * 200,  # trimmed to 120
+    ] + [f"hazard {i}" for i in range(25)]  # capped at 20
+    payload["procedure_steps"] = [
+        {
+            "title": "Step one",
+            "detail": "Do it.",
+            "effect": 42,  # malformed: dropped, step kept
+        },
+        {
+            "title": "Step two",
+            "detail": "Do that.",
+            "effect": "y" * 400,  # trimmed to 300
+        },
+    ]
+    analysis, dropped = validate_analyse_video_payload(payload, 2.0)
+    assert analysis is not None
+    assert len(analysis.hazards) == 20
+    assert analysis.hazards[0] == "sharp knife or blade"
+    assert len(analysis.hazards[1]) == 120
+    assert dropped["hazards"] == 9
+    assert [step.title for step in analysis.procedure_steps] == [
+        "Step one",
+        "Step two",
+    ]
+    assert analysis.procedure_steps[0].effect == ""
+    assert len(analysis.procedure_steps[1].effect) == 300
+    assert dropped["procedure_steps"] == 0
+
+
 def test_unreadable_clears_all_content_and_refuses_plainly():
     payload = _rich_analyse_payload()
     payload["readability"] = {
@@ -659,6 +711,7 @@ def test_unreadable_clears_all_content_and_refuses_plainly():
     assert analysis.measured_quantities == ()
     assert analysis.variation_axes == ()
     assert analysis.readings == ()
+    assert analysis.hazards == ()
     assert analysis.readability.readable is False
     assert analysis.readability.reasons == (
         "The frames are too dark to see the apparatus.",
@@ -724,6 +777,7 @@ def test_old_shape_payload_keeps_old_fields_exactly():
     assert stored["measured_quantities"] == []
     assert stored["variation_axes"] == []
     assert stored["readings"] == []
+    assert stored["hazards"] == []
     assert stored["readability"] == {"readable": True, "reasons": []}
     assert dropped == {
         "apparatus": 0,
@@ -734,6 +788,7 @@ def test_old_shape_payload_keeps_old_fields_exactly():
         "measured_quantities": 0,
         "variation_axes": 0,
         "readings": 0,
+        "hazards": 0,
     }
 
 
@@ -1106,10 +1161,10 @@ def test_valid_explain_reply_lands_with_label():
     assert result.label == EXPLAIN_LABEL
     assert (
         result.label
-        == "AI ANSWER — PRODUCED BY CLAUDE FROM THE CURRENT PROJECT CONTEXT"
+        == "ANSWER — FROM THE CURRENT PROJECT CONTEXT"
     )
     assert result.provenance == PROVENANCE
-    assert result.plain() == "MUSE STATIONS — EXPLAIN: ANSWER READY"
+    assert result.plain() == "ANSWER READY"
     request, timeout, sent = calls[0]
     assert request.full_url == "https://worker.example/ai/explain"
     assert timeout == 120.0
@@ -1161,23 +1216,28 @@ def test_explain_bad_questions_are_invalid_without_sending():
     ],
 )
 def test_all_clients_failures_are_unavailable_never_raised(failure):
+    # A dead station is retried up to three attempts and then
+    # reports unavailable WITH the attempt count -- never a
+    # silent loss. The sleep is a no-op here so the test never
+    # waits on backoff.
     def dead_opener(request, timeout=None):
         raise failure
 
+    no_sleep = lambda _seconds: None
     frames = _frames()
-    assert AnalyseVideoClient("https://worker.example", opener=dead_opener).analyse(
-        frames, 2.0
-    ).status == "unavailable"
-    assert DesignClient("https://worker.example", opener=dead_opener).design(
-        {}
-    ).status == "unavailable"
+    assert AnalyseVideoClient(
+        "https://worker.example", opener=dead_opener, sleep=no_sleep
+    ).analyse(frames, 2.0).status == "unavailable"
+    assert DesignClient(
+        "https://worker.example", opener=dead_opener, sleep=no_sleep
+    ).design({}).status == "unavailable"
     design = _design_with_parameters()
-    assert VaryClient("https://worker.example", opener=dead_opener).vary(
-        design, {"span_mm": 650.0}
-    ).status == "unavailable"
-    assert ExplainClient("https://worker.example", opener=dead_opener).explain(
-        "Why?"
-    ).status == "unavailable"
+    assert VaryClient(
+        "https://worker.example", opener=dead_opener, sleep=no_sleep
+    ).vary(design, {"span_mm": 650.0}).status == "unavailable"
+    assert ExplainClient(
+        "https://worker.example", opener=dead_opener, sleep=no_sleep
+    ).explain("Why?").status == "unavailable"
 
 
 def test_all_clients_401_is_unavailable():
@@ -1241,14 +1301,14 @@ def test_failing_token_provider_means_no_token_not_an_exception():
 # ------------------------------------------------------------- service gates
 
 
-def _service_with(opener_payload, tmp_path, daily_cap=50, **client_kwargs):
+def _service_with(opener_payload, tmp_path, **client_kwargs):
     calls: list = []
     analyse, design, vary, explain = build_station_clients(
         "https://worker.example",
         opener=_opener_returning(opener_payload, calls),
         **client_kwargs,
     )
-    checker = CheckerService(tmp_path / "state.json", client=None, daily_cap=daily_cap)
+    checker = CheckerService(tmp_path / "state.json", client=None)
     service = MuseStationsService(
         checker,
         analyse_client=analyse,
@@ -1279,26 +1339,65 @@ def test_service_off_when_toggle_off(tmp_path):
     assert "OFF" in service.explain("Why?").plain()
 
 
-def test_service_capped_when_cap_reached(tmp_path):
-    service, checker, calls = _service_with(_valid_analyse_payload(), tmp_path, daily_cap=1)
+def test_service_has_no_cap(tmp_path):
+    # DEVIATION from cap-removal-app-patch.md §6d: the patch's
+    # version reuses _service_with(_valid_analyse_payload()), whose
+    # single canned payload is returned for EVERY route -- the
+    # explain call then gets an analyse payload and answers
+    # invalid_response, not ok (the old capped test never reached
+    # the client, so the mismatch was invisible). Same routing
+    # opener pattern as the flow test below: a valid reply per
+    # route, so the second call genuinely completes and counts.
+    calls: list = []
+    replies = {
+        "/ai/analyse-video": _valid_analyse_payload(),
+        "/ai/explain": {"answer": "Because the thread shortens."},
+    }
+
+    def routing_opener(request, timeout=None):
+        path = request.full_url.replace("https://worker.example", "")
+        calls.append(path)
+        return _Response(json.dumps(replies[path]).encode("utf-8"))
+
+    analyse, design, vary, explain = build_station_clients(
+        "https://worker.example", opener=routing_opener
+    )
+    checker = CheckerService(tmp_path / "state.json", client=None)
+    service = MuseStationsService(
+        checker,
+        analyse_client=analyse,
+        design_client=design,
+        vary_client=vary,
+        explain_client=explain,
+    )
     assert service.analyse_video(sampled_frames=_frames(), duration_s=2.0).status == "ok"
     assert checker.calls_today == 1
-    # The cap is shared: a second station call is capped too.
-    assert service.explain("Why?").status == "capped"
-    assert len(calls) == 1
+    # No cap (Prince, 2026-12-11): a second station call still
+    # goes out and still counts against the shared counter.
+    assert service.explain("Why?").status == "ok"
+    assert checker.calls_today == 2
+    assert len(calls) == 2
 
 
 def test_service_counts_only_completed_calls(tmp_path):
     def dead_opener(request, timeout=None):
         raise urllib.error.URLError("offline")
 
-    checker = CheckerService(tmp_path / "state.json", client=None, daily_cap=1)
+    checker = CheckerService(tmp_path / "state.json", client=None)
     service = MuseStationsService(
         checker,
-        analyse_client=AnalyseVideoClient("https://worker.example", opener=dead_opener),
-        design_client=DesignClient("https://worker.example", opener=dead_opener),
-        vary_client=VaryClient("https://worker.example", opener=dead_opener),
-        explain_client=ExplainClient("https://worker.example", opener=dead_opener),
+        analyse_client=AnalyseVideoClient(
+            "https://worker.example", opener=dead_opener, sleep=lambda _s: None
+        ),
+        design_client=DesignClient(
+            "https://worker.example", opener=dead_opener, sleep=lambda _s: None
+        ),
+        vary_client=VaryClient(
+            "https://worker.example", opener=dead_opener, sleep=lambda _s: None
+        ),
+        explain_client=ExplainClient(
+            "https://worker.example", opener=dead_opener, sleep=lambda _s: None
+        ),
     )
     assert service.analyse_video(sampled_frames=_frames(), duration_s=2.0).status == "unavailable"
     assert checker.calls_today == 0  # an unavailable call burns nothing
@@ -1308,7 +1407,6 @@ def test_service_builds_clients_from_the_checker_url(tmp_path):
     checker = CheckerService(
         tmp_path / "state.json",
         client=CheckerClient("https://worker.example"),
-        daily_cap=50,
     )
     service = MuseStationsService(checker)
     assert service.configured is True
@@ -1318,13 +1416,13 @@ def test_service_builds_clients_from_the_checker_url(tmp_path):
     assert service.explain_client.url == "https://worker.example"
 
 
-def test_service_unreadable_does_not_count_against_the_cap(tmp_path):
+def test_service_unreadable_does_not_count(tmp_path):
     payload = _rich_analyse_payload()
     payload["readability"] = {
         "readable": False,
         "reasons": ["The frames are too dark."],
     }
-    service, checker, calls = _service_with(payload, tmp_path, daily_cap=1)
+    service, checker, calls = _service_with(payload, tmp_path)
     result = service.analyse_video(sampled_frames=_frames(), duration_s=2.0)
     assert result.status == "unreadable"
     assert result.analysis.readability.reasons == ("The frames are too dark.",)
@@ -1340,7 +1438,7 @@ def test_service_analyse_video_no_frames(tmp_path):
     assert calls == []
 
 
-def test_service_design_vary_explain_flow_shares_the_cap(tmp_path):
+def test_service_design_vary_explain_flow_shares_the_usage_count(tmp_path):
     design = _design_with_parameters()
     calls: list = []
     # One opener serves all four routes with a canned reply each.
@@ -1359,7 +1457,7 @@ def test_service_design_vary_explain_flow_shares_the_cap(tmp_path):
     analyse, design_client, vary, explain = build_station_clients(
         "https://worker.example", opener=routing_opener
     )
-    checker = CheckerService(tmp_path / "state.json", client=None, daily_cap=3)
+    checker = CheckerService(tmp_path / "state.json", client=None)
     service = MuseStationsService(
         checker,
         analyse_client=analyse,
@@ -1371,11 +1469,14 @@ def test_service_design_vary_explain_flow_shares_the_cap(tmp_path):
     assert service.design({"apparatus": []}).status == "ok"
     assert service.vary(design, {"span_mm": 650.0}).status == "ok"
     assert checker.calls_today == 3
-    assert service.explain("Why?").status == "capped"
+    # No cap (Prince, 2026-12-11): the fourth call still goes out.
+    assert service.explain("Why?").status == "ok"
+    assert checker.calls_today == 4
     assert calls == [
         "/ai/analyse-video",
         "/ai/design",
         "/ai/vary",
+        "/ai/explain",
     ]
 
 
@@ -1635,7 +1736,6 @@ def test_polish_plain_wording_never_names_the_model():
         "ok",
         "not_set_up",
         "off",
-        "capped",
         "unavailable",
         "invalid_response",
         "no_sections",
@@ -1650,15 +1750,12 @@ def test_polish_plain_wording_never_names_the_model():
         "NOTHING IS APPLIED UNTIL YOU APPROVE IT"
     )
     assert PolishResult(status="not_set_up").plain() == (
-        "FINAL TOUCHES — NOT SET UP — THE CLOUD AI SERVICE IS NOT "
+        "FINAL TOUCHES — NOT SET UP — THE SERVICE IS NOT "
         "CONNECTED IN THIS COPY"
     )
     assert PolishResult(status="off").plain() == "FINAL TOUCHES — TURNED OFF"
-    assert PolishResult(status="capped").plain() == (
-        "FINAL TOUCHES — DAILY LIMIT REACHED — YOUR LOCAL DOCUMENT STANDS"
-    )
     assert PolishResult(status="unavailable").plain() == (
-        "FINAL TOUCHES — THE CLOUD AI SERVICE DID NOT ANSWER — "
+        "FINAL TOUCHES — THE SERVICE DID NOT ANSWER — "
         "YOUR LOCAL DOCUMENT STANDS"
     )
     assert PolishResult(status="invalid_response").plain() == (
@@ -1673,14 +1770,14 @@ def test_polish_plain_wording_never_names_the_model():
 # ------------------------------------------------- polish service gates
 
 
-def _polish_service(tmp_path, daily_cap=50):
+def _polish_service(tmp_path):
     calls: list = []
     client = PolishDocumentClient(
         "https://worker.example",
         opener=_opener_returning(_valid_polish_payload(), calls),
     )
     checker = CheckerService(
-        tmp_path / "state.json", client=None, daily_cap=daily_cap
+        tmp_path / "state.json", client=None
     )
     service = MuseStationsService(checker, polish_client=client)
     return service, checker, calls
@@ -1704,21 +1801,21 @@ def test_polish_service_off_when_toggle_off(tmp_path):
     assert result.plain() == "FINAL TOUCHES — TURNED OFF"
 
 
-def test_polish_service_capped_when_cap_reached(tmp_path):
-    service, checker, calls = _polish_service(tmp_path, daily_cap=1)
+def test_polish_service_has_no_cap(tmp_path):
+    service, checker, calls = _polish_service(tmp_path)
     assert service.polish_document(_polish_input()).status == "ok"
     assert checker.calls_today == 1
+    # No cap (Prince, 2026-12-11): a second polish still goes out.
     result = service.polish_document(_polish_input())
-    assert result.status == "capped"
-    assert len(calls) == 1  # the capped call was never sent
-    assert "DAILY LIMIT REACHED" in result.plain()
+    assert result.status == "ok"
+    assert checker.calls_today == 2
+    assert len(calls) == 2
 
 
 def test_polish_service_builds_client_from_the_checker_url(tmp_path):
     checker = CheckerService(
         tmp_path / "state.json",
         client=CheckerClient("https://worker.example"),
-        daily_cap=50,
     )
     service = MuseStationsService(checker)
     assert service.polish_client is not None
@@ -1772,3 +1869,152 @@ def test_every_station_client_sends_the_worker_user_agent():
     assert [r.get_header("User-agent") for r in seen] == (
         [WORKER_USER_AGENT] * 5
     ) == ["Mimforge/1.0 (desktop)"] * 5
+
+
+# ------------------------------------------------------- retry policy (sweep)
+#
+# 2026-12-11 sweep fix: 8 videos were lost to Worker
+# `unavailable` station failures (s03, s11, s15, s17, s32, s70,
+# s75, new04) -- the call and the one permitted retry failed
+# while health stayed green. A retryable failure (5xx, timeout,
+# network) is now retried up to 3 attempts with exponential
+# backoff (~1 s, ~2 s); a 4xx / auth / validation failure is
+# never retried. After exhaustion the result is the honest
+# `unavailable` status carrying the attempt count -- never a
+# silent loss, never fake content, never a service failure
+# mislabelled "unreadable".
+
+
+def _opener_failing_then(payload, failures, calls: list, sleeps: list):
+    """An opener that raises ``failures`` (a list of exceptions
+    or response statuses) in order, then returns ``payload``."""
+
+    def opener(request, timeout=None):
+        calls.append(request)
+        if calls and len(calls) <= len(failures):
+            failure = failures[len(calls) - 1]
+            if isinstance(failure, int):
+                response = _Response(json.dumps(payload).encode("utf-8"))
+                response.status = failure
+                return response
+            raise failure
+        return _Response(json.dumps(payload).encode("utf-8"))
+
+    return opener
+
+
+def test_retryable_failure_succeeds_on_third_attempt():
+    calls: list = []
+    sleeps: list = []
+    client = AnalyseVideoClient(
+        "https://worker.example",
+        opener=_opener_failing_then(
+            _valid_analyse_payload(),
+            [urllib.error.URLError("no route")] * 2,
+            calls,
+            sleeps,
+        ),
+        sleep=sleeps.append,
+    )
+    result = client.analyse(_frames(), 2.0)
+    assert result.status == "ok"
+    assert result.attempts == 3
+    assert len(calls) == 3
+    assert sleeps == [1.0, 2.0]
+    assert result.to_dict()["attempts"] == 3
+
+
+def test_retryable_503_succeeds_on_third_attempt():
+    calls: list = []
+    sleeps: list = []
+
+    def opener(request, timeout=None):
+        calls.append(request)
+        if len(calls) <= 2:
+            raise urllib.error.HTTPError(
+                request.full_url, 503, "unavailable", None, None
+            )
+        return _Response(json.dumps(_valid_design_payload()).encode("utf-8"))
+
+    client = DesignClient(
+        "https://worker.example", opener=opener, sleep=sleeps.append
+    )
+    result = client.design({})
+    assert result.status == "ok"
+    assert result.attempts == 3
+    assert sleeps == [1.0, 2.0]
+
+
+def test_500_response_status_is_retried():
+    calls: list = []
+    client = ExplainClient(
+        "https://worker.example",
+        opener=_opener_failing_then(
+            {"answer": "Because the thread shortens."},
+            [500, 500],
+            calls,
+            [],
+        ),
+        sleep=lambda _s: None,
+    )
+    result = client.explain("Why?")
+    assert result.status == "ok"
+    assert result.attempts == 3
+    assert len(calls) == 3
+
+
+def test_exhausted_retry_is_unavailable_with_attempts_3():
+    calls: list = []
+    sleeps: list = []
+
+    def dead_opener(request, timeout=None):
+        calls.append(request)
+        raise urllib.error.URLError("offline")
+
+    client = AnalyseVideoClient(
+        "https://worker.example", opener=dead_opener, sleep=sleeps.append
+    )
+    result = client.analyse(_frames(), 2.0)
+    assert result.status == "unavailable"
+    assert result.attempts == 3
+    assert len(calls) == 3
+    assert sleeps == [1.0, 2.0]
+    assert "AFTER 3 ATTEMPTS" in result.plain()
+    assert result.to_dict()["attempts"] == 3
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 422])
+def test_client_errors_are_never_retried(code):
+    calls: list = []
+
+    def denied_opener(request, timeout=None):
+        calls.append(request)
+        raise urllib.error.HTTPError(
+            request.full_url, code, "denied", None, None
+        )
+
+    result = ExplainClient(
+        "https://worker.example",
+        opener=denied_opener,
+        sleep=lambda _s: None,
+    ).explain("Why?")
+    assert result.status == "unavailable"
+    assert result.attempts == 1
+    assert len(calls) == 1
+
+
+def test_unparsable_reply_is_not_retried():
+    calls: list = []
+
+    def garbage_opener(request, timeout=None):
+        calls.append(request)
+        return _Response(b"this is not json")
+
+    result = AnalyseVideoClient(
+        "https://worker.example",
+        opener=garbage_opener,
+        sleep=lambda _s: None,
+    ).analyse(_frames(), 2.0)
+    assert result.status == "unavailable"
+    assert result.attempts == 1
+    assert len(calls) == 1

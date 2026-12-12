@@ -25,15 +25,20 @@ from mimforge.assisted_analysis import (
     ACTION_VOCABULARY,
     COVERAGE_HONESTY_THRESHOLD,
     DEFAULT_ASSISTED_TIMEOUT_S,
+    MAX_WORKER_ATTEMPTS,
     PROVENANCE,
     AssistedClient,
+    AssistedResult,
     AssistedService,
     SampledFrame,
+    attach_transcript_recovery,
     combined_coverage_report,
+    normalise_provenance,
     request_assisted_analysis,
     should_offer_assisted_analysis,
     validate_assisted_payload,
 )
+from mimforge.transcript_recovery import recover_transcript_values
 from mimforge.checker import WORKER_USER_AGENT
 
 
@@ -106,7 +111,7 @@ def test_valid_response_lands_as_assisted_points_with_provenance():
     assert result.status == "ok"
     assert result.valid_count == 3
     assert result.dropped_count == 0
-    assert result.provenance == PROVENANCE == "CLAUDE-ASSISTED ANALYSIS"
+    assert result.provenance == PROVENANCE == "ASSISTED ANALYSIS"
 
     # The wire contract: route, timeout, vocabulary, base64 frames.
     url, timeout, sent = calls[0]
@@ -118,7 +123,7 @@ def test_valid_response_lands_as_assisted_points_with_provenance():
 
     performer = result.performer_track
     assert performer["source"] == "claude-assisted"
-    assert performer["provenance"] == "CLAUDE-ASSISTED ANALYSIS"
+    assert performer["provenance"] == "ASSISTED ANALYSIS"
     assert performer["fps"] == 10.0
     first = performer["frames"][0]
     assert first == {
@@ -138,7 +143,7 @@ def test_valid_response_lands_as_assisted_points_with_provenance():
 
     action = result.action_track
     assert action["source"] == "claude-assisted"
-    assert action["provenance"] == "CLAUDE-ASSISTED ANALYSIS"
+    assert action["provenance"] == "ASSISTED ANALYSIS"
     assert action["times_s"] == [0.0, 1.0]
     assert [p["action"] for p in action["points"]] == ["grasp", "translate"]
     # Primitive -> robot action mapping comes from visuals.
@@ -263,9 +268,15 @@ def test_transport_failures_are_unavailable_never_raised():
     def dead_opener(request, timeout=None):
         raise urllib.error.URLError("offline")
 
-    client = AssistedClient("https://worker.example", opener=dead_opener)
+    # Exhausted after three attempts, with the count carried.
+    client = AssistedClient(
+        "https://worker.example",
+        opener=dead_opener,
+        sleep=lambda _s: None,
+    )
     result = client.analyse(_frames(), duration_s=3.0, fps=10.0)
     assert result.status == "unavailable"
+    assert result.attempts == 3
     assert "NOT AVAILABLE" in result.plain()
     assert result.performer_track is None
 
@@ -388,26 +399,29 @@ def test_unconfigured_endpoint_is_not_set_up_and_sends_nothing(tmp_path, monkeyp
     assert client is not None  # (the stub client was never used)
 
 
-def test_service_cap_and_toggle_gate_sending(tmp_path):
+def test_service_toggle_gates_sending(tmp_path):
     calls: list = []
     client = AssistedClient(
         "https://worker.example",
         opener=_opener_returning(_valid_payload(), calls),
     )
     service = AssistedService(
-        tmp_path / "state.json", client=client, daily_cap=1
+        tmp_path / "state.json", client=client
     )
     first = service.analyse(_frames(), duration_s=2.0, fps=10.0)
     assert first.status == "ok"
     assert service.calls_today == 1
-    capped = service.analyse(_frames(), duration_s=2.0, fps=10.0)
-    assert capped.status == "capped"
-    assert len(calls) == 1  # the capped call was never attempted
+    # No cap (Prince, 2026-12-11): a second analysis still goes
+    # out and still counts.
+    second = service.analyse(_frames(), duration_s=2.0, fps=10.0)
+    assert second.status == "ok"
+    assert service.calls_today == 2
+    assert len(calls) == 2
 
     service.set_enabled(False)
     off = service.analyse(_frames(), duration_s=2.0, fps=10.0)
     assert off.status == "off"
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 # (d) the offer predicate
@@ -483,7 +497,7 @@ def test_measured_and_assisted_figures_stay_distinct():
     assert report["assisted"]["performer_coverage"] == pytest.approx(2 / 3)
     assert report["assisted"]["action_coverage"] == pytest.approx(2 / 3)
     assert report["assisted"]["source"] == "claude-assisted"
-    assert report["assisted"]["provenance"] == "CLAUDE-ASSISTED ANALYSIS"
+    assert report["assisted"]["provenance"] == "ASSISTED ANALYSIS"
     # No blended figure exists anywhere in the report.
     assert "coverage" not in report
     assert "combined_coverage" not in report
@@ -505,3 +519,310 @@ def test_client_sends_the_worker_user_agent():
     result = client.analyse(_frames(), duration_s=2.0, fps=10.0)
     assert result.status == "ok"
     assert seen == [WORKER_USER_AGENT] == ["Mimforge/1.0 (desktop)"]
+
+
+# ------------------------------------------------------- retry policy (sweep)
+#
+# 2026-12-11 sweep fix, same policy as the stations: a
+# retryable failure (5xx, timeout, network) is retried up to
+# 3 attempts with exponential backoff (~1 s, ~2 s); a 4xx
+# failure is never retried; exhaustion is the honest
+# `unavailable` status carrying the attempt count.
+
+
+def test_retryable_failure_succeeds_on_third_attempt():
+    calls: list = []
+    sleeps: list = []
+
+    def opener(request, timeout=None):
+        calls.append(request)
+        if len(calls) <= 2:
+            raise urllib.error.URLError("no route")
+        return _Response(json.dumps(_valid_payload()).encode("utf-8"))
+
+    client = AssistedClient(
+        "https://worker.example", opener=opener, sleep=sleeps.append
+    )
+    result = client.analyse(_frames(), duration_s=2.0, fps=10.0)
+    assert result.status == "ok"
+    assert result.attempts == 3
+    assert len(calls) == 3
+    assert sleeps == [1.0, 2.0]
+    assert result.valid_count == 3
+
+
+def test_retryable_503_succeeds_on_third_attempt():
+    calls: list = []
+    sleeps: list = []
+
+    def opener(request, timeout=None):
+        calls.append(request)
+        if len(calls) <= 2:
+            raise urllib.error.HTTPError(
+                request.full_url, 503, "unavailable", None, None
+            )
+        return _Response(json.dumps(_valid_payload()).encode("utf-8"))
+
+    client = AssistedClient(
+        "https://worker.example", opener=opener, sleep=sleeps.append
+    )
+    result = client.analyse(_frames(), duration_s=2.0, fps=10.0)
+    assert result.status == "ok"
+    assert result.attempts == 3
+    assert sleeps == [1.0, 2.0]
+
+
+def test_exhausted_retry_is_unavailable_with_attempts_3():
+    calls: list = []
+    sleeps: list = []
+
+    def dead_opener(request, timeout=None):
+        calls.append(request)
+        raise TimeoutError("timed out")
+
+    client = AssistedClient(
+        "https://worker.example", opener=dead_opener, sleep=sleeps.append
+    )
+    result = client.analyse(_frames(), duration_s=2.0, fps=10.0)
+    assert result.status == "unavailable"
+    assert result.attempts == MAX_WORKER_ATTEMPTS == 3
+    assert len(calls) == 3
+    assert sleeps == [1.0, 2.0]
+    assert "AFTER 3 ATTEMPTS" in result.plain()
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404])
+def test_client_errors_are_never_retried(code):
+    calls: list = []
+
+    def denied_opener(request, timeout=None):
+        calls.append(request)
+        raise urllib.error.HTTPError(
+            request.full_url, code, "denied", None, None
+        )
+
+    client = AssistedClient(
+        "https://worker.example",
+        opener=denied_opener,
+        sleep=lambda _s: None,
+    )
+    result = client.analyse(_frames(), duration_s=2.0, fps=10.0)
+    assert result.status == "unavailable"
+    assert result.attempts == 1
+    assert len(calls) == 1
+
+
+# ------------------------------------------- transcript recovery (sweep 5+7)
+#
+# 2026-12-11 sweep fix: readings and hazards the video STATES
+# in plain words are recovered locally from the transcript and
+# on-screen text, each item carrying its source span. Nothing
+# is invented: a bare number with no unit and no counted noun
+# is not a reading.
+
+
+def _reading_values(found):
+    return {
+        (item["kind"], item["value"], item["unit"])
+        for item in found["readings"]
+    }
+
+
+def test_s21_temperatures_from_transcript_and_on_screen_text():
+    found = recover_transcript_values(
+        "The chicken is safe at 165 degrees Fahrenheit, "
+        "target 180-190 degrees Fahrenheit",
+        extra_texts=[("on-screen text", "165 °F / 180 °F / 160 °F")],
+    )
+    values = _reading_values(found)
+    assert ("temperature", 165.0, "°F") in values
+    assert ("temperature", 180.0, "°F") in values
+    assert ("temperature", 160.0, "°F") in values
+    assert ("temperature", None, "°F") in {
+        (item["kind"], item["value"], item["unit"])
+        for item in found["readings"]
+        if item["range"] == [180.0, 190.0]
+    }
+    for item in found["readings"]:
+        assert item["span"]  # every reading carries its span
+        assert item["source"] in ("transcript", "on-screen text")
+
+
+def test_s23_temperature_and_brew_time_with_boiling_hazard():
+    found = recover_transcript_values(
+        "The water should reach a hundred degree Celsius. "
+        "Give it a minimum of three minutes. Boil the water, "
+        "do not over-boil it."
+    )
+    values = _reading_values(found)
+    assert ("temperature", 100.0, "°C") in values
+    assert ("time", 3.0, "min") in values
+    # Stated twice, recovered once.
+    assert sum(
+        1
+        for item in found["readings"]
+        if item["kind"] == "temperature" and item["value"] == 100.0
+    ) == 1
+    assert [h["hazard"] for h in found["hazards"]] == [
+        "boiling water or steam"
+    ]
+    assert found["hazards"][0]["evidence"] == "Boil the water"
+
+
+def test_s72_angle_and_lengths():
+    found = recover_transcript_values(
+        "Walk until the angle is 45 degrees, about 2.5 meters "
+        "walked, eye height 1 m, the tree is 3.5 meters tall."
+    )
+    values = _reading_values(found)
+    assert ("angle", 45.0, "°") in values
+    assert ("length", 2.5, "m") in values
+    assert ("length", 1.0, "m") in values
+    assert ("length", 3.5, "m") in values
+
+
+def test_s73_counts_need_a_counted_noun():
+    found = recover_transcript_values(
+        "We count 6 daisies, 8 daisies, and seven daisies per "
+        "meter squared. The mean is seven daisies per meter squared."
+    )
+    counts = {
+        item["value"]
+        for item in found["readings"]
+        if item["kind"] == "count"
+    }
+    assert counts == {6.0, 8.0, 7.0}
+    for item in found["readings"]:
+        if item["kind"] == "count":
+            assert "daisies" in item["span"]
+    # The bare mean value with no noun is not a reading.
+    assert not any(
+        item["kind"] == "count" and item["span"] == "7"
+        for item in found["readings"]
+    )
+
+
+def test_s76_six_inch_depth():
+    found = recover_transcript_values(
+        "The sample has to be taken at a depth of six inches "
+        "for general nutrient analysis."
+    )
+    assert _reading_values(found) == {("length", 6.0, "inch")}
+
+
+def test_s37_li_ion_warning_and_s22_knife_hazard():
+    s37 = recover_transcript_values(
+        "Warning: lithium-ion battery, do not puncture. "
+        "Fire risk if damaged."
+    )
+    assert [h["hazard"] for h in s37["hazards"]] == [
+        "lithium-ion battery fire warning"
+    ]
+    assert "lithium-ion" in s37["hazards"][0]["evidence"]
+    s22 = recover_transcript_values(
+        "Use a sharp knife. Keep the claw grip, knuckles "
+        "tucked, fingertips back."
+    )
+    assert [h["hazard"] for h in s22["hazards"]] == [
+        "sharp knife or blade"
+    ]
+    assert s22["hazards"][0]["evidence"] == "sharp knife"
+
+
+def test_s50_display_numbers_are_not_readings():
+    found = recover_transcript_values(
+        "The sewing machine display shows 1 / 2.5 / 0"
+    )
+    assert found["readings"] == []
+    assert found["hazards"] == []
+
+
+def test_ranges_are_preserved_as_ranges():
+    found = recover_transcript_values(
+        "Focus at 10X and 40X magnification, a 10->40X range. "
+        "Force 0.5-2.5 N, masses 50-200 g. Wait 5-6 seconds."
+    )
+    by_kind = {
+        item["kind"]: item for item in found["readings"] if item["range"]
+    }
+    assert by_kind["magnification"]["range"] == [10.0, 40.0]
+    assert by_kind["force"]["range"] == [0.5, 2.5]
+    assert by_kind["mass"]["range"] == [50.0, 200.0]
+    assert by_kind["time"]["range"] == [5.0, 6.0]
+
+
+def test_empty_and_numberless_text_recovers_nothing():
+    assert recover_transcript_values("") == {"readings": [], "hazards": []}
+    assert recover_transcript_values("Stir the mixture gently.") == {
+        "readings": [],
+        "hazards": [],
+    }
+
+
+def test_request_attaches_recovery_even_when_the_station_fails():
+    def dead_opener(request, timeout=None):
+        raise urllib.error.URLError("offline")
+
+    client = AssistedClient(
+        "https://worker.example",
+        opener=dead_opener,
+        sleep=lambda _s: None,
+    )
+    result = request_assisted_analysis(
+        sampled_frames=_frames(),
+        duration_s=2.0,
+        fps=10.0,
+        client=client,
+        transcript=(
+            "The water should reach a hundred degree Celsius. "
+            "Give it a minimum of three minutes."
+        ),
+    )
+    assert result.status == "unavailable"
+    assert result.attempts == 3
+    # The station failed; the stated numbers survive anyway.
+    assert ("temperature", 100.0, "°C") in _reading_values(
+        {"readings": list(result.recovered_readings)}
+    )
+    assert ("time", 3.0, "min") in _reading_values(
+        {"readings": list(result.recovered_readings)}
+    )
+    payload = result.to_dict()
+    assert payload["recovered_readings"] == [
+        dict(item) for item in result.recovered_readings
+    ]
+
+
+def test_attach_recovery_to_a_plain_analysis_payload():
+    payload = {"apparatus": [{"name": "kettle"}], "readings": []}
+    out = attach_transcript_recovery(
+        payload,
+        transcript="Heat the water to 100 degrees Celsius.",
+        extra_texts=[("on-screen text", "100 °C")],
+    )
+    assert out is not payload  # a copy, the payload is untouched
+    assert payload == {"apparatus": [{"name": "kettle"}], "readings": []}
+    assert ("temperature", 100.0, "°C") in _reading_values(
+        {"readings": out["recovered_readings"]}
+    )
+    assert out["recovered_hazards"] == []
+    assert out["recovered_readings"][0]["span"] == "100 degrees Celsius"
+
+
+def test_stored_legacy_provenance_never_displays():
+    """Older saved projects carry "CLAUDE-ASSISTED ANALYSIS" as
+    their stored provenance. It must never reach a working
+    screen: display normalises it to "ASSISTED ANALYSIS", and
+    anything else passes through unchanged."""
+    assert (
+        normalise_provenance("CLAUDE-ASSISTED ANALYSIS")
+        == "ASSISTED ANALYSIS"
+    )
+    assert normalise_provenance("ASSISTED ANALYSIS") == "ASSISTED ANALYSIS"
+    assert normalise_provenance("something else") == "something else"
+    legacy = AssistedResult(
+        status="ok", valid_count=2, provenance="CLAUDE-ASSISTED ANALYSIS"
+    )
+    assert legacy.plain().startswith("ASSISTED ANALYSIS: COMPLETE")
+    assert "CLAUDE" not in legacy.plain()
+    assert "Muse" not in legacy.plain()

@@ -14,14 +14,15 @@ personal data. The endpoint is the owner's Worker (the same
 ``MIMFORGE_WORKER_URL`` configuration the drafting advisor uses);
 the API key lives only as a Worker secret, never in the app.
 
-Offline, endpoint missing, timeout, cap reached, toggle off, or
-any error: the step proceeds exactly as it would without the
-checker, and the returned verdict says which of those it was --
-CHECKER NOT AVAILABLE / NOT SET UP / OFF / DAILY CAP -- never a
-failure, never more than a short timeout of delay.
+Offline, endpoint missing, timeout, toggle off, or any error:
+the step proceeds exactly as it would without the checker, and
+the returned verdict says which of those it was -- CHECKER NOT
+AVAILABLE / NOT SET UP / OFF -- never a failure, never more than
+a short timeout of delay.
 
-A per-day call cap (default 50) is kept in a small state file so
-credits cannot burn silently; the shell shows the day's count.
+A per-day call count is kept in a small state file so usage stays
+visible; the shell shows the day's count. There is no cap
+(Prince, 2026-12-11: don't put any limit yet).
 
 Two deeper steps joined the original five on 2026-12-03:
 
@@ -76,7 +77,6 @@ STEP_LABELS = {
     "import": "IMPORT ANALYSIS",
 }
 
-DEFAULT_DAILY_CAP = 50
 # The Worker gives /check 20 s per attempt plus one retry (up to
 # ~40 s server-side), so the client timeout must cover the full
 # two-attempt budget with margin: 5 s cut real checks off
@@ -265,7 +265,7 @@ def build_import_summary(report, tracker: str = "") -> dict:
 @dataclass
 class CheckVerdict:
     """One second opinion. ``verdict`` is one of: agree, flag,
-    unavailable, not_set_up, off, capped."""
+    unavailable, not_set_up, off."""
 
     step: str
     verdict: str
@@ -276,19 +276,17 @@ class CheckVerdict:
         """The one-line status the shell shows."""
         label = STEP_LABELS.get(self.step, self.step.upper())
         if self.verdict == "agree":
-            return f"MUSE CHECK — {label}: AGREES WITH THE LOCAL RESULT"
+            return f"CHECK — {label}: AGREES WITH THE LOCAL RESULT"
         if self.verdict == "flag":
             first = self.concerns[0] if self.concerns else "SEE THE PROJECT RECORD"
-            return f"MUSE CHECK — {label}: FLAGGED — {first}"
+            return f"CHECK — {label}: FLAGGED — {first}"
         if self.verdict == "unavailable":
-            return "MUSE CHECK: NOT AVAILABLE — THE LOCAL RESULT STANDS"
+            return "CHECK: NOT AVAILABLE — THE LOCAL RESULT STANDS"
         if self.verdict == "not_set_up":
-            return "MUSE CHECK: NOT SET UP — THE LOCAL RESULT STANDS"
+            return "CHECK: NOT SET UP — THE LOCAL RESULT STANDS"
         if self.verdict == "off":
-            return "MUSE CHECK: OFF — THE LOCAL RESULT STANDS"
-        if self.verdict == "capped":
-            return "MUSE CHECK: DAILY CAP REACHED — THE LOCAL RESULT STANDS"
-        return "MUSE CHECK: THE LOCAL RESULT STANDS"
+            return "CHECK: OFF — THE LOCAL RESULT STANDS"
+        return "CHECK: THE LOCAL RESULT STANDS"
 
     def to_dict(self) -> dict:
         return {
@@ -371,19 +369,17 @@ class CheckerClient:
 
 
 class CheckerService:
-    """Enablement + the daily cap + the call counter, persisted in
+    """Enablement + the call counter (usage only — no cap), persisted in
     one small JSON state file beside the projects folder."""
 
     def __init__(
         self,
         state_path: str | Path,
         client: CheckerClient | None = None,
-        daily_cap: int = DEFAULT_DAILY_CAP,
         today: Optional[Callable[[], str]] = None,
     ) -> None:
         self.state_path = Path(state_path)
         self.client = client
-        self.daily_cap = daily_cap
         self._today = today or (lambda: date.today().isoformat())
         self._state = self._load()
 
@@ -434,28 +430,28 @@ class CheckerService:
     # -- the check ---------------------------------------------------------
 
     def check(self, step: str, summary: dict) -> CheckVerdict:
-        """Run one double-check under the toggle and the cap. Only
-        a completed call (agree or flag) counts against the cap."""
+        """Run one double-check under the toggle. Only a completed
+        call (agree or flag) counts towards the daily usage count.
+        There is no cap (Prince, 2026-12-11)."""
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
         if not self.enabled:
             return CheckVerdict(step, "off", [], stamp)
         if self.client is None:
             return CheckVerdict(step, "not_set_up", [], stamp)
-        if self.calls_today >= self.daily_cap:
-            return CheckVerdict(step, "capped", [], stamp)
         verdict = self.client.check(step, summary)
         if verdict.verdict in ("agree", "flag"):
             self.record_completed_call()
         return verdict
 
     def record_completed_call(self) -> None:
-        """Count one completed Worker call against the shared daily
-        cap. Used by :meth:`check` for agree/flag verdicts, and by
-        the fallback-visuals service (``fallback_visuals``) for a
-        completed fallback fetch, so every Muse call the app makes
-        draws from the same cap and the same counter. Callers gate
-        on :attr:`enabled`, :attr:`configured` and
-        :attr:`calls_today` first; this only records."""
+        """Count one completed Worker call towards the shared daily
+        usage count. Used by :meth:`check` for agree/flag verdicts,
+        and by the fallback-visuals service (``fallback_visuals``)
+        for a completed fallback fetch, so every Muse call the app
+        makes draws from the same counter. The count is display
+        only — there is no cap (Prince, 2026-12-11). Callers gate
+        on :attr:`enabled` and :attr:`configured` first; this only
+        records."""
         self._state["count"] = self.calls_today + 1
         self._state["date"] = self._today()
         self._save()

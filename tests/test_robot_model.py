@@ -307,8 +307,144 @@ def test_part_names_match_the_priced_list_exactly():
     # in build order, or a part is unpriced or a price is orphaned.
     layout, pose = _layout_pose()
     parts = robot_parts_3d(layout, pose)
-    assert len(parts) == 27
+    assert len(parts) == 45
     assert [p["name"][len("Robot — "):] for p in parts] == list(
         ROBOT_PART_NAMES
     )
     assert len(set(ROBOT_PART_NAMES)) == len(ROBOT_PART_NAMES)
+
+
+# ------------------------------------------------------- robot realism
+
+
+def test_every_joint_carries_a_gearbox_beside_its_servo():
+    layout, pose = _layout_pose()
+    parts = robot_parts_3d(layout, pose)
+    props = robot_proportions(layout)
+    for joint, servo_key in (
+        ("shoulder", "shoulder_servo"),
+        ("elbow", "elbow_servo"),
+        ("wrist", "wrist_servo"),
+    ):
+        servo = _part(parts, f"Robot — {joint.capitalize()} servo")
+        gearbox = _part(parts, f"Robot — Gearbox, {joint}")
+        # The housing is wider than the motor body (1.35x)
+        # and shorter (0.55x): a joint is a motor plus its
+        # gearbox, the way a UR5e joint or a Panda joint
+        # module is -- not a bare sphere or a bare cylinder.
+        assert gearbox["size_mm"][0] == pytest.approx(
+            servo["size_mm"][0] * 1.35
+        )
+        assert gearbox["size_mm"][2] == pytest.approx(
+            servo["size_mm"][2] * 0.55
+        )
+        # Coaxial with the servo: the same pitch axis.
+        assert gearbox["axis"] == servo["axis"]
+        # Offset along that axis toward the bench (-Y from
+        # the station), overlapping the motor body by a fifth
+        # of its own length -- one housing, not a floating disc.
+        joint_part = _part(parts, f"Robot — {joint.capitalize()}")
+        offset = [
+            g - j
+            for g, j in zip(
+                gearbox["position_mm"], joint_part["position_mm"]
+            )
+        ]
+        assert offset[1] < 0.0
+        assert math.isclose(
+            math.dist(offset, (0.0, 0.0, 0.0)),
+            servo["size_mm"][2] / 2.0
+            + gearbox["size_mm"][2] / 2.0
+            - 0.20 * gearbox["size_mm"][2],
+            rel_tol=0.02,
+        )
+        assert gearbox["colour"] == ROBOT_COLOURS["joint"]
+        assert gearbox["finish"] == "metal"
+        assert servo["finish"] == "motor"
+
+
+def test_servo_leads_run_as_cables_along_the_arm():
+    layout, pose = _layout_pose()
+    parts = robot_parts_3d(layout, pose)
+    props = robot_proportions(layout)
+    off = [v * 1000.0 for v in props["cable_offset_m"]]
+    assert off[0] == 0.0
+    assert off[1] == pytest.approx(off[2])
+    assert off[1] > 0.0
+    # The offset clears the upper arm's own surface by 5 mm.
+    assert math.hypot(off[1], off[2]) == pytest.approx(
+        props["upper_arm_radius_m"] * 1000.0 + 5.0
+    )
+    for name, from_name, to_name in (
+        ("Cable, torso", "Robot controller", "Shoulder"),
+        ("Cable, upper arm", "Shoulder", "Elbow"),
+        ("Cable, forearm", "Elbow", "Wrist"),
+    ):
+        cable = _part(parts, f"Robot — {name}")
+        assert cable["shape"] == "cylinder"
+        assert cable["size_mm"][0] == pytest.approx(6.0)
+        assert cable["finish"] == "rubber"
+        assert cable["cable_offset_mm"] == pytest.approx(off)
+        # Each end is its joint (or the controller), shifted
+        # by the cable's own offset off the arm's centreline.
+        from_part = _part(parts, f"Robot — {from_name}")
+        to_part = _part(parts, f"Robot — {to_name}")
+        assert cable["from_mm"] == pytest.approx(
+            [f + o for f, o in zip(from_part["position_mm"], off)]
+            if name != "Cable, torso"
+            else from_part["position_mm"],
+            abs=0.5,
+        )
+        assert cable["to_mm"] == pytest.approx(
+            [t + o for t, o in zip(to_part["position_mm"], off)],
+            abs=0.5,
+        )
+
+
+def test_robot_parts_carry_their_material_finish():
+    layout, pose = _layout_pose()
+    parts = robot_parts_3d(layout, pose)
+    finishes = {
+        "Robot — Upper arm": "metal",
+        "Robot — Forearm": "metal",
+        "Robot — Base deck": "metal",
+        "Robot — Torso": "plastic",
+        "Robot — Head": "plastic",
+        "Robot — Wheel, left": "rubber",
+        "Robot — Wheel, right": "rubber",
+        "Robot — Shoulder servo": "motor",
+        "Robot — Drive motor, left": "motor",
+        "Robot — Battery": "plastic",
+    }
+    for name, finish in finishes.items():
+        assert _part(parts, name)["finish"] == finish, name
+    # The glowing parts (visor, eyes, chest light, antenna
+    # tip) carry no finish: the script lights them by name.
+    for name in ("Robot — Visor", "Robot — Eye, left",
+                 "Robot — Chest light", "Robot — Antenna tip"):
+        assert "finish" not in _part(parts, name), name
+
+
+def test_robot_sits_in_the_reference_cobots_mass_and_reach_class():
+    # The documented references: Universal Robots UR5e
+    # (technical specifications: 6-axis cobot, 5 kg payload,
+    # 850 mm reach, 20.6 kg arm, aluminium/plastic/steel)
+    # and Franka Emika Panda (datasheet May 2019: 7 axes,
+    # 3 kg payload, 855 mm reach, ~17.8 kg arm, torque
+    # sensors in all 7 axes, parallel gripper). Mimforge's
+    # robot is a 3-pitch-joint teaching arm on a wheeled
+    # mobile base, not a 6/7-axis cobot -- so the comparison
+    # is class, not identity: the whole mobile machine
+    # (19.9 kg) weighs about what a UR5e arm alone weighs,
+    # between the Panda and the UR5e; its arm segments carry
+    # the same proportions (upper a little longer than
+    # forearm, ratio within 5% of the UR5e's 425/392).
+    from mimforge.robot_model import robot_mass_model
+
+    layout, _pose = _layout_pose()
+    total = sum(
+        row["mass_kg"] for row in robot_mass_model(layout)
+    )
+    assert 17.8 <= total <= 20.7
+    ratio = layout.upper_arm_m / layout.forearm_m
+    assert abs(ratio - 425.0 / 392.0) / (425.0 / 392.0) < 0.05

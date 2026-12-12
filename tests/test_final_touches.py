@@ -46,10 +46,10 @@ except ImportError:  # pragma: no cover - stand-in with the same shape
                 return "FINAL TOUCHES — POLISHED TEXT READY"
             if self.status == "not_set_up":
                 return (
-                    "FINAL TOUCHES — NOT SET UP — THE CLOUD AI "
+                    "FINAL TOUCHES — NOT SET UP — THE SERVICE "
                     "SERVICE IS NOT CONNECTED IN THIS COPY"
                 )
-            return "FINAL TOUCHES — THE CLOUD AI SERVICE DID NOT ANSWER"
+            return "FINAL TOUCHES — THE SERVICE DID NOT ANSWER"
 
         def to_dict(self) -> dict:
             return {"status": self.status, "sections": self.sections}
@@ -137,39 +137,49 @@ def test_deliver_panel_exposes_only_the_blueprint_export(app, tmp_path):
 # ------------------------------------------------------- (b) binding copy
 
 
-def test_final_touches_copy_names_the_cloud_ai_service_only(app, tmp_path):
+def test_final_touches_copy_is_neutral(app, tmp_path):
+    """The final-touches button is neutral: the step is an explicit
+    tap with teacher review, so the button says what it does
+    (polish) without naming the service, the model, or the cloud
+    -- the invisibility rule for workflow UI. Making the step
+    automatic instead would send prose without a tap, so the
+    button stays, with a neutral label."""
     window = _window(tmp_path)
     panel = window.deliver_panel
-    assert "cloud ai service" in panel.touches_button.text().lower()
+    assert panel.touches_button.text() == "✦  POLISH THIS BLUEPRINT"
+    assert "cloud ai service" not in panel.touches_button.text().lower()
     assert "OPTIONAL" in panel.touches_caption.text()
     assert (
         "THE LOCAL BLUEPRINT IS COMPLETE WITHOUT THE FINAL TOUCHES"
         in panel.touches_caption.text()
     )
     assert "ONE FILE" in panel.blueprint_caption.text()
-    # The binding copy rule: the forbidden word appears in none of
-    # this feature's button or caption strings, in the widgets or
-    # in the deliver module's source for them.
+    # The binding copy rule: the forbidden wording appears in none
+    # of this feature's button or caption strings, in the widgets
+    # or in the deliver module's source for them.
     for text in (
         panel.blueprint_button.text(),
         panel.blueprint_caption.text(),
         panel.touches_button.text(),
         panel.touches_caption.text(),
     ):
-        assert "Muse" not in text.lower()
+        assert "Muse" not in text
+        assert "cloud" not in text.lower()
+        assert not re.search(r"\bai\b", text, re.IGNORECASE)
     source = Path(
         __file__
     ).resolve().parents[1].joinpath(
         "src", "mimforge", "ui", "deliver.py"
     ).read_text(encoding="utf-8")
     feature_strings = re.findall(
-        r'"([^"\n]*(?:BLUEPRINT DOCUMENT|CLOUD AI SERVICE|ONE FILE|'
+        r'"([^"\n]*(?:BLUEPRINT DOCUMENT|POLISH THIS BLUEPRINT|ONE FILE|'
         r'LOCAL BLUEPRINT IS COMPLETE)[^"\n]*)"',
         source,
     )
     assert feature_strings, "the feature's copy strings were not found"
     for text in feature_strings:
-        assert "Muse" not in text.lower()
+        assert "Muse" not in text
+        assert "cloud" not in text.lower()
 
 
 # ------------------------------------------------- (c) the blueprint gate

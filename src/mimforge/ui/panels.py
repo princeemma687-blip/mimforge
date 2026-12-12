@@ -98,7 +98,8 @@ def _project_row_text(summary) -> str:
 
 
 class ProjectsPanel(QWidget):
-    """Project store front-end: registry-driven creation + open."""
+    """Project store front-end: registry-driven creation, open,
+    copy and delete."""
 
     def __init__(self, host, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -167,10 +168,25 @@ class ProjectsPanel(QWidget):
             lambda _item: self._on_open()
         )
         layout.addWidget(self.project_list, stretch=1)
+        # Open / copy / delete sit in one row under the saved
+        # list: copy duplicates a project for another class,
+        # delete removes it for good. Both follow the row the
+        # teacher picked, exactly like open, and refuse in plain
+        # words on the status line when there is nothing to do.
+        project_row = QHBoxLayout()
         self.open_button = QPushButton("OPEN PROJECT")
         self.open_button.setFont(mono_font(10, bold=True))
         self.open_button.clicked.connect(self._on_open)
-        layout.addWidget(self.open_button)
+        project_row.addWidget(self.open_button)
+        self.copy_button = QPushButton("COPY PROJECT")
+        self.copy_button.setFont(mono_font(10, bold=True))
+        self.copy_button.clicked.connect(self._on_copy)
+        project_row.addWidget(self.copy_button)
+        self.delete_button = QPushButton("DELETE PROJECT")
+        self.delete_button.setFont(mono_font(10, bold=True))
+        self.delete_button.clicked.connect(self._on_delete)
+        project_row.addWidget(self.delete_button)
+        layout.addLayout(project_row)
 
         # Demonstration set (Stage 5, plan 10.1): the project's
         # numbered episodes, one row each, with the quality flags
@@ -387,13 +403,93 @@ class ProjectsPanel(QWidget):
             return
         self.host.create_project(name, title)
 
-    def _on_open(self) -> None:
+    def _selected_project_id(self) -> str | None:
+        """The id of the saved project the teacher picked, or None
+        when no row is picked -- open, copy and delete all follow
+        the same picked row."""
         row = self.project_list.currentRow()
         saved = self.host.saved_projects()
         if row < 0 or row >= len(saved):
+            return None
+        return saved[row].project_id
+
+    def _on_open(self) -> None:
+        project_id = self._selected_project_id()
+        if project_id is None:
             self.status_label.setText("STATUS: CHOOSE A SAVED PROJECT")
             return
-        self.host.open_project(saved[row].project_id)
+        self.host.open_project(project_id)
+
+    def _on_copy(self) -> None:
+        """Duplicate the picked project under ``<id>-copy``
+        (``-copy-2``, ``-copy-3`` ... while that id is taken):
+        same title and content, fresh identity. The new copy is
+        picked in the list when it lands; a broken seal or any
+        other failure is a plain refusal on the status line,
+        never a crash."""
+        from ..projects import ProjectError, copy_project
+
+        project_id = self._selected_project_id()
+        if project_id is None:
+            self.status_label.setText("STATUS: CHOOSE A SAVED PROJECT")
+            return
+        new_id = f"{project_id}-copy"
+        n = 2
+        while (self.host.projects_dir / new_id).exists():
+            new_id = f"{project_id}-copy-{n}"
+            n += 1
+        try:
+            copied = copy_project(
+                self.host.projects_dir, project_id, new_id
+            )
+        except (ProjectError, OSError):
+            self.status_label.setText(
+                "STATUS: THAT PROJECT COULD NOT BE COPIED"
+            )
+            return
+        self.refresh_projects()
+        for row, summary in enumerate(self.host.saved_projects()):
+            if summary.project_id == new_id:
+                self.project_list.setCurrentRow(row)
+                break
+        self.status_label.setText(
+            f"STATUS: COPIED — {copied.title} AS {new_id}"
+        )
+
+    def _on_delete(self) -> None:
+        """Delete the picked project, folder and all: it leaves
+        the saved list and no file behind. The project currently
+        open is refused -- open another project first, then
+        delete it -- so the shell never points at a folder that
+        is gone. Any other failure is a plain refusal on the
+        status line, never a crash."""
+        from ..projects import ProjectError, delete_project
+
+        project_id = self._selected_project_id()
+        if project_id is None:
+            self.status_label.setText("STATUS: CHOOSE A SAVED PROJECT")
+            return
+        current = getattr(self.host, "current_project", None)
+        if current is not None and current.project_id == project_id:
+            self.status_label.setText(
+                "STATUS: THAT PROJECT IS OPEN — OPEN ANOTHER "
+                "PROJECT FIRST, THEN DELETE IT"
+            )
+            return
+        saved = self.host.saved_projects()
+        title = next(
+            (s.title for s in saved if s.project_id == project_id),
+            project_id,
+        )
+        try:
+            delete_project(self.host.projects_dir, project_id)
+        except (ProjectError, OSError):
+            self.status_label.setText(
+                "STATUS: THAT PROJECT COULD NOT BE DELETED"
+            )
+            return
+        self.refresh_projects()
+        self.status_label.setText(f"STATUS: PROJECT DELETED — {title}")
 
 
 #: How far the drawn mass swings to each side, in degrees. Large
@@ -704,7 +800,7 @@ class DesignPanel(QWidget):
         # stored video analysis. The result is an offered
         # alternative to the local template design, never a
         # replacement the teacher did not ask for.
-        self.muse_design_button = QPushButton("✦  GENERATE DESIGN WITH MUSE")
+        self.muse_design_button = QPushButton("✦  GENERATE DESIGN")
         self.muse_design_button.setFont(mono_font(11, bold=True))
         self.muse_design_button.clicked.connect(
             lambda: self.host.generate_design_with_muse()
@@ -1112,7 +1208,7 @@ class SimulatePanel(QWidget):
         # entry is bounded by the chosen parameter's range. The
         # host owns the call and the re-verification.
         layout.addWidget(
-            _caption("VARY THE CONDITIONS — ASK MUSE TO REVISE THE DESIGN")
+            _caption("VARY THE CONDITIONS — REVISE THE DESIGN")
         )
         vary_row = QHBoxLayout()
         self.vary_combo = QComboBox()

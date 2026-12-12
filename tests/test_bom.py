@@ -94,7 +94,7 @@ def _full_bom(template_data, tier):
     )
 
 
-def test_robot_price_lines_cover_all_27_named_parts():
+def test_robot_price_lines_cover_all_45_named_parts():
     # The priced robot assemblies cover exactly the figure's
     # own part names -- no robot part is silently free.
     layout = robot_layout(GantryParameters())
@@ -104,7 +104,7 @@ def test_robot_price_lines_cover_all_27_named_parts():
         for part in robot_parts_3d(layout, pose)
     }
     assert figure_names == set(ROBOT_PART_NAMES)
-    assert len(ROBOT_PART_NAMES) == 27
+    assert len(ROBOT_PART_NAMES) == 45
     bom = generate_bom(PartsDB(), "prototype", _design_part_ids(),
                        include_robot=True)
     covered = set()
@@ -140,11 +140,14 @@ def test_full_bom_totals_differ_per_practical():
         name: _full_bom(template, "prototype").total_ngn
         for name, template in templates.items()
     }
-    assert proto["hooke"] == 244500
-    assert proto["moments"] == 225500
-    assert proto["pendulum"] == 238500
-    assert proto["titration"] == 257500
-    assert proto["electrolysis"] == 277500
+    # Prototype robot assemblies rose by 82,000 (battery
+    # 15,000 + pads 12,000 + actuators 35,000 + controller
+    # 20,000); the gantry and apparatus lines are unchanged.
+    assert proto["hooke"] == 326500
+    assert proto["moments"] == 307500
+    assert proto["pendulum"] == 320500
+    assert proto["titration"] == 339500
+    assert proto["electrolysis"] == 359500
 
 
 def test_full_bom_has_robot_and_apparatus_lines():
@@ -252,9 +255,9 @@ def test_density_apparatus_is_priced_exactly_with_quantities():
         for tier in TIERS
     }
     assert totals == {
-        "prototype": 259500,
-        "professional": 424000,
-        "industrial": 772500,
+        "prototype": 341500,
+        "professional": 547000,
+        "industrial": 965500,
     }
 
 
@@ -288,9 +291,9 @@ def test_optics_apparatus_is_priced_exactly_with_quantities():
         for tier in TIERS
     }
     assert totals == {
-        "prototype": 220100,
-        "professional": 384600,
-        "industrial": 733100,
+        "prototype": 302100,
+        "professional": 507600,
+        "industrial": 926100,
     }
 
 
@@ -309,7 +312,7 @@ def test_quantity_support_preserves_existing_set_totals():
     loops = _apparatus_line(bom, "thread loops")
     assert (loops.quantity, loops.apparatus_quantity) == (1, 2)
     assert loops.line_total_ngn == 1000
-    assert bom.total_ngn == 218500
+    assert bom.total_ngn == 300500
     # A repeated key asks for that many singly-priced items.
     repeated = generate_bom(
         PartsDB(), "prototype", _no_spool_part_ids(),
@@ -348,7 +351,7 @@ def test_generated_unpriced_apparatus_is_provisional_not_refused():
     assert "excludes 1 unpriced apparatus item" in bom.total_note
     assert "mystery widget" in bom.total_note
     # The priced total is gantry + robot + two beakers only.
-    assert bom.total_ngn == bom.priced_total_ngn == 210500
+    assert bom.total_ngn == bom.priced_total_ngn == 292500
     stored = bom_to_dict(bom)
     assert stored["is_provisional"] is True
     assert stored["unpriced_apparatus"] == ["mystery widget"]

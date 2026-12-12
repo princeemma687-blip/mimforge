@@ -312,3 +312,87 @@ def test_no_text_claims_an_on_qnx_or_qemu_run():
     from mimforge.ui.deliver import QNX_SUMMARY
 
     _assert_no_run_claim(QNX_SUMMARY, "deliver panel")
+
+
+def test_qnx_section_is_per_practical_and_shares_the_spec_cap():
+    from mimforge.dossier import (
+        _qnx_limits_from_specification,
+        build_specification,
+        qnx_section_html,
+    )
+    from mimforge.models import SafetyLimits
+    from mimforge.templates import load_template_data
+
+    # The pendulum counts cycles; nothing else does.
+    pendulum = qnx_section_html(
+        template_data=load_template_data("pendulum")
+    )
+    assert "20 cycles" in pendulum
+    assert "2 optical-gate edges per cycle" in pendulum
+    titration = qnx_section_html(
+        template_data=load_template_data("titration")
+    )
+    assert "carries no cycle counting" in titration
+    assert "target_cycles" in titration
+    assert "20 cycles" not in titration
+    assert "2 optical-gate edges" not in titration
+    # The cap in the section is the design's own cap: a spec
+    # built with a 180 mm/s limit shows 180 in both places.
+    spec = build_specification(
+        project_title="T",
+        template_data=load_template_data("pendulum"),
+        params=None,
+        tier_boms={},
+        assessment=None,
+        code=None,
+    )
+    limits = _qnx_limits_from_specification(spec)
+    assert limits is not None
+    assert limits.max_tool_speed_mm_s == pytest.approx(
+        SafetyLimits().max_tool_speed_mm_s
+    )
+    section = qnx_section_html(limits=limits)
+    assert (
+        f"{SafetyLimits().max_tool_speed_mm_s:.0f} mm/s" in section
+    )
+    custom = qnx_section_html(
+        limits=SafetyLimits(max_tool_speed_mm_s=180.0)
+    )
+    assert "180 mm/s" in custom
+    assert "250 mm/s" not in custom
+
+
+def test_qnx_controller_config_is_per_practical():
+    import json
+
+    from mimforge.codegen import generate_qnx_control_package
+    from mimforge.templates import load_template_data
+
+    pendulum = generate_qnx_control_package(
+        load_template_data("pendulum")
+    )
+    timing = json.loads(
+        pendulum["qnx/controller_config.json"]
+    )["timing_controller"]
+    assert timing["target_cycles"] == 20
+    assert timing["edges_per_cycle"] == 2
+    assert "mimforge_machine_controller_qnx 2.0" in (
+        pendulum["qnx/BUILD_RUN_QNX.md"]
+    )
+    # No other practical carries the pendulum's timing values.
+    for key in ("titration", "density", "optics", "hooke"):
+        package = generate_qnx_control_package(
+            load_template_data(key)
+        )
+        timing = json.loads(
+            package["qnx/controller_config.json"]
+        )["timing_controller"]
+        assert "target_cycles" not in timing, key
+        assert "edges_per_cycle" not in timing, key
+        assert "No cycle counting" in timing["note"], key
+        assert "mimforge_machine_controller_qnx 2.0" not in (
+            package["qnx/BUILD_RUN_QNX.md"]
+        ), key
+        assert "no cycle counting" in (
+            package["qnx/BUILD_RUN_QNX.md"].lower()
+        ), key

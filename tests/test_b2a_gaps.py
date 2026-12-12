@@ -389,7 +389,12 @@ def test_demo_spec_present_for_every_practical(key):
         params, scene_props=template.get("scene_props"),
         template_data=template, end_effector=effector,
     )
-    demo = demo_spec_for_template(template, spec)
+    # The fresh build must use the same params the spec was
+    # built with: the demo clamps out-of-reach hands to the
+    # arm's reach (recording the true point as work_point_mm),
+    # so a build without params would carry the true points
+    # and differ from the spec's clamped demo.
+    demo = demo_spec_for_template(template, spec, params=params)
     assert demo is not None
     assert demo["key"] == key
     assert spec.get("demo") == demo
@@ -559,8 +564,10 @@ def test_optics_demo_places_sights_removes_and_measures():
     assert final["sin i"] == "0.866"
     assert final["sin r"] == "0.574"
     # Pins start raised, P1/P2 land before P3/P4, and all
-    # four lift out for the removal; no ray-line prop is
-    # invented anywhere in the demo.
+    # four lift out for the removal; the ray lines are the
+    # pin-hole method's own drawn lines (derived from the pins
+    # and the block, at paper level) -- they stay hidden until
+    # the JOIN THE PIN HOLES step draws them.
     base = {
         p["name"]: p["position_mm"]
         for p in spec["apparatus_parts"]
@@ -577,9 +584,12 @@ def test_optics_demo_places_sights_removes_and_measures():
     assert steps[4]["moves"]["Glass block"][
         "position_mm"
     ][2] > base["Glass block"][2]
-    for step in steps:
-        for name in step["moves"]:
-            assert "ray" not in name.lower()
+    for step in steps[:5]:
+        for name in ("Incident ray", "Refracted ray", "Emergent ray"):
+            assert step["moves"][name]["scale"] == [0.001, 0.001, 0.001]
+    for step in steps[5:]:
+        for name in ("Incident ray", "Refracted ray", "Emergent ray"):
+            assert step["moves"][name]["scale"][1] > 1.0
 
 
 def test_generated_demo_visits_schematic_props_in_step_order():
@@ -605,16 +615,40 @@ def test_generated_demo_visits_schematic_props_in_step_order():
         for p in spec["apparatus_parts"]
     }
     # The hand visits the beaker, then the heater (the first
-    # apparatus each step names), hovering over each prop.
-    assert demo["steps"][0]["hand_mm"][:2] == props["beaker"][:2]
-    assert demo["steps"][1]["hand_mm"][:2] == props["heater"][:2]
+    # apparatus each step names), hovering over each prop: the
+    # TRUE work point is the prop's own position -- recorded
+    # as work_point_mm when the prop is beyond the arm's
+    # reach and the hand is clamped to its closest approach,
+    # and the hand itself when the prop is within reach.
+    # Either way the hand stays inside the arm's reach.
+    import math as _math
+
+    from mimforge.visuals import robot_layout as _robot_layout
+
+    layout = _robot_layout(GENERATED_PARAMS)
+    reach = (
+        layout.upper_arm_m + layout.forearm_m + layout.gripper_m
+    ) * 1000.0
+    shoulder_mm = [
+        layout.shoulder_x_m * 1000.0,
+        layout.shoulder_y_m * 1000.0,
+        layout.shoulder_z_m * 1000.0,
+    ]
+    for step, prop_name in zip(
+        demo["steps"], ("beaker", "heater")
+    ):
+        target = step.get("work_point_mm") or step["hand_mm"]
+        assert target[:2] == props[prop_name][:2]
+        assert _math.dist(step["hand_mm"], shoulder_mm) <= reach
     for step in demo["steps"]:
         assert step["readouts"]["STATUS"] == (
             "GENERATED — TEACHER TO CONFIRM"
         )
-        # No fabricated readings: only step/action/apparatus.
+        # No fabricated readings: only step/action/apparatus
+        # plus the step's cause -> effect chain.
         assert set(step["readouts"]) == {
-            "STEP", "ACTION", "APPARATUS", "STATUS",
+            "STEP", "ACTION", "APPARATUS", "CAUSE", "EFFECT",
+            "STATUS",
         }
 
 

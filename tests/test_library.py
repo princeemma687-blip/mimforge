@@ -39,10 +39,18 @@ from mimforge.templates import (  # noqa: E402
 from mimforge.verification import run_verification  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "mimforge"
-#: The five shipped templates. (The per-practical routing keys
+#: The seven shipped templates. (The per-practical routing keys
 #: further down are a different set, owned by
 #: blueprint3d/variations.)
-LIBRARY = {"pendulum", "hooke", "moments", "density", "optics"}
+LIBRARY = {
+    "pendulum",
+    "hooke",
+    "moments",
+    "density",
+    "optics",
+    "titration",
+    "electrolysis",
+}
 
 
 # ------------------------------------------------------------- registry

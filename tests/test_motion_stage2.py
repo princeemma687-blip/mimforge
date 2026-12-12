@@ -193,8 +193,11 @@ def test_every_button_on_each_panel_is_wired(app, tmp_path):
     # The sweep's own census (kept honest by the counts below).
     # Simulate and Playback each carry the machine view's four
     # view buttons (FRONT / SIDE / TOP / INTERNALS) as well.
+    # Projects carries 11: the nine it always had, plus COPY
+    # and DELETE (Fix C, 2026-12-11) -- both wired, both
+    # counted, neither removed.
     assert counts == {
-        "Projects": 9,
+        "Projects": 11,
         "Author": 11,
         "Design": 7,
         "Simulate": 8,

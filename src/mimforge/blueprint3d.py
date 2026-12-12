@@ -54,8 +54,10 @@ from .visuals import robot_layout, solve_robot_pose
 __all__ = [
     "THREE_REVISION",
     "bench_footprint_mm",
+    "camera_frame_mm",
     "check_robot_placement",
     "default_camera_home_mm",
+    "default_camera_target_mm",
     "demo_spec_for_template",
     "includes_suspended_load",
     "inspector_compute",
@@ -65,6 +67,7 @@ __all__ = [
     "practical_key_for_template",
     "robot_base_footprint_mm",
     "robot_face_azimuth_rad",
+    "scene_bbox_mm",
     "scene_spec_from_params",
     "three_js_assets",
 ]
@@ -250,6 +253,200 @@ def _apparatus_parts(scene_props, bases: dict) -> list[dict]:
                 part["axis"] = axis
         parts.append(part)
     return parts
+
+
+def _derived_apparatus_parts(parts: list[dict]) -> list[dict]:
+    """The apparatus details the templates do not declare, derived
+    from the resolved parts -- never invented, always computed
+    from a part that is already there:
+
+    - the Hooke spring is a coil (``helix``), not a solid bar:
+      the declared cylinder's own diameter and length, 10 turns.
+    - the burette is a glass tube (translucent, so the meniscus
+      inside it can be seen) with a tap box on its front and a
+      meniscus disc at the 0 mark; the titration demo lowers the
+      meniscus as the titre runs in.
+    - the beakers are glass too (translucent walls), with a water
+      surface disc on the liquid's own top -- the liquid inside
+      a solid opaque beaker is invisible, which is the whole
+      point of the beaker.
+    - the optics pins carry coloured heads (one colour per pin),
+      and the three ray lines the pin-hole method draws: the
+      incident ray from P1 through P2 to the block's entry face,
+      the refracted ray straight across the block from entry to
+      exit, and the emergent ray from the exit face through P3
+      to P4 -- at paper level, under the pins, exactly as the
+      practical draws them. The entry/exit points are the
+      intersections of the pin lines with the block's own
+      rectangle in plan; when a line misses the block (it never
+      does for the placed pins) the ray simply runs pin to pin.
+
+    Derived parts carry ``"derived": True``: the stage does not
+    label them (the burette, the pins and the water already carry
+    the labels), and the dossier's drawings skip the diagonal
+    ray segments (a rect cannot draw a diagonal). The returned
+    list is the input parts plus the derived ones, in that order.
+    """
+    by_name = {p.get("name"): p for p in parts}
+    derived: list[dict] = []
+
+    def _add(name, shape, size, position, colour, **extra):
+        part = {
+            "name": name,
+            "shape": shape,
+            "size_mm": [float(v) for v in size],
+            "position_mm": [float(v) for v in position],
+            "colour": colour,
+            "derived": True,
+        }
+        part.update(extra)
+        derived.append(part)
+        return part
+
+    spring = by_name.get("Spring")
+    if spring is not None:
+        spring["shape"] = "helix"
+        spring["helix_turns"] = 10
+    burette = by_name.get("Burette")
+    if burette is not None:
+        burette["opacity"] = 0.4
+        bx, by, _bz = (float(v) for v in burette["position_mm"])
+        _add(
+            "Burette tap", "box", [12.0, 30.0, 12.0],
+            [bx, by + 20.0, 150.0], "#4a5158",
+        )
+        _add(
+            "Meniscus", "cylinder", [16.0, 16.0, 3.0],
+            [bx, by, 540.0], "#1a5276",
+        )
+    for beaker_name, liquid_name, surface_colour in (
+        ("Beaker of water", "Water", "#7fb3e0"),
+        ("Beaker of liquid L", "Liquid L", "#eccf7d"),
+    ):
+        beaker = by_name.get(beaker_name)
+        liquid = by_name.get(liquid_name)
+        if beaker is not None:
+            beaker["opacity"] = 0.35
+        if liquid is not None:
+            lx, ly, lz = (float(v) for v in liquid["position_mm"])
+            top = lz + float(liquid["size_mm"][2]) / 2.0
+            _add(
+                f"{liquid_name} surface", "cylinder",
+                [
+                    float(liquid["size_mm"][0]),
+                    float(liquid["size_mm"][1]),
+                    2.0,
+                ],
+                [lx, ly, top], surface_colour,
+            )
+    pin_colours = {
+        "Optical pin P1": "#d94d33",
+        "Optical pin P2": "#2f6fb2",
+        "Optical pin P3": "#2e7d32",
+        "Optical pin P4": "#d9a441",
+    }
+    for pin_name, colour in pin_colours.items():
+        pin = by_name.get(pin_name)
+        if pin is None:
+            continue
+        px_, py_, pz = (float(v) for v in pin["position_mm"])
+        top = pz + float(pin["size_mm"][2]) / 2.0
+        _add(
+            f"{pin_name} head", "sphere", [12.0, 12.0, 12.0],
+            [px_, py_, top + 4.0], colour,
+        )
+    block = by_name.get("Glass block")
+    p1 = by_name.get("Optical pin P1")
+    p2 = by_name.get("Optical pin P2")
+    p3 = by_name.get("Optical pin P3")
+    p4 = by_name.get("Optical pin P4")
+    if None not in (block, p1, p2, p3, p4):
+        bx_, by_, _bz = (float(v) for v in block["position_mm"])
+        half_x = float(block["size_mm"][0]) / 2.0
+        half_y = float(block["size_mm"][1]) / 2.0
+        rect = (
+            bx_ - half_x, bx_ + half_x, by_ - half_y, by_ + half_y,
+        )
+
+        def _hit(p_from, p_to, beyond: bool):
+            fx, fy = float(p_from["position_mm"][0]), float(
+                p_from["position_mm"][1]
+            )
+            tx, ty = float(p_to["position_mm"][0]), float(
+                p_to["position_mm"][1]
+            )
+            dx, dy = tx - fx, ty - fy
+            best = None
+            for t in (
+                (rect[0] - fx) / dx if dx else None,
+                (rect[1] - fx) / dx if dx else None,
+                (rect[2] - fy) / dy if dy else None,
+                (rect[3] - fy) / dy if dy else None,
+            ):
+                if t is None:
+                    continue
+                x, y = fx + dx * t, fy + dy * t
+                if not (
+                    rect[0] - 1e-9 <= x <= rect[1] + 1e-9
+                    and rect[2] - 1e-9 <= y <= rect[3] + 1e-9
+                ):
+                    continue
+                if beyond and t > 1.0 and (best is None or t < best):
+                    best = t
+                if not beyond and t < 0.0 and (
+                    best is None or t > best
+                ):
+                    best = t
+            if best is None:
+                return None
+            return [fx + dx * best, fy + dy * best]
+
+        entry = _hit(p1, p2, beyond=True)
+        exit_ = _hit(p4, p3, beyond=True)
+        ray_z = 3.0
+        rays = []
+        if entry is not None:
+            rays.append(("Incident ray", p1, entry))
+            if exit_ is not None:
+                rays.append(("Refracted ray", entry, exit_))
+        else:
+            rays.append(("Incident ray", p1, p2))
+        if exit_ is not None:
+            rays.append(("Emergent ray", exit_, p4))
+        else:
+            rays.append(("Emergent ray", p3, p4))
+        for name, a, b in rays:
+            ax, ay = (
+                a[0] if isinstance(a, list) else float(
+                    a["position_mm"][0]
+                ),
+                a[1] if isinstance(a, list) else float(
+                    a["position_mm"][1]
+                ),
+            )
+            bx2, by2 = (
+                b[0] if isinstance(b, list) else float(
+                    b["position_mm"][0]
+                ),
+                b[1] if isinstance(b, list) else float(
+                    b["position_mm"][1]
+                ),
+            )
+            length = math.dist((ax, ay), (bx2, by2))
+            if length < 1.0:
+                continue
+            _add(
+                name, "cylinder", [2.0, 2.0, length],
+                [(ax + bx2) / 2.0, (ay + by2) / 2.0, ray_z],
+                "#3a3f45",
+                from_mm=[ax, ay, ray_z],
+                to_mm=[bx2, by2, ray_z],
+                # The paper starts blank: the rays are drawn by
+                # the demo's "JOIN THE PIN HOLES" step, which
+                # scales them from a dot to full length.
+                initial_scale=[0.001, 0.001, 0.001],
+            )
+    return list(parts) + derived
 
 
 def robot_base_footprint_mm(params: GantryParameters) -> dict:
@@ -563,28 +760,183 @@ def robot_face_azimuth_rad(spec: dict) -> float | None:
     return math.atan2(dx, -dy)
 
 
+def _part_extents_mm(part: dict) -> tuple[float, float, float, float, float, float] | None:
+    """One scene part's axis-aligned extents in the design
+    frame (X span, Y depth, Z up): from its centre and size
+    for a box/cylinder/sphere, or from its segment endpoints
+    for a from/to part (the arm segments), each widened by
+    the segment's diameter. None when the part carries no
+    usable geometry."""
+    try:
+        if part.get("from_mm") is not None and part.get("to_mm") is not None:
+            xs = [float(part["from_mm"][0]), float(part["to_mm"][0])]
+            ys = [float(part["from_mm"][1]), float(part["to_mm"][1])]
+            zs = [float(part["from_mm"][2]), float(part["to_mm"][2])]
+            size = part.get("size_mm") or [0.0, 0.0, 0.0]
+            radius = float(size[0]) / 2.0 if size else 0.0
+            return (
+                min(xs) - radius, max(xs) + radius,
+                min(ys) - radius, max(ys) + radius,
+                min(zs) - radius, max(zs) + radius,
+            )
+        pos = part["position_mm"]
+        size = part["size_mm"]
+        return (
+            float(pos[0]) - float(size[0]) / 2.0,
+            float(pos[0]) + float(size[0]) / 2.0,
+            float(pos[1]) - float(size[1]) / 2.0,
+            float(pos[1]) + float(size[1]) / 2.0,
+            float(pos[2]) - float(size[2]) / 2.0,
+            float(pos[2]) + float(size[2]) / 2.0,
+        )
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+
+
+def scene_bbox_mm(spec: dict) -> dict:
+    """The scene's bounding box in the design frame, over the
+    machine parts, the robot parts and the apparatus parts:
+    the whole machine the camera must frame, not the gantry
+    alone -- the robot stands beside the bench, and its pads
+    reach past the bench feet. ``overall_mm`` alone cannot
+    give it: it holds the gantry's span, depth and height,
+    not the robot's station. An empty spec falls back to the
+    overall extents centred on the origin."""
+    overall = spec.get("overall_mm") or [0.0, 0.0, 0.0]
+    mins = [float("inf")] * 3
+    maxs = [float("-inf")] * 3
+    found = False
+    for part in (
+        list(spec.get("parts", []) or [])
+        + list(spec.get("robot_parts", []) or [])
+        + list(spec.get("apparatus_parts", []) or [])
+    ):
+        extents = _part_extents_mm(part)
+        if extents is None:
+            continue
+        found = True
+        for axis in range(3):
+            mins[axis] = min(mins[axis], extents[axis * 2])
+            maxs[axis] = max(maxs[axis], extents[axis * 2 + 1])
+    if not found:
+        span, depth, height = (float(v) for v in overall)
+        return {
+            "min_mm": [-span / 2.0, -depth / 2.0, 0.0],
+            "max_mm": [span / 2.0, depth / 2.0, height],
+        }
+    return {"min_mm": mins, "max_mm": maxs}
+
+
+def default_camera_target_mm(spec: dict) -> list[float]:
+    """The camera's look-at point, in millimetres in the
+    scene script's world frame (X span, Y up, Z depth): the
+    centre of the machine-plus-robot bounding box in X and
+    Z (the design frame's Y depth maps to world -Z), at half
+    the machine's top height in Y -- the middle of the thing
+    being looked at, not the gantry's centre, so the robot
+    standing beside the bench is in the picture too."""
+    bbox = scene_bbox_mm(spec)
+    lo, hi = bbox["min_mm"], bbox["max_mm"]
+    return [
+        (lo[0] + hi[0]) / 2.0,
+        hi[2] / 2.0,
+        -(lo[1] + hi[1]) / 2.0,
+    ]
+
+
+#: The scene script's vertical field of view, in radians:
+#: the PerspectiveCamera is built at 45 degrees, so the
+#: framing solver below must use the same half-angle the
+#: browser will.
+_CAMERA_HALF_FOV_RAD = math.radians(45.0 / 2.0)
+
+
+def camera_frame_mm(spec: dict) -> tuple[float, float]:
+    """The vertical frame the default camera sees at the
+    target plane, in millimetres above the floor: (bottom,
+    top). From the camera home and target and the script's
+    45-degree field of view -- the top and bottom rays from
+    the camera through the target plane. The framing is
+    right when the bottom sits at or below the floor and the
+    top clears the machine's top by its 50 mm margin."""
+    home = default_camera_home_mm(spec)
+    target = default_camera_target_mm(spec)
+    dist_h = math.hypot(
+        home[0] - target[0], home[2] - target[2]
+    )
+    look = math.atan2(target[1] - home[1], dist_h)
+    return (
+        home[1] + dist_h * math.tan(look - _CAMERA_HALF_FOV_RAD),
+        home[1] + dist_h * math.tan(look + _CAMERA_HALF_FOV_RAD),
+    )
+
+
 def default_camera_home_mm(spec: dict) -> list[float]:
     """The default ISO camera position for the scene script,
     in millimetres in the script's world frame (X span, Y up,
     Z depth): on the side the robot teacher's face points,
-    at the face azimuth plus the ISO obliquity, at the same
-    horizontal distance and height the old fixed home used --
-    so the framing of the whole machine does not move, only
-    the side it is seen from. Without a face to read, it is
-    exactly the old home (span * 0.95, height * 1.05,
-    depth * 2.4 + span * 0.55)."""
+    at the face azimuth plus the ISO obliquity, looking at
+    the machine-plus-robot centre
+    (:func:`default_camera_target_mm`). The distance is
+    SOLVED, not fixed: the direct Hooke v2 framing pattern --
+    bisect the horizontal distance until the asymmetric frame
+    at the target plane spans the floor to 50 mm above the
+    machine's top, at the script's 45-degree field of view,
+    with the camera at 0.62 times the top height looking at
+    half the top height. The old fixed home (span * 0.95,
+    height * 1.05, depth * 2.4 + span * 0.55) cut the gantry
+    top off and hid the robot, because it was sized for the
+    gantry alone at no measured margin. Without a face to
+    read, it is exactly the old home, so a hand-made scene
+    still frames."""
     overall = spec["overall_mm"]
     span, depth, height = (float(v) for v in overall)
-    dist_h = math.hypot(span * 0.95, depth * 2.4 + span * 0.55)
     face = robot_face_azimuth_rad(spec)
     if face is None:
-        azimuth = math.atan2(span * 0.95, depth * 2.4 + span * 0.55)
-    else:
-        azimuth = face + _CAMERA_FACE_OBLIQUITY_RAD
+        return [
+            span * 0.95,
+            height * 1.05,
+            depth * 2.4 + span * 0.55,
+        ]
+    azimuth = face + _CAMERA_FACE_OBLIQUITY_RAD
+    target = default_camera_target_mm(spec)
+    bbox = scene_bbox_mm(spec)
+    top_h = float(bbox["max_mm"][2])
+    frame_top = top_h + 50.0
+    cam_h = 0.62 * top_h
+    target_h = 0.5 * top_h
+
+    def frame_top_at(dist_h: float) -> float:
+        look = math.atan2(target_h - cam_h, dist_h)
+        return cam_h + dist_h * math.tan(look + _CAMERA_HALF_FOV_RAD)
+
+    def frame_bottom_at(dist_h: float) -> float:
+        look = math.atan2(target_h - cam_h, dist_h)
+        return cam_h + dist_h * math.tan(look - _CAMERA_HALF_FOV_RAD)
+
+    # Bisection: the frame top grows monotonically with the
+    # distance, from the camera height at zero distance to
+    # unbounded, so exactly one distance puts it on the
+    # 50 mm margin. Sixty rounds pin it far tighter than a
+    # millimetre.
+    lo, hi = 50.0, 50000.0
+    for _ in range(60):
+        mid = (lo + hi) / 2.0
+        if frame_top_at(mid) < frame_top:
+            lo = mid
+        else:
+            hi = mid
+    dist_h = (lo + hi) / 2.0
+    # The bottom must sit at or below the floor: if the
+    # solved distance leaves it above the floor, step the
+    # camera back until it does not (the top only gains
+    # margin).
+    while frame_bottom_at(dist_h) > 0.0:
+        dist_h *= 1.1
     return [
-        dist_h * math.sin(azimuth),
-        height * 1.05,
-        dist_h * math.cos(azimuth),
+        target[0] + dist_h * math.sin(azimuth),
+        cam_h,
+        target[2] + dist_h * math.cos(azimuth),
     ]
 
 
@@ -602,11 +954,21 @@ def _step(
     readouts: dict,
     moves: dict | None = None,
     hand_mm: list | None = None,
+    grip_open: float | None = None,
 ) -> dict:
     """One demo keyframe: the absolute end state the scene
     eases to over ``duration_ms``, the readouts shown while it
     runs, and the hand target (the solved arm follows it) --
-    ``None`` leaves the arm at its solved base pose."""
+    ``None`` leaves the arm at its solved base pose. ``grip_open``
+    is the gripper's opening at the end of the step, 0.0
+    closed (holding) to 1.0 fully open; ``None`` leaves the
+    gripper as it was. The hand target is the TRUE work point
+    the step is about -- the burette tube, the pin, the bob --
+    and the scene script clamps it to the closest point the
+    arm can honestly reach, so a step that points at a distant
+    reference reads as pointing, never as touching: the
+    machine's own hardware (the pin-placement carriage, the
+    burette servo gate, the swirl station) does the touching."""
     return {
         "label": label,
         "duration_ms": int(duration_ms),
@@ -615,10 +977,13 @@ def _step(
         "hand_mm": (
             [float(v) for v in hand_mm] if hand_mm is not None else None
         ),
+        "grip_open": (
+            None if grip_open is None else float(grip_open)
+        ),
     }
 
 
-def _demo_hooke(template_data: dict, spec: dict) -> dict | None:
+def _demo_hooke(template_data: dict, spec: dict, params=None) -> dict | None:
     rows = ((template_data.get("observation_spec") or {}).get("rows") or [])
     spring = _spec_part(spec, "Spring")
     pointer = _spec_part(spec, "Pointer")
@@ -693,9 +1058,12 @@ def _demo_hooke(template_data: dict, spec: dict) -> dict | None:
                 "RUN STATE": "ZERO",
                 "LOAD": "0 g",
                 "EXTENSION": "0.0 mm",
+                "CAUSE": "Set the pointer to zero",
+                "EFFECT": "Pointer rests on the zero mark",
             },
             moves,
             hand,
+            grip_open=0.0,
         )
     )
     for index, (load_g, extension_mm) in enumerate(readings):
@@ -708,9 +1076,15 @@ def _demo_hooke(template_data: dict, spec: dict) -> dict | None:
                     "RUN STATE": "LOADING",
                     "LOAD": f"{load_g:.0f} g",
                     "EXTENSION": f"{extension_mm:.1f} mm",
+                    "CAUSE": f"Add {load_g:.0f} g load",
+                    "EFFECT": (
+                        "Spring extends to "
+                        f"{extension_mm:.1f} mm"
+                    ),
                 },
                 moves,
                 hand,
+                grip_open=0.0,
             )
         )
     moves, hand = state(0.0, 0)
@@ -722,9 +1096,12 @@ def _demo_hooke(template_data: dict, spec: dict) -> dict | None:
                 "RUN STATE": "UNLOADING",
                 "LOAD": "0 g",
                 "EXTENSION": "0.0 mm",
+                "CAUSE": "Remove the load",
+                "EFFECT": "Spring returns; pointer back at zero",
             },
             moves,
             hand,
+            grip_open=0.0,
         )
     )
     steps.append(
@@ -735,9 +1112,12 @@ def _demo_hooke(template_data: dict, spec: dict) -> dict | None:
                 "RUN STATE": "ZERO CHECK",
                 "LOAD": "0 g",
                 "EXTENSION": "0.0 mm",
+                "CAUSE": "Check the pointer at zero load",
+                "EFFECT": "Pointer back at the zero mark",
             },
             moves,
             hand,
+            grip_open=0.0,
         )
     )
     return {
@@ -747,7 +1127,7 @@ def _demo_hooke(template_data: dict, spec: dict) -> dict | None:
     }
 
 
-def _demo_moments(template_data: dict, spec: dict) -> dict | None:
+def _demo_moments(template_data: dict, spec: dict, params=None) -> dict | None:
     rule = _spec_part(spec, "Metre rule")
     unknown = _spec_part(spec, "Unknown mass")
     if rule is None or unknown is None:
@@ -767,12 +1147,17 @@ def _demo_moments(template_data: dict, spec: dict) -> dict | None:
                 "DISTANCE a": "20.0 cm",
                 "DISTANCE b": "—",
                 "TILT": "0.0°",
+                "CAUSE": "Balance the empty rule on the pivot",
+                "EFFECT": (
+                    "Rule balances level; centre mark at the pivot"
+                ),
             },
             {
                 "Metre rule": {"rotation": [0.0, 0.0, 0.0]},
                 "Unknown mass": {"position_mm": unknown_pos},
             },
             unknown_pos,
+            grip_open=0.0,
         ),
         _step(
             "SLIDING THE UNKNOWN MASS — RULE TIPS",
@@ -782,6 +1167,8 @@ def _demo_moments(template_data: dict, spec: dict) -> dict | None:
                 "DISTANCE a": "20.0 cm",
                 "DISTANCE b": "12.5 cm",
                 "TILT": "3.0°",
+                "CAUSE": "Slide the unknown mass toward the pivot",
+                "EFFECT": "Rule tips 3.0°",
             },
             {
                 "Metre rule": {"rotation": [0.0, 0.052, 0.0]},
@@ -794,6 +1181,7 @@ def _demo_moments(template_data: dict, spec: dict) -> dict | None:
                 },
             },
             [halfway_x, unknown_pos[1], unknown_pos[2]],
+            grip_open=0.0,
         ),
         _step(
             "BALANCED — RULE LEVEL",
@@ -803,6 +1191,8 @@ def _demo_moments(template_data: dict, spec: dict) -> dict | None:
                 "DISTANCE a": "20.0 cm",
                 "DISTANCE b": "25.0 cm",
                 "TILT": "0.0°",
+                "CAUSE": "Slide the unknown mass to 25.0 cm",
+                "EFFECT": "Rule balances level",
             },
             {
                 "Metre rule": {"rotation": [0.0, 0.0, 0.0]},
@@ -815,17 +1205,60 @@ def _demo_moments(template_data: dict, spec: dict) -> dict | None:
                 },
             },
             [balance_x, unknown_pos[1], unknown_pos[2]],
+            grip_open=0.0,
         ),
     ]
     return {"key": "moments", "title": "PLAY DEMO — MOMENTS", "steps": steps}
 
 
-def _demo_titration(template_data: dict, spec: dict) -> dict | None:
+def _demo_titration(template_data: dict, spec: dict, params=None) -> dict | None:
     flask = _spec_part(spec, "Conical flask")
+    burette = _spec_part(spec, "Burette")
     if flask is None:
         return None
     flask_pos = [float(v) for v in flask["position_mm"]]
-    working = [float(v) for v in spec["robot_pose"]["target_mm"]]
+    flask_size = [float(v) for v in flask["size_mm"]]
+    # The hand's true work points: the flask neck (the
+    # swirl station turns the flask -- the hand points at
+    # it, open) and the burette tube beside the tap (within
+    # reach, so the hand closes on it to turn the tap).
+    # The tube runs z 130..580 on the burette's own centre;
+    # the neck is the flask's top.
+    flask_neck = [
+        flask_pos[0], flask_pos[1],
+        flask_pos[2] + flask_size[2] / 2.0,
+    ]
+    if burette is not None:
+        burette_pos = [float(v) for v in burette["position_mm"]]
+        burette_tube = [burette_pos[0], burette_pos[1], 450.0]
+    else:
+        burette_tube = flask_neck
+    # The meniscus falls as the titre runs in, on the tube's
+    # own drawn scale (450 mm of graduations for 50 cm3, so
+    # 9 mm per cm3): 540 at the 0 mark, then 429.3, 324.0 and
+    # 318.6 mm for the three steps' titres. The meniscus is a
+    # derived part -- when it is absent the steps simply do
+    # not move it.
+    meniscus = _spec_part(spec, "Meniscus")
+    if meniscus is not None:
+        meniscus_pos = [float(v) for v in meniscus["position_mm"]]
+
+        def _level(titre_cm3: float) -> dict:
+            return {
+                "Meniscus": {
+                    "position_mm": [
+                        meniscus_pos[0],
+                        meniscus_pos[1],
+                        540.0 - 9.0 * titre_cm3,
+                    ]
+                }
+            }
+
+    else:
+
+        def _level(titre_cm3: float) -> dict:
+            return {}
+
     steps = [
         _step(
             "RUNNING IN THE ACID — FLASK SWIRLING",
@@ -834,14 +1267,18 @@ def _demo_titration(template_data: dict, spec: dict) -> dict | None:
                 "RUN STATE": "POURING",
                 "TITRE": "12.30 cm3",
                 "COLOUR": "PINK",
+                "CAUSE": "Run acid in from the burette while swirling",
+                "EFFECT": "Titre reaches 12.30 cm3; flask turns pink",
             },
             {
                 "Conical flask": {
                     "colour": "#f0a8c8",
                     "rotation": [0.0, 0.0, 0.15],
-                }
+                },
+                **_level(12.30),
             },
-            working,
+            flask_neck,
+            grip_open=0.15,
         ),
         _step(
             "NEAR THE ENDPOINT — ADDING DROPWISE",
@@ -850,14 +1287,18 @@ def _demo_titration(template_data: dict, spec: dict) -> dict | None:
                 "RUN STATE": "DROPWISE",
                 "TITRE": "24.00 cm3",
                 "COLOUR": "PALE PINK",
+                "CAUSE": "Add acid dropwise near the endpoint",
+                "EFFECT": "Titre reaches 24.00 cm3; pale pink",
             },
             {
                 "Conical flask": {
                     "colour": "#eec3d3",
                     "rotation": [0.0, 0.0, -0.15],
-                }
+                },
+                **_level(24.00),
             },
-            working,
+            burette_tube,
+            grip_open=0.0,
         ),
         _step(
             "ENDPOINT — PINK TO COLOURLESS, STAYS COLOURLESS",
@@ -866,14 +1307,18 @@ def _demo_titration(template_data: dict, spec: dict) -> dict | None:
                 "RUN STATE": "ENDPOINT",
                 "TITRE": "24.60 cm3",
                 "COLOUR": "COLOURLESS",
+                "CAUSE": "Add the last drops to the endpoint",
+                "EFFECT": "Titre reaches 24.60 cm3; stays colourless",
             },
             {
                 "Conical flask": {
                     "colour": "#e8ecec",
                     "rotation": [0.0, 0.0, 0.0],
-                }
+                },
+                **_level(24.60),
             },
-            working,
+            flask_neck,
+            grip_open=0.15,
         ),
     ]
     return {
@@ -883,7 +1328,7 @@ def _demo_titration(template_data: dict, spec: dict) -> dict | None:
     }
 
 
-def _demo_electrolysis(template_data: dict, spec: dict) -> dict | None:
+def _demo_electrolysis(template_data: dict, spec: dict, params=None) -> dict | None:
     cathode = _spec_part(spec, "Cathode (-)")
     if cathode is None:
         return None
@@ -904,9 +1349,12 @@ def _demo_electrolysis(template_data: dict, spec: dict) -> dict | None:
                 "RUN STATE": "LOWERING",
                 "CHARGE": "0 C",
                 "MASS GAIN": "0.000 g",
+                "CAUSE": "Lower the cathode into the cell",
+                "EFFECT": "Cathode immersed; no charge yet",
             },
             {"Cathode (-)": {"position_mm": lowered}},
             hand_lowered,
+            grip_open=0.0,
         ),
         _step(
             "ELECTROLYSING — 0.50 A FOR 30 MINUTES",
@@ -915,6 +1363,8 @@ def _demo_electrolysis(template_data: dict, spec: dict) -> dict | None:
                 "RUN STATE": "RUNNING",
                 "CHARGE": "900 C",
                 "MASS GAIN": "0.296 g",
+                "CAUSE": "Pass 0.50 A for 30 minutes",
+                "EFFECT": "Charge reaches 900 C; mass gain 0.296 g",
             },
             {
                 "Cathode (-)": {
@@ -924,6 +1374,7 @@ def _demo_electrolysis(template_data: dict, spec: dict) -> dict | None:
                 }
             },
             hand_lowered,
+            grip_open=0.0,
         ),
         _step(
             "LIFTING THE CATHODE OUT — DEPOSIT INTACT",
@@ -932,6 +1383,8 @@ def _demo_electrolysis(template_data: dict, spec: dict) -> dict | None:
                 "RUN STATE": "LIFTING",
                 "CHARGE": "900 C",
                 "MASS GAIN": "0.296 g",
+                "CAUSE": "Lift the cathode out of the cell",
+                "EFFECT": "Deposit intact; mass gain stays 0.296 g",
             },
             {
                 "Cathode (-)": {
@@ -941,6 +1394,7 @@ def _demo_electrolysis(template_data: dict, spec: dict) -> dict | None:
                 }
             },
             hand_base,
+            grip_open=0.0,
         ),
     ]
     return {
@@ -950,7 +1404,7 @@ def _demo_electrolysis(template_data: dict, spec: dict) -> dict | None:
     }
 
 
-def _demo_pendulum(template_data: dict, spec: dict) -> dict | None:
+def _demo_pendulum(template_data: dict, spec: dict, params=None) -> dict | None:
     mass = _spec_part(spec, "Suspended mass")
     if mass is None:
         return None
@@ -962,15 +1416,72 @@ def _demo_pendulum(template_data: dict, spec: dict) -> dict | None:
     period_s = 2.0 * math.pi * math.sqrt(length_mm / 1000.0 / 9.81)
     half_ms = int(period_s * 500.0)
     amp_mm = length_mm * math.sin(math.radians(10.0))
+    if params is not None:
+        # The release point must be within the arm's reach on
+        # BOTH sides of the swing: the shoulder sits to one
+        # side of the bob, so the far extreme is farther than
+        # the release side. Cap the amplitude at the largest
+        # value whose extremes stay 1 mm inside the reach --
+        # the robot releases from a smaller angle it can
+        # actually reach, rather than pointing at a release
+        # point beyond its arm. The period does not depend on
+        # the angle, so the readouts do not change. When even
+        # the rest point is beyond reach the design itself
+        # cannot reach its own working point, and no smaller
+        # angle fixes that -- the amplitude is left alone so
+        # the gap stays visible instead of being hidden.
+        layout = robot_layout(params)
+        shoulder = (
+            layout.shoulder_x_m * 1000.0,
+            layout.shoulder_y_m * 1000.0,
+            layout.shoulder_z_m * 1000.0,
+        )
+        reach = (
+            layout.upper_arm_m + layout.forearm_m + layout.gripper_m
+        ) * 1000.0
+
+        def _extreme_dist(amp: float) -> float:
+            z = pivot[2] - math.sqrt(
+                max(length_mm**2 - amp**2, 0.0)
+            )
+            return max(
+                math.dist(
+                    shoulder, [mass_pos[0] + amp, mass_pos[1], z]
+                ),
+                math.dist(
+                    shoulder, [mass_pos[0] - amp, mass_pos[1], z]
+                ),
+            )
+
+        if (
+            _extreme_dist(0.0) <= reach - 1.0
+            and _extreme_dist(amp_mm) > reach - 1.0
+        ):
+            lo, hi = 0.0, amp_mm
+            for _ in range(50):
+                mid = (lo + hi) / 2.0
+                if _extreme_dist(mid) <= reach - 1.0:
+                    lo = mid
+                else:
+                    hi = mid
+            amp_mm = lo
 
     def swing(dx_mm: float):
         z = pivot[2] - math.sqrt(max(length_mm**2 - dx_mm**2, 0.0))
         point = [mass_pos[0] + dx_mm, mass_pos[1], z]
-        return {
-            "Suspended mass": {"position_mm": point},
-            "Suspension line": {"line_to_mm": point},
-        }
+        return (
+            {
+                "Suspended mass": {"position_mm": point},
+                "Suspension line": {"line_to_mm": point},
+            },
+            point,
+        )
 
+    # The hand follows the bob it released: closed on it at
+    # the release point, open once it is swinging free. The
+    # release point is within reach, so the hand is really
+    # there at the start, not pointing at it from afar.
+    moves, bob = swing(amp_mm)
     steps = [
         _step(
             "RELEASED AT A SMALL ANGLE",
@@ -979,40 +1490,41 @@ def _demo_pendulum(template_data: dict, spec: dict) -> dict | None:
                 "RUN STATE": "RELEASED",
                 "LENGTH": f"{length_mm / 1000.0:.2f} m",
                 "PERIOD": f"{period_s:.2f} s",
+                "CAUSE": "Displace the bob a small angle and release it",
+                "EFFECT": f"Bob swings; period {period_s:.2f} s",
             },
-            swing(amp_mm),
-        ),
-        _step(
-            "SWINGING THROUGH THE CENTRE",
-            half_ms,
-            {
-                "RUN STATE": "SWINGING",
-                "LENGTH": f"{length_mm / 1000.0:.2f} m",
-                "PERIOD": f"{period_s:.2f} s",
-            },
-            swing(0.0),
-        ),
-        _step(
-            "SWINGING TO THE OTHER SIDE",
-            half_ms,
-            {
-                "RUN STATE": "SWINGING",
-                "LENGTH": f"{length_mm / 1000.0:.2f} m",
-                "PERIOD": f"{period_s:.2f} s",
-            },
-            swing(-amp_mm),
-        ),
-        _step(
-            "BACK AT THE CENTRE",
-            half_ms,
-            {
-                "RUN STATE": "SWINGING",
-                "LENGTH": f"{length_mm / 1000.0:.2f} m",
-                "PERIOD": f"{period_s:.2f} s",
-            },
-            swing(0.0),
+            moves,
+            bob,
+            grip_open=0.0,
         ),
     ]
+    _swing_effects = {
+        "SWINGING THROUGH THE CENTRE": "Bob passes through the centre",
+        "SWINGING TO THE OTHER SIDE": "Bob reaches the other side",
+        "BACK AT THE CENTRE": "Bob back at the centre",
+    }
+    for label, dx in (
+        ("SWINGING THROUGH THE CENTRE", 0.0),
+        ("SWINGING TO THE OTHER SIDE", -amp_mm),
+        ("BACK AT THE CENTRE", 0.0),
+    ):
+        moves, bob = swing(dx)
+        steps.append(
+            _step(
+                label,
+                half_ms,
+                {
+                    "RUN STATE": "SWINGING",
+                    "LENGTH": f"{length_mm / 1000.0:.2f} m",
+                    "PERIOD": f"{period_s:.2f} s",
+                    "CAUSE": "Bob swings freely",
+                    "EFFECT": _swing_effects[label],
+                },
+                moves,
+                bob,
+                grip_open=0.15,
+            )
+        )
     return {
         "key": "pendulum",
         "title": "PLAY DEMO — SIMPLE PENDULUM",
@@ -1036,7 +1548,7 @@ def _worked_row(template_data: dict, *required: str) -> dict | None:
     return None
 
 
-def _demo_density(template_data: dict, spec: dict) -> dict | None:
+def _demo_density(template_data: dict, spec: dict, params=None) -> dict | None:
     # The scene hangs solid S3 (the slotted mass) in the water
     # beaker, so the demo runs that worked row when the
     # template carries it, else the first complete row. Every
@@ -1071,6 +1583,8 @@ def _demo_density(template_data: dict, spec: dict) -> dict | None:
     water = _spec_part(spec, "Water")
     beaker_liquid = _spec_part(spec, "Beaker of liquid L")
     liquid = _spec_part(spec, "Liquid L")
+    water_surface = _spec_part(spec, "Water surface")
+    liquid_surface = _spec_part(spec, "Liquid L surface")
     if None in (
         balance, thread, marker, solid,
         beaker_water, water, beaker_liquid, liquid,
@@ -1096,6 +1610,7 @@ def _demo_density(template_data: dict, spec: dict) -> dict | None:
     base = {
         p["name"]: [float(v) for v in p["position_mm"]]
         for p in assembly + [beaker_water, water, beaker_liquid, liquid]
+        + [p for p in (water_surface, liquid_surface) if p is not None]
     }
     # The hanging assembly -- balance, thread, marker disc and
     # solid -- rises and lowers as one piece, so the thread
@@ -1121,7 +1636,10 @@ def _demo_density(template_data: dict, spec: dict) -> dict | None:
         for part, x in (
             (beaker_water, water_x), (water, water_x),
             (beaker_liquid, liquid_x), (liquid, liquid_x),
+            (water_surface, water_x), (liquid_surface, liquid_x),
         ):
+            if part is None:
+                continue
             pos = base[part["name"]]
             moves[part["name"]] = {
                 "position_mm": [x, pos[1], pos[2]]
@@ -1129,8 +1647,12 @@ def _demo_density(template_data: dict, spec: dict) -> dict | None:
         hand = [working[0], working[1], working[2] + dz]
         return moves, hand
 
-    def readouts(state_name: str, **extra: str) -> dict:
+    def readouts(state_name: str, cause="", effect="", **extra: str) -> dict:
         out = {"RUN STATE": state_name, "Wa": f"{wa:.2f} N"}
+        if cause:
+            out["CAUSE"] = cause
+        if effect:
+            out["EFFECT"] = effect
         out.update(extra)
         return out
 
@@ -1138,56 +1660,98 @@ def _demo_density(template_data: dict, spec: dict) -> dict | None:
     moves, hand = state(lift_mm, False)
     steps.append(_step(
         f"WEIGH {solid_name.upper()} IN AIR — BALANCE AT REST",
-        1800, readouts("WEIGHING IN AIR"), moves, hand,
+        1800,
+        readouts(
+            "WEIGHING IN AIR",
+            cause="Hang the solid in air",
+            effect=f"Balance reads {wa:.2f} N",
+        ),
+        moves, hand,
+        grip_open=0.0,
     ))
     moves, hand = state(0.0, False)
     steps.append(_step(
         "LOWERING THE SOLID INTO THE WATER — FULLY IMMERSED, "
         "TOUCHING NEITHER SIDE NOR BOTTOM",
         1800,
-        readouts("LOWERING INTO WATER", Ww=f"{ww:.2f} N"),
+        readouts(
+            "LOWERING INTO WATER",
+            cause="Lower the solid into the water",
+            effect=f"Apparent weight falls to {ww:.2f} N",
+            Ww=f"{ww:.2f} N",
+        ),
         moves, hand,
+        grip_open=0.0,
     ))
     steps.append(_step(
         "HOLD STILL — READ THE BALANCE IN WATER",
         2000,
         readouts(
             "READING IN WATER",
+            cause="Hold still and read the balance",
+            effect=(
+                f"Reading {ww:.2f} N; upthrust {u_w:.2f} N"
+            ),
             Ww=f"{ww:.2f} N",
             U_w=f"{u_w:.2f} N",
             **{"RD SOLID": f"{rd_solid:.2f}"},
         ),
         moves, hand,
+        grip_open=0.0,
     ))
     moves, hand = state(lift_mm, False)
     steps.append(_step(
         "LIFTING THE SOLID CLEAR OF THE WATER",
         1600,
-        readouts("LIFTING CLEAR", Ww=f"{ww:.2f} N"),
+        readouts(
+            "LIFTING CLEAR",
+            cause="Lift the solid clear of the water",
+            effect=f"Balance returns toward {wa:.2f} N",
+            Ww=f"{ww:.2f} N",
+        ),
         moves, hand,
+        grip_open=0.0,
     ))
     moves, hand = state(lift_mm, True)
     steps.append(_step(
         "SLIDING LIQUID L UNDER THE SOLID — WATER BEAKER ASIDE",
-        1600, readouts("CHANGING BEAKER"), moves, hand,
+        1600,
+        readouts(
+            "CHANGING BEAKER",
+            cause="Slide liquid L under the solid",
+            effect="Liquid L sits under the solid",
+        ),
+        moves, hand,
+        grip_open=0.0,
     ))
     moves, hand = state(0.0, True)
     steps.append(_step(
         "LOWERING THE SOLID INTO LIQUID L — FULLY IMMERSED",
         1800,
-        readouts("LOWERING INTO LIQUID L", WL=f"{wl:.2f} N"),
+        readouts(
+            "LOWERING INTO LIQUID L",
+            cause="Lower the solid into liquid L",
+            effect=f"Apparent weight falls to {wl:.2f} N",
+            WL=f"{wl:.2f} N",
+        ),
         moves, hand,
+        grip_open=0.0,
     ))
     steps.append(_step(
         "HOLD STILL — READ THE BALANCE IN LIQUID L",
         2000,
         readouts(
             "READING IN LIQUID L",
+            cause="Hold still and read the balance",
+            effect=(
+                f"Reading {wl:.2f} N; upthrust {u_l:.2f} N"
+            ),
             WL=f"{wl:.2f} N",
             U_L=f"{u_l:.2f} N",
             **{"RD LIQUID L": f"{rd_liquid:.2f}"},
         ),
         moves, hand,
+        grip_open=0.0,
     ))
     moves, hand = state(lift_mm, True)
     steps.append(_step(
@@ -1196,6 +1760,11 @@ def _demo_density(template_data: dict, spec: dict) -> dict | None:
         2000,
         readouts(
             "COMPLETE",
+            cause="Lift clear and compare the three weighings",
+            effect=(
+                f"Relative densities {rd_solid:.2f} (solid) and "
+                f"{rd_liquid:.2f} (liquid L)"
+            ),
             Ww=f"{ww:.2f} N",
             WL=f"{wl:.2f} N",
             U_w=f"{u_w:.2f} N",
@@ -1206,6 +1775,7 @@ def _demo_density(template_data: dict, spec: dict) -> dict | None:
             },
         ),
         moves, hand,
+        grip_open=0.0,
     ))
     return {
         "key": "density",
@@ -1214,13 +1784,17 @@ def _demo_density(template_data: dict, spec: dict) -> dict | None:
     }
 
 
-def _demo_optics(template_data: dict, spec: dict) -> dict | None:
+def _demo_optics(template_data: dict, spec: dict, params=None) -> dict | None:
     # The scene's pins stand for the largest incidence angle
     # in the worked table (i = 60 degrees in the template),
     # so the demo runs that row; every readout is the row's
-    # own i, r and n. No ray-line props are invented: the
-    # ruler and pencil do the drawing, the protractor the
-    # measuring, exactly as on the bench.
+    # own i, r and n. The ray lines are derived props (the
+    # pin lines joined across the block's own faces, at paper
+    # level): the paper starts blank, and the demo's "JOIN
+    # THE PIN HOLES" step draws them -- the ruler and pencil
+    # do the drawing, the protractor the measuring, exactly
+    # as on the bench. The pin heads ride their pins when a
+    # pin is lifted.
     rows = [
         r for r in (
             (template_data.get("observation_spec") or {}).get("rows")
@@ -1251,8 +1825,21 @@ def _demo_optics(template_data: dict, spec: dict) -> dict | None:
         name: [float(v) for v in parts[name]["position_mm"]]
         for name in names
     }
-    working = [float(v) for v in spec["robot_pose"]["target_mm"]]
+    pin_half_height = float(parts["Optical pin P1"]["size_mm"][2]) / 2.0
+    pin_top = lambda pin: [pin[0], pin[1], pin[2] + pin_half_height]
     pin_names = [f"Optical pin P{n}" for n in (1, 2, 3, 4)]
+    head_names = [f"{name} head" for name in pin_names]
+    heads = {name: _spec_part(spec, name) for name in head_names}
+    head_base = {
+        name: [float(v) for v in part["position_mm"]]
+        for name, part in heads.items() if part is not None
+    }
+    ray_names = ("Incident ray", "Refracted ray", "Emergent ray")
+    rays = {name: _spec_part(spec, name) for name in ray_names}
+    ray_len = {
+        name: float(part["size_mm"][2])
+        for name, part in rays.items() if part is not None
+    }
     # The incident/emergent pin lines' direction on the paper,
     # from the pins' own placed positions: the ruler turns to
     # lie along the line it is drawing.
@@ -1262,6 +1849,17 @@ def _demo_optics(template_data: dict, spec: dict) -> dict | None:
     p3, p4 = base["Optical pin P3"], base["Optical pin P4"]
     emergent_mid = [(p3[0] + p4[0]) / 2.0, (p3[1] + p4[1]) / 2.0]
     block = base["Glass block"]
+    # The hand's true work points, step by step: the pencil
+    # where it draws, the pin where it is placed, the block
+    # where it is lifted, the protractor where it measures.
+    # The pins stand on the paper, far from the shoulder, so
+    # the solved hand points at them from its closest
+    # approach -- the pin-placement carriage does the
+    # placing, the hand never claims to touch what it only
+    # points at. A closed grip (0.0) means holding; an open
+    # grip (0.15) means pointing.
+    pencil_z = base["Pencil"][2] + 10.0
+    hand_at_pencil = lambda xy: [xy[0], xy[1], pencil_z]
 
     def state(
         *,
@@ -1271,6 +1869,7 @@ def _demo_optics(template_data: dict, spec: dict) -> dict | None:
         ruler_angle: float = 0.0,
         pencil_at=None,
         protractor_at=None,
+        rays_shown: bool = False,
     ):
         moves = {}
         for name in names:
@@ -1293,13 +1892,35 @@ def _demo_optics(template_data: dict, spec: dict) -> dict | None:
             moves[name] = {
                 "position_mm": pos, "rotation": rotation,
             }
+        # The pin heads ride their pins; the ray lines grow
+        # from a dot to full length only when the step draws
+        # them (the paper starts blank).
+        for pin_name, head_name in zip(pin_names, head_names):
+            if head_name not in head_base:
+                continue
+            pos = list(head_base[head_name])
+            if pin_name in pins_up:
+                pos[2] += 70.0
+            moves[head_name] = {
+                "position_mm": pos, "rotation": [0.0, 0.0, 0.0],
+            }
+        for ray_name, length in ray_len.items():
+            moves[ray_name] = {
+                "scale": [1.0, length, 1.0] if rays_shown
+                else [0.001, 0.001, 0.001],
+            }
         return moves
 
-    def readouts(state_name: str, i="—", r="—", n="—", **extra):
+    def readouts(state_name: str, i="—", r="—", n="—", cause="",
+                 effect="", **extra):
         out = {
             "RUN STATE": state_name,
             "i": i, "r": r, "n": n,
         }
+        if cause:
+            out["CAUSE"] = cause
+        if effect:
+            out["EFFECT"] = effect
         out.update(extra)
         return out
 
@@ -1308,62 +1929,98 @@ def _demo_optics(template_data: dict, spec: dict) -> dict | None:
         _step(
             "GLASS BLOCK ON THE PAPER — TRACE ITS OUTLINE",
             1800,
-            readouts("TRACING OUTLINE"),
+            readouts(
+                "TRACING OUTLINE",
+                cause="Place the block on the paper",
+                effect="Block outline traced on the paper",
+            ),
             state(
                 pins_up=tuple(pin_names),
                 pencil_at=[block[0] + 55.0, block[1]],
             ),
-            working,
+            hand_at_pencil([block[0] + 55.0, block[1]]),
+            grip_open=0.0,
         ),
         _step(
             f"DRAW THE NORMAL AND INCIDENT LINE AT i = {i_text}",
             1800,
-            readouts("DRAWING", i=i_text),
+            readouts(
+                "DRAWING",
+                i=i_text,
+                cause=f"Draw the normal and incident line at i = {i_text}",
+                effect=f"Incident line at {i_text} on the paper",
+            ),
             state(
                 pins_up=tuple(pin_names),
                 ruler_at=incident_mid,
                 ruler_angle=line_angle,
                 pencil_at=p2[:2],
             ),
-            working,
+            hand_at_pencil(p2[:2]),
+            grip_open=0.0,
         ),
         _step(
             "STICK PINS P1 AND P2 ON THE INCIDENT LINE, WELL "
             "SEPARATED",
             1800,
-            readouts("PLACING P1 P2", i=i_text),
+            readouts(
+                "PLACING P1 P2",
+                i=i_text,
+                cause="Stick pins P1 and P2 on the incident line",
+                effect="Pins stand on the incident line, well separated",
+            ),
             state(pins_up=("Optical pin P3", "Optical pin P4")),
-            working,
+            pin_top(p2),
+            grip_open=0.0,
         ),
         _step(
             "SIGHT THROUGH THE BLOCK — P3 AND P4 COVER THE "
             "IMAGES OF P1 AND P2",
             2200,
-            readouts("SIGHTING", i=i_text),
+            readouts(
+                "SIGHTING",
+                i=i_text,
+                cause="Sight through the block",
+                effect="P3 and P4 cover the images of P1 and P2",
+            ),
             state(),
-            working,
+            pin_top(p3),
+            grip_open=0.15,
         ),
         _step(
             "REMOVE THE BLOCK AND PINS — PIN HOLES STAY IN THE "
             "PAPER",
             1800,
-            readouts("REMOVING", i=i_text),
+            readouts(
+                "REMOVING",
+                i=i_text,
+                cause="Remove the block and pins",
+                effect="Pin holes stay in the paper",
+            ),
             state(pins_up=tuple(pin_names), block_up=90.0),
-            working,
+            [block[0], block[1], block[2] + 90.0],
+            grip_open=0.0,
         ),
         _step(
             "JOIN THE PIN HOLES — INCIDENT, REFRACTED AND "
             "EMERGENT LINES",
             2000,
-            readouts("DRAWING RAYS", i=i_text),
+            readouts(
+                "DRAWING RAYS",
+                i=i_text,
+                cause="Join the pin holes with the ruler",
+                effect="Incident, refracted and emergent rays appear",
+            ),
             state(
                 pins_up=tuple(pin_names),
                 block_up=90.0,
                 ruler_at=emergent_mid,
                 ruler_angle=line_angle,
                 pencil_at=p3[:2],
+                rays_shown=True,
             ),
-            working,
+            hand_at_pencil(p3[:2]),
+            grip_open=0.0,
         ),
         _step(
             "MEASURE r FROM THE NORMAL WITH THE PROTRACTOR",
@@ -1373,6 +2030,8 @@ def _demo_optics(template_data: dict, spec: dict) -> dict | None:
                 i=i_text,
                 r=f"{r_deg:.0f}°",
                 n=f"{n_row:.2f}",
+                cause="Measure r from the normal with the protractor",
+                effect=f"r = {r_deg:.0f}°; n = {n_row:.2f}",
                 **{
                     "sin i": f"{sin_i:.3f}",
                     "sin r": f"{sin_r:.3f}",
@@ -1382,8 +2041,10 @@ def _demo_optics(template_data: dict, spec: dict) -> dict | None:
                 pins_up=tuple(pin_names),
                 block_up=90.0,
                 protractor_at=[block[0], block[1]],
+                rays_shown=True,
             ),
-            working,
+            [block[0], block[1], base["Protractor"][2] + 8.0],
+            grip_open=0.15,
         ),
     ]
     return {
@@ -1402,14 +2063,17 @@ def _normalised_name(value) -> str:
     )
 
 
-def _demo_generated(template_data: dict, spec: dict) -> dict:
+def _demo_generated(template_data: dict, spec: dict, params=None) -> dict:
     """The generic generated demo: the robot hand visits the
     schematic apparatus props in the generated steps' own
-    order, captioned with the steps' own titles. Nothing is
-    measured and no reading is shown -- the readouts say
-    which step, which action and which apparatus, and that
-    a teacher must confirm the method. A step that names no
-    apparatus the scene carries leaves the hand at the
+    order, captioned with the steps' own titles. Each demo
+    step shows the step's cause -> effect chain: the cause is
+    the step's action as worded in the video, the effect is
+    the visible change the video evidence states (labelled
+    recovered), a teacher-confirm inference (labelled as
+    such), or -- when nothing was recovered -- stated as not
+    recovered for the teacher to confirm. A step that names
+    no apparatus the scene carries leaves the hand at the
     working point rather than visiting a guessed prop."""
     apparatus = list(spec.get("apparatus_parts", []) or [])
     working = [float(v) for v in spec["robot_pose"]["target_mm"]]
@@ -1469,6 +2133,36 @@ def _demo_generated(template_data: dict, spec: dict) -> dict:
             apparatus_text = (
                 ", ".join(refs) if refs else "not recovered"
             )
+        # The grip follows the action: a grasping, holding
+        # or placing step closes the gripper, a visit or a
+        # look just points, open.
+        grip = 0.15
+        if any(
+            word in " ".join(actions).lower()
+            for word in (
+                "grasp", "hold", "pick", "place", "insert",
+                "attach", "lift", "lower", "pour",
+            )
+        ):
+            grip = 0.0
+        pair = raw.get("cause_effect") or {}
+        cause = str(pair.get("cause") or "").strip()
+        effect = str(pair.get("effect") or "").strip()
+        source = str(pair.get("source") or "absent")
+        if source == "recovered":
+            effect_text = (
+                f"{effect} (recovered from the video)"
+                if effect else
+                "Not recovered — teacher to confirm"
+            )
+        elif source == "teacher_confirm":
+            effect_text = (
+                f"{effect} (teacher to confirm)"
+                if effect else
+                "Not recovered — teacher to confirm"
+            )
+        else:
+            effect_text = "Not recovered — teacher to confirm"
         steps.append(_step(
             title,
             1600,
@@ -1479,10 +2173,13 @@ def _demo_generated(template_data: dict, spec: dict) -> dict:
                     if actions else "teacher to confirm"
                 ),
                 "APPARATUS": apparatus_text,
+                "CAUSE": cause or "Not recovered",
+                "EFFECT": effect_text[:160],
                 "STATUS": "GENERATED — TEACHER TO CONFIRM",
             },
             {},
             hand,
+            grip_open=grip,
         ))
     if not steps:
         # No generated steps survived: the machine still runs
@@ -1499,6 +2196,8 @@ def _demo_generated(template_data: dict, spec: dict) -> dict:
                     "STEP": f"{index + 1} of {len(apparatus)}",
                     "ACTION": "teacher to confirm",
                     "APPARATUS": str(prop["name"]),
+                    "CAUSE": "Visit the apparatus",
+                    "EFFECT": "Not recovered — teacher to confirm",
                     "STATUS": "GENERATED — TEACHER TO CONFIRM",
                 },
                 {},
@@ -1513,6 +2212,8 @@ def _demo_generated(template_data: dict, spec: dict) -> dict:
                 "STEP": "1 of 1",
                 "ACTION": "teacher to confirm",
                 "APPARATUS": "not recovered",
+                "CAUSE": "Not recovered",
+                "EFFECT": "Not recovered — teacher to confirm",
                 "STATUS": "GENERATED — TEACHER TO CONFIRM",
             },
             {},
@@ -1538,7 +2239,9 @@ _DEMO_BUILDERS = {
 }
 
 
-def demo_spec_for_template(template_data, spec: dict) -> dict | None:
+def demo_spec_for_template(
+    template_data, spec: dict, params=None
+) -> dict | None:
     """The demo animation for one template, as data for the
     scene script: the key, the PLAY DEMO title and the
     keyframe steps (absolute end states, durations, readouts,
@@ -1547,7 +2250,9 @@ def demo_spec_for_template(template_data, spec: dict) -> dict | None:
     the scene then has no demo, exactly as before, rather
     than a guessed one. A generated practical always gets
     its generic demo: the hand visits the schematic props
-    in the generated steps' order."""
+    in the generated steps' order. ``params`` is the design
+    the scene was built from: the pendulum demo uses it to
+    cap its release amplitude inside the arm's reach."""
     key = practical_key_for_template(template_data)
     if key is None:
         return None
@@ -1555,9 +2260,58 @@ def demo_spec_for_template(template_data, spec: dict) -> dict | None:
     if builder is None:
         return None
     try:
-        return builder(template_data or {}, spec)
+        demo = builder(template_data or {}, spec, params)
     except Exception:
         return None
+    return _clamp_demo_hands_to_reach(demo, params)
+
+
+def _clamp_demo_hands_to_reach(demo: dict | None, params=None) -> dict | None:
+    """Clamp every demo hand target inside the arm's reach.
+
+    The builders declare the TRUE work point for each step --
+    the flask neck, the pin, the bob -- because that is what
+    the step is about. But a hand target beyond the arm is a
+    target the machine cannot honestly reach: the scene
+    script would clamp it to the closest approach anyway, so
+    the emitted demo states the wrist point the arm can
+    actually reach, and records the true work point beside it
+    as ``work_point_mm`` (None when the hand IS the work
+    point -- the step's narration must not claim the hand
+    touches what it only points at; the machine's own hardware
+    does the touching). The clamp leaves 1 mm of margin inside
+    the reach (upper arm + forearm + gripper), on the ray from
+    the shoulder through the true point. The pendulum's own
+    amplitude cap keeps its hand ON the bob, so the clamp is a
+    no-op there; without ``params`` there is no reach to clamp
+    to, and the true points stand.
+    """
+    if demo is None or params is None:
+        return demo
+    layout = robot_layout(params)
+    shoulder = (
+        layout.shoulder_x_m * 1000.0,
+        layout.shoulder_y_m * 1000.0,
+        layout.shoulder_z_m * 1000.0,
+    )
+    reach = (
+        layout.upper_arm_m + layout.forearm_m + layout.gripper_m
+    ) * 1000.0
+    limit = reach - 1.0
+    for step in demo.get("steps", []):
+        hand = step.get("hand_mm")
+        if hand is None:
+            continue
+        dist = math.dist(shoulder, hand)
+        if dist <= limit:
+            continue
+        scale = limit / dist
+        step["work_point_mm"] = [float(v) for v in hand]
+        step["hand_mm"] = [
+            shoulder[i] + (hand[i] - shoulder[i]) * scale
+            for i in range(3)
+        ]
+    return demo
 
 
 # ------------------------------------------------------------ inspector
@@ -1731,7 +2485,7 @@ def _axis_numeric_options(axis: dict) -> list[float]:
                 if _is_number(item) and float(item) not in values:
                     values.append(float(item))
             if values:
-                return values[:8]
+                return values
     low = high = step = None
     raw_range = axis.get("range")
     if isinstance(raw_range, (list, tuple)) and len(raw_range) >= 2:
@@ -1760,12 +2514,12 @@ def _axis_numeric_options(axis: dict) -> list[float]:
     if step and step > 0:
         values = []
         value = low
-        while value <= high + 1e-9 and len(values) < 9:
+        while value <= high + 1e-9 and len(values) < 64:
             values.append(round(value, 6))
             value += step
-        if values[-1] != high:
+        if values and values[-1] != high:
             values.append(high)
-        return values[:9]
+        return values
     return [
         round(low + (high - low) * index / 4.0, 6)
         for index in range(5)
@@ -1775,8 +2529,11 @@ def _axis_numeric_options(axis: dict) -> list[float]:
 def _generated_axis_controls(template_data: dict) -> list[dict]:
     """Numeric controls from the generated practical's own
     variation axes, topped up from its measured quantities'
-    recovered values. At most three: the panel stays a
-    machine plan, and every setting is labelled
+    recovered values. There is NO cap on how many axes or
+    values are shown: every recovered axis appears, in the
+    template's order, and every recovered value is a setting
+    -- a dropped axis here is a variation the video named
+    that the teacher never sees. Every setting is labelled
     teacher-to-confirm or machine-only, as its source says.
     """
     metadata = template_data.get("generated_practical") or {}
@@ -1792,8 +2549,6 @@ def _generated_axis_controls(template_data: dict) -> list[dict]:
     controls = []
     covered = set()
     for axis in axes:
-        if len(controls) >= 3:
-            break
         name = str(
             axis.get("name") or axis.get("axis")
             or axis.get("parameter") or ""
@@ -1830,52 +2585,49 @@ def _generated_axis_controls(template_data: dict) -> list[dict]:
             "default": _option_value(default_value),
         })
         covered.add(_normalised_name(name))
-    if len(controls) < 3:
-        spec = template_data.get("observation_spec") or {}
-        columns = [
-            c for c in (spec.get("columns") or [])
-            if isinstance(c, dict)
-        ]
-        rows = [
-            r for r in (spec.get("rows") or [])
-            if isinstance(r, dict)
-        ]
-        for column in columns:
-            if len(controls) >= 3:
-                break
-            key = column.get("key")
-            label = str(column.get("label", key or "")).strip()
-            if not key or not label:
-                continue
-            if _normalised_name(label) in covered or (
-                _normalised_name(key) in covered
-            ):
-                continue
-            values = []
-            for row in rows:
-                if _is_number(row.get(key)) and float(
-                    row[key]
-                ) not in values:
-                    values.append(float(row[key]))
-            if not values:
-                continue
-            unit = str(column.get("unit", "") or "").strip()
-            controls.append({
-                "id": f"sel-axis-{len(controls)}",
-                "label": (
-                    f"{label} (recovered values — "
-                    "teacher to confirm)"
-                ),
-                "options": [
-                    {
-                        "value": _option_value(v),
-                        "label": f"{v:g} {unit}".strip(),
-                    }
-                    for v in values[:8]
-                ],
-                "default": _option_value(values[0]),
-            })
-            covered.add(_normalised_name(label))
+    spec = template_data.get("observation_spec") or {}
+    columns = [
+        c for c in (spec.get("columns") or [])
+        if isinstance(c, dict)
+    ]
+    rows = [
+        r for r in (spec.get("rows") or [])
+        if isinstance(r, dict)
+    ]
+    for column in columns:
+        key = column.get("key")
+        label = str(column.get("label", key or "")).strip()
+        if not key or not label:
+            continue
+        if _normalised_name(label) in covered or (
+            _normalised_name(key) in covered
+        ):
+            continue
+        values = []
+        for row in rows:
+            if _is_number(row.get(key)) and float(
+                row[key]
+            ) not in values:
+                values.append(float(row[key]))
+        if not values:
+            continue
+        unit = str(column.get("unit", "") or "").strip()
+        controls.append({
+            "id": f"sel-axis-{len(controls)}",
+            "label": (
+                f"{label} (recovered values — "
+                "teacher to confirm)"
+            ),
+            "options": [
+                {
+                    "value": _option_value(v),
+                    "label": f"{v:g} {unit}".strip(),
+                }
+                for v in values
+            ],
+            "default": _option_value(values[0]),
+        })
+        covered.add(_normalised_name(label))
     return controls
 
 
@@ -2944,20 +3696,42 @@ def scene_spec_from_params(
         ],
         "units": "mm",
     }
-    # The default ISO camera, on the side the robot teacher's
-    # face points -- the scene script reads this instead of
-    # the old fixed home, which looked at the back of the
-    # robot's head.
-    spec["camera_home_mm"] = default_camera_home_mm(spec)
-    apparatus = _apparatus_parts(
-        scene_props,
-        {
-            "working_point": [cx, 0.0, h - length],
-            "bench": [cx, 0.0, 0.0],
-        },
+    apparatus = _derived_apparatus_parts(
+        _apparatus_parts(
+            scene_props,
+            {
+                "working_point": [cx, 0.0, h - length],
+                "bench": [cx, 0.0, 0.0],
+            },
+        )
     )
     if apparatus:
         spec["apparatus_parts"] = apparatus
+    # The default ISO camera, on the side the robot teacher's
+    # face points -- the scene script reads this instead of
+    # the old fixed home, which looked at the back of the
+    # robot's head. The target is the machine-plus-robot
+    # centre, and the floor grid is centred on it, sized to
+    # the whole machine's footprint, so the grid reaches the
+    # robot's pads instead of stopping at the bench. This
+    # runs AFTER the apparatus parts are added: the bounding
+    # box they extend is the box the camera frames, so the
+    # camera must be solved from the finished spec, not from
+    # the gantry alone.
+    spec["camera_home_mm"] = default_camera_home_mm(spec)
+    spec["camera_target_mm"] = default_camera_target_mm(spec)
+    bbox = scene_bbox_mm(spec)
+    spec["grid_size_mm"] = (
+        max(
+            bbox["max_mm"][0] - bbox["min_mm"][0],
+            bbox["max_mm"][1] - bbox["min_mm"][1],
+        )
+        * 1.3
+    )
+    spec["grid_centre_mm"] = [
+        spec["camera_target_mm"][0],
+        spec["camera_target_mm"][2],
+    ]
     # The demo animation for this practical, when the template
     # is one of the known seven or a generated practical:
     # keyframe steps built from the template's own data and
@@ -2965,7 +3739,7 @@ def scene_spec_from_params(
     # unknown non-generated one, there is NO "demo"
     # key at all, so a demo-free design's spec is exactly what
     # it was before demos existed.
-    demo = demo_spec_for_template(template_data, spec)
+    demo = demo_spec_for_template(template_data, spec, params)
     if demo is not None:
         spec["demo"] = demo
     return spec

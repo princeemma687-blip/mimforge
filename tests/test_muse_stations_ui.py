@@ -181,101 +181,109 @@ def _tiny_video(tmp_path, name="practical.mp4"):
 
 
 def _density_unknown_analysis() -> VideoAnalysis:
-    """Density-like apparatus and sequence, but with no
-    transcript and no track the identification score stays
-    below the HIGH bar: treated as unknown, so the generated
-    practical is built (labelled) instead of the library
-    density template being claimed."""
+    """Specific-heat-capacity apparatus (immersion heater in a
+    metal block) and sequence: no library template carries an
+    immersion heater, a thermometer, a joulemeter or a metal
+    block, and the wording names none of them, so the
+    identification score stays below the HIGH bar: treated as
+    unknown, so the generated practical is built (labelled)
+    instead of a library template being claimed."""
     return VideoAnalysis(
         apparatus=(
-            AnalysedApparatus(name="retort stand with clamp", quantity=1),
-            AnalysedApparatus(name="spring balance", quantity=1),
-            AnalysedApparatus(name="beaker", quantity=2),
-            AnalysedApparatus(name="solid", quantity=5),
-            AnalysedApparatus(name="thread", quantity=1),
-        ),
-        materials=(
-            AnalysedMaterial(name="water"),
-            AnalysedMaterial(name="liquid L"),
+            AnalysedApparatus(name="metal block", quantity=1),
+            AnalysedApparatus(name="immersion heater", quantity=1),
+            AnalysedApparatus(name="thermometer", quantity=1),
+            AnalysedApparatus(name="joulemeter", quantity=1),
+            AnalysedApparatus(name="insulating jacket", quantity=1),
         ),
         actions=(
             TimedAction(t_seconds=4.0, label="grasp"),
             TimedAction(t_seconds=18.0, label="translate"),
-            TimedAction(t_seconds=30.0, label="hold"),
+            TimedAction(t_seconds=30.0, label="read"),
             TimedAction(t_seconds=34.0, label="read"),
         ),
         procedure_steps=(
             ProcedureStep(
-                title="Clamp the spring balance",
-                detail="Clamp the spring balance from the retort "
-                "stand over the beaker of water.",
+                title="Set the block in its jacket",
+                detail="Place the metal block inside the "
+                "insulating jacket and push the immersion "
+                "heater and the thermometer into the holes "
+                "in the block.",
                 action="translate",
             ),
             ProcedureStep(
-                title="Weigh in air",
-                detail="Hang the solid from the spring balance "
-                "by the thread and read its weight in air.",
+                title="Record the starting temperature",
+                detail="Read the thermometer and record the "
+                "starting temperature of the block.",
                 action="read",
             ),
             ProcedureStep(
-                title="Weigh in water",
-                detail="Lower the solid into the water until it "
-                "is fully immersed and read the spring balance "
-                "again.",
+                title="Heat for a timed run",
+                detail="Switch the heater on and heat the "
+                "block for the timed run.",
                 action="read",
             ),
             ProcedureStep(
-                title="Weigh in liquid L",
-                detail="Lift the solid out, lower it into "
-                "liquid L and read the balance a third time.",
+                title="Record the final temperature",
+                detail="Switch the heater off, read the "
+                "joulemeter, and read the final temperature "
+                "of the block.",
                 action="read",
             ),
         ),
+        practical_title="Specific heat capacity of a metal block",
+        subject="Physics",
         confidence={"apparatus": 0.9, "overall": 0.86},
     )
 
 
 def _optics_unknown_analysis() -> VideoAnalysis:
-    """Optics-like rich analysis with no sequence wording: the
-    identification score stays below HIGH, so a generated
-    practical is built rather than the library optics template
-    being claimed."""
+    """Focal-length-of-a-lens apparatus with no sequence
+    wording: no library template carries a converging lens, a
+    lens holder, an illuminated object, a white screen, a tape
+    measure or a candle, so the identification score stays
+    below HIGH, and a generated practical is built rather
+    than the library optics template being claimed. Six
+    apparatus items, as the count assertions expect."""
     return VideoAnalysis(
         apparatus=(
-            AnalysedApparatus(name="glass block", quantity=1),
-            AnalysedApparatus(name="optical pins", quantity=4),
-            AnalysedApparatus(name="white paper", quantity=1),
-            AnalysedApparatus(name="protractor", quantity=1),
-            AnalysedApparatus(name="ruler", quantity=1),
-            AnalysedApparatus(name="drawing board", quantity=1),
+            AnalysedApparatus(name="converging lens", quantity=1),
+            AnalysedApparatus(name="lens holder", quantity=1),
+            AnalysedApparatus(name="illuminated object", quantity=1),
+            AnalysedApparatus(name="white screen", quantity=1),
+            AnalysedApparatus(name="tape measure", quantity=1),
+            AnalysedApparatus(name="candle", quantity=1),
         ),
         procedure_steps=(
             ProcedureStep(
-                title="Trace the block",
-                detail="Place the glass block on the white paper "
-                "and trace round it.",
+                title="Set the lens on the bench",
+                detail="Stand the converging lens in its holder "
+                "on the bench between the illuminated object "
+                "and the white screen.",
                 action="translate",
             ),
             ProcedureStep(
-                title="Place the incident pins",
-                detail="Push two optical pins into the paper "
-                "along the incident line.",
+                title="Light the object",
+                detail="Light the candle behind the illuminated "
+                "object so its shape shows clearly.",
                 action="grasp",
             ),
             ProcedureStep(
-                title="Sight the emergent pins",
-                detail="Sight through the glass block and place "
-                "two more optical pins in line with the images.",
-                action="read",
+                title="Find the sharp image",
+                detail="Move the white screen back and forth "
+                "until a sharp image of the object appears "
+                "on it.",
+                action="translate",
             ),
             ProcedureStep(
-                title="Measure the angles",
-                detail="Draw the ray lines with the ruler and "
-                "measure the angles with the protractor.",
+                title="Measure the distances",
+                detail="Measure the distance from the object to "
+                "the lens and from the lens to the screen "
+                "with the tape measure.",
                 action="read",
             ),
         ),
-        practical_title="Refraction through a glass block",
+        practical_title="Focal length of a converging lens",
         subject="Physics",
         confidence={"apparatus": 0.95, "overall": 0.92},
     )
@@ -389,7 +397,7 @@ def test_muse_analysis_button_exists_and_is_wired(app, tmp_path):
     fake = _fake_with_analysis(_optics_unknown_analysis())
     window.stations_service = fake
     assert window.author_panel.muse_analysis_button.text() == (
-        "ASK MUSE TO BUILD FROM THIS VIDEO"
+        "BUILD FROM THIS VIDEO"
     )
     window.author_panel.muse_analysis_button.click()
     assert [call[0] for call in fake.calls] == [
@@ -416,7 +424,7 @@ def test_muse_analysis_ok_stores_record_and_shows_counts(app, tmp_path):
     record = window.current_project.get_record("demonstration", "current")
     analysis = record["muse_analysis"]
     assert len(analysis["apparatus"]) == 6
-    assert analysis["provenance"] == "CLAUDE-ASSISTED ANALYSIS"
+    assert analysis["provenance"] == "ASSISTED ANALYSIS"
     assert record["generated_practical"]["label"] == GENERATED_LABEL
     assert record["muse_design"]["end_effector"] == "clamp"
     template_record = window.current_project.get_record(
@@ -522,7 +530,7 @@ def test_generate_design_ok_stores_config_and_refreshes(app, tmp_path):
     assert "SPAN" in window.design_panel.readout.toPlainText()
     assert "700" in window.design_panel.readout.toPlainText()
     status = window.design_panel.status_label.text()
-    assert "SHOWING MUSE DESIGN" in status
+    assert "SHOWING NEW DESIGN" in status
     assert "4 MODULES" in status
 
 
@@ -580,7 +588,7 @@ def test_generate_design_without_analysis_sends_nothing(app, tmp_path):
     window.design_panel.muse_design_button.click()
     assert fake.calls == []
     assert window.design_panel.status_label.text() == (
-        "STATUS: ASK MUSE TO READ THE VIDEO FIRST — NO VIDEO ANALYSIS "
+        "STATUS: READ THE VIDEO FIRST — NO VIDEO ANALYSIS "
         "FOR THIS PROJECT YET"
     )
 
@@ -682,7 +690,7 @@ def test_vary_not_set_up_sends_nothing(app, tmp_path):
     window.stations_service = fake
     window.simulate_panel.vary_button.click()
     assert fake.calls == []
-    assert "MUSE STATIONS — VARY: NOT SET UP" in (
+    assert "VARY: NOT SET UP" in (
         window.simulate_panel.results.toPlainText()
     )
     assert window.current_params().span_mm == 600.0
@@ -815,7 +823,7 @@ def test_picker_neutral_from_video_beside_library_equals(app, tmp_path):
 @pytest.mark.parametrize(
     "analysis_factory",
     [_density_unknown_analysis, _optics_unknown_analysis],
-    ids=["density-unknown", "optics-unknown"],
+    ids=["specific-heat-unknown", "lens-unknown"],
 )
 def test_from_video_unknown_builds_generated_empty_speech(
     app, tmp_path, analysis_factory
@@ -919,12 +927,20 @@ def test_from_video_offline_cannot_tell_preserves_placeholder(
         clip, transcriber=_StubTranscriber("")
     )
     assert draft is not None
-    assert [call[0] for call in fake.calls] == ["analyse_video"]
+    # "unavailable" is retried once inside refine_with_worker
+    # (Fix A F5), so the station is asked twice before the
+    # cannot-tell stands.
+    assert [call[0] for call in fake.calls] == [
+        "analyse_video", "analyse_video",
+    ]
     assert window.current_template_name == FROM_VIDEO_TEMPLATE_NAME
     assert "awaiting_video" in window.current_template_data
     status = window.author_panel.import_status_label.text()
     assert "CANNOT TELL WHICH PRACTICAL THIS IS" in status
-    assert "UNAVAILABLE" in status
+    # Offline: the upload path refuses with a plain
+    # needs-a-connection status, not a service code word.
+    assert "THIS VIDEO NEEDS A CONNECTION TO BE READ" in status
+    assert "NO PRACTICAL WAS BUILT FROM IT" in status
     assert "NOTHING WAS BUILT OR CHANGED" in status
     record = window.current_project.get_record(
         "demonstration", "current"
@@ -997,7 +1013,7 @@ def test_library_import_no_auto_send_then_explicit_build(
     assert window.current_template_name == "pendulum"
     status = window.author_panel.import_status_label.text()
     assert "NOTHING WAS SENT" in status
-    assert "ASK MUSE TO BUILD FROM THIS VIDEO" in status
+    assert "BUILD FROM THIS VIDEO" in status
     window.author_panel.muse_analysis_button.click()
     assert [call[0] for call in fake.calls] == [
         "analyse_video", "design",

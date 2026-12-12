@@ -79,9 +79,10 @@ def _esc(text) -> str:
 @dataclass(frozen=True)
 class WireNode:
     """One box on the schematic. ``x``/``y``/``w``/``h`` are in
-    schematic units (the canvas is 100 x 70); ``role`` is the
-    platform role key, ``label`` the drawn name, ``detail`` the
-    smaller line under it (a BOM line name, or the platform
+    schematic units (the canvas is 100 wide; 70 tall for the
+    bench alone, 88 with the robot band below it); ``role`` is
+    the platform role key, ``label`` the drawn name, ``detail``
+    the smaller line under it (a BOM line name, or the platform
     standard's words)."""
 
     role: str
@@ -179,9 +180,9 @@ _PRACTICAL_NODE_RULES: tuple[tuple[str, str, str, str, str], ...] = (
 _PRACTICAL_RUNS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
     "burette_gate": (
         ("carriage", "burette_gate",
-         "mechanical — the gate rides the carriage", "mechanical"),
+         "mechanical", "mechanical"),
         ("controller", "burette_gate",
-         "gate command — run, trickle, single drop", "signal"),
+         "gate command", "signal"),
     ),
     "endpoint_camera": (
         ("endpoint_camera", "controller", "colour signal", "signal"),
@@ -191,43 +192,43 @@ _PRACTICAL_RUNS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
     ),
     "dc_supply": (
         ("psu", "dc_supply", "bench feed", "power"),
-        ("controller", "dc_supply", "current setpoint + run timing",
+        ("controller", "dc_supply", "current setpoint",
          "signal"),
     ),
     "current_control": (
-        ("dc_supply", "current_control", "current-limited output",
+        ("dc_supply", "current_control", "current-limited",
          "power"),
         ("current_control", "controller", "current feedback", "signal"),
     ),
     "lowering_carriage": (
         ("carriage", "lowering_carriage",
-         "mechanical — the lowering carriage rides the carriage",
+         "mechanical",
          "mechanical"),
         ("controller", "lowering_carriage",
-         "lower / raise command — immersion depth", "signal"),
+         "lower / raise", "signal"),
     ),
     "balance_reader": (
         ("balance_reader", "controller",
-         "spring-balance pointer reading", "signal"),
+         "pointer reading", "signal"),
     ),
     "camera": (
         ("camera", "controller",
-         "marker-disc position signal", "signal"),
+         "marker-disc signal", "signal"),
     ),
     "pin_placement_carriage": (
         ("carriage", "pin_placement_carriage",
-         "mechanical — the pin carriage rides the carriage",
+         "mechanical",
          "mechanical"),
         ("controller", "pin_placement_carriage",
-         "pin position command — P1 to P4", "signal"),
+         "pin position", "signal"),
     ),
     "overhead_camera": (
         ("overhead_camera", "controller",
-         "pin-hole and outline signal", "signal"),
+         "pin-hole signal", "signal"),
     ),
     "end_effector": (
         ("carriage", "end_effector",
-         "mechanical — the effector rides the carriage",
+         "mechanical",
          "mechanical"),
         ("controller", "end_effector", "effector command", "signal"),
     ),
@@ -463,6 +464,22 @@ def build_wiring_diagram(
     def detail(line: BomLine | None, fallback: str) -> str:
         return line.name if line is not None else fallback
 
+    def robot_detail(slug: str, fallback: str) -> str:
+        """The tier's BOM line for one robot assembly, by its
+        ``robot_<slug>_<tier>`` part id -- the battery, the
+        controller and the actuators are purchasable robot
+        assemblies, so the schematic names the tier's own line
+        for them, exactly as it does for the gantry's
+        purchasable nodes. A BOM built without the robot falls
+        back to the design's plain words."""
+        for line in bom.lines:
+            if line.part_id.startswith(f"robot_{slug}_"):
+                part = db.parts.get(line.part_id)
+                if part is not None:
+                    return part.name
+                return line.name
+        return fallback
+
     travel_mm = (
         params.span_mm - 2 * params.section_mm - params.carriage_width_mm
     )
@@ -482,12 +499,55 @@ def build_wiring_diagram(
     ]
     runs = [
         WireRun("power_inlet", "psu", "bench feed", "power"),
-        WireRun("psu", "controller", "power, current-limited", "power"),
+        WireRun("psu", "controller", "power", "power"),
         WireRun("psu", "estop", "stop-chain feed", "power"),
         WireRun("estop", "controller",
-                "monitored stop — breaks the drive enable", "safety"),
+                "monitored stop", "safety"),
         WireRun("limits", "controller", "travel-end signals", "signal"),
         WireRun("controller", "carriage", "drive + position", "signal"),
+    ]
+    # -- the robot's own wiring, as a band below the bench
+    #    schematic: the battery in the base powers the
+    #    on-board controller, which drives the arm and drive
+    #    servos and the chest-panel display; the bench supply
+    #    charges the battery between demonstrations. The
+    #    monitored-stop chain breaks the servo enable too, so
+    #    the E-stop stops the robot as well as the gantry.
+    #    The stabiliser pads carry no wiring -- they are
+    #    mechanical outriggers, deployed by hand before the
+    #    arm moves -- so they have no node here.
+    nodes += [
+        WireNode("robot_battery", "ROBOT BATTERY",
+                 robot_detail(
+                     "battery", "12 V 7 Ah sealed lead-acid",
+                 ),
+                 2, 76, 15, 12),
+        WireNode("robot_controller", "ROBOT CONTROLLER",
+                 robot_detail(
+                     "controller",
+                     "on-board board on the torso rear",
+                 ),
+                 23, 76, 16, 12),
+        WireNode("robot_actuators", "ARM + DRIVE SERVOS",
+                 robot_detail(
+                     "actuators",
+                     "four joint servos + two drive motors",
+                 ),
+                 47, 76, 22, 12),
+        WireNode("robot_chest", "CHEST PANEL",
+                 "chest panel + light — live status display",
+                 74, 76, 22, 12),
+    ]
+    runs += [
+        WireRun("psu", "robot_battery", "charge feed", "power"),
+        WireRun("robot_battery", "robot_controller", "12 V power",
+                "power"),
+        WireRun("estop", "robot_controller",
+                "servo enable", "safety"),
+        WireRun("robot_controller", "robot_actuators", "servo drive",
+                "signal"),
+        WireRun("robot_controller", "robot_chest", "status signal",
+                "signal"),
     ]
     practical = _practical_nodes(template_data, end_effector)
     explicit_spool = explicit_suspended_load(template_data)
@@ -515,7 +575,7 @@ def build_wiring_diagram(
         ]
         runs += [
             WireRun("carriage", "spool",
-                    "mechanical — the drum rides the carriage", "mechanical"),
+                    "mechanical", "mechanical"),
             WireRun("controller", "release", "release command", "signal"),
             WireRun("sensor", "controller", "timing pulses", "signal"),
         ]
@@ -551,7 +611,7 @@ def build_wiring_diagram(
         spool_runs = {
             "spool": (
                 ("carriage", "spool",
-                 "mechanical — the drum rides the carriage",
+                 "mechanical",
                  "mechanical"),
             ),
             "release": (
@@ -576,6 +636,12 @@ def build_wiring_diagram(
         "The monitored stop chain (E-stop panel to controller) "
         "breaks the drive enable; the safety kernel latches the "
         "stop until a teacher resets it deliberately.",
+        "The robot's own wiring sits in the band below: battery, "
+        "on-board controller, servos and chest panel. The "
+        "monitored-stop chain breaks the servo enable as well as "
+        "the drive enable, so the E-stop stops the robot too. "
+        "The stabiliser pads are mechanical outriggers with no "
+        "wiring — deploy them before the arm moves.",
         f"Carriage travel between the limit switches: "
         f"{travel_mm:.0f} mm on this design.",
         "Colours: red = power, amber = safety chain, cyan = "
@@ -597,7 +663,16 @@ def build_wiring_diagram(
 class PanelControl:
     """One control on the panel face. Position and size in
     millimetres on the face; ``shape`` is "rect" or "round"
-    (the latching stop is drawn as the round switch it is)."""
+    (the latching stop is drawn as the round switch it is).
+    ``options`` carries what a selector chooses between (the
+    distinct values of the first observation column, the same
+    derivation the generated panel code uses) or a table's
+    column headers; ``detail`` carries a readout's sample
+    value with its unit, a graph's axis labels, or a table's
+    sample rows; ``points`` carries a graph's plotted points,
+    normalised 0..1 in both axes. A control drawn without
+    these would be an empty box -- the panel must show what
+    each control actually does."""
 
     control_id: str
     label: str
@@ -607,6 +682,156 @@ class PanelControl:
     w: float
     h: float
     shape: str = "rect"
+    options: tuple[str, ...] = ()
+    detail: str = ""
+    points: tuple[tuple[float, float], ...] = ()
+
+
+def _observation_columns(template_data: dict) -> list[dict]:
+    """The observation spec's columns, as dicts with key /
+    label / unit, or an empty list when the template states
+    none."""
+    obs = template_data.get("observation_spec", {}) or {}
+    if not isinstance(obs, dict):
+        return []
+    columns = obs.get("columns", []) or []
+    return [c for c in columns if isinstance(c, dict)]
+
+
+def _observation_rows(template_data: dict) -> list[dict]:
+    obs = template_data.get("observation_spec", {}) or {}
+    if not isinstance(obs, dict):
+        return []
+    rows = obs.get("rows", []) or []
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def _selector_options(template_data: dict) -> list[str]:
+    """The selector options, by the generated panel code's
+    own derivation: the distinct values of the first
+    observation column across the template's example rows,
+    in row order (whatever that column is)."""
+    columns = _observation_columns(template_data)
+    rows = _observation_rows(template_data)
+    if not columns or not rows:
+        return []
+    first_key = str(columns[0].get("key", ""))
+    if not first_key:
+        return []
+    seen: list[str] = []
+    for row in rows:
+        if first_key in row:
+            value = str(row[first_key])
+            if value not in seen:
+                seen.append(value)
+    return seen
+
+
+def _readout_detail(name: str, template_data: dict) -> str:
+    """What a readout shows, from the observation spec: a
+    live count/time control shows the generated panel's own
+    live line; a camera view shows that it is a live view
+    (no number is invented for a picture); any other reading
+    shows the first row's value of the column its name
+    matches -- the extension reading shows the extension --
+    or, when no column matches its name, the first column
+    that carries a unit (a balance reading shows a weight in
+    newtons). An empty string when the template states no
+    observation at all."""
+    key = name.lower()
+    if "count" in key or "time" in key or "live" in key:
+        return "Count: 0 · Time: 0.0 s"
+    if "view" in key or "camera" in key:
+        return "live view"
+    columns = _observation_columns(template_data)
+    rows = _observation_rows(template_data)
+    if not columns or not rows:
+        return ""
+    words = {
+        w.strip(".,;:()")
+        for w in key.replace("-", " ").split()
+        if len(w) >= 4 and w not in ("reading", "readings")
+    }
+    chosen = None
+    for column in columns:
+        text = (
+            str(column.get("key", ""))
+            + " "
+            + str(column.get("label", ""))
+        ).lower()
+        if words and any(word in text for word in words):
+            chosen = column
+            break
+    if chosen is None:
+        for column in columns:
+            if str(column.get("unit", "")).strip():
+                chosen = column
+                break
+    if chosen is None:
+        chosen = columns[0]
+    ckey = str(chosen.get("key", ""))
+    if ckey not in rows[0]:
+        return ""
+    value = rows[0][ckey]
+    unit = str(chosen.get("unit", "")).strip()
+    return f"{value} {unit}".strip()
+
+
+def _table_data(template_data: dict) -> tuple[list[str], str]:
+    """A readings table's headers and sample rows: the
+    observation columns' labels (at most four, so the face
+    stays readable) and the first two rows' values for them,
+    joined as "a · b · c" per row and " | " between rows."""
+    columns = _observation_columns(template_data)[:4]
+    rows = _observation_rows(template_data)[:2]
+    headers = [
+        str(c.get("label", c.get("key", ""))) for c in columns
+    ]
+    keys = [str(c.get("key", "")) for c in columns]
+    rendered = []
+    for row in rows:
+        rendered.append(
+            " · ".join(
+                str(row.get(key, "—")) for key in keys
+            )
+        )
+    return headers, " | ".join(rendered)
+
+
+def _graph_data(
+    template_data: dict,
+) -> tuple[str, tuple[tuple[float, float], ...]]:
+    """A graph's axis labels and plotted points: the first
+    two observation columns are the axes, and the rows are
+    plotted when both columns are numeric -- otherwise the
+    axes are drawn with no line, rather than a line invented
+    from non-numeric values."""
+    columns = _observation_columns(template_data)
+    rows = _observation_rows(template_data)
+    if len(columns) < 2:
+        return "", ()
+    x_label = str(columns[0].get("label", columns[0].get("key", "")))
+    y_label = str(columns[1].get("label", columns[1].get("key", "")))
+    detail = f"{x_label} · {y_label}"
+    xs: list[float] = []
+    ys: list[float] = []
+    for row in rows:
+        try:
+            xs.append(float(row[columns[0].get("key", "")]))
+            ys.append(float(row[columns[1].get("key", "")]))
+        except (KeyError, TypeError, ValueError):
+            return detail, ()
+    if not xs or not ys:
+        return detail, ()
+    x0, x1 = min(xs), max(xs)
+    y0, y1 = min(ys), max(ys)
+    if x1 == x0 or y1 == y0:
+        return detail, ()
+    points = tuple(
+        ((x - x0) / (x1 - x0), (y - y0) / (y1 - y0))
+        for x, y in zip(xs, ys)
+    )
+    return detail, points
 
 
 @dataclass
@@ -731,13 +956,34 @@ def build_panel_layout(template_data: dict) -> PanelLayout:
     # a control that would crowd it starts a fresh row below it.
     corner_x = estop_rect[0] - 4
     corner_bottom = estop_rect[1] + estop_rect[3] + 4
+    selector_options = _selector_options(template_data)
     for cid, label, kind in flow:
         w, h = _KIND_SIZE[kind]
         if x + w > _PANEL_W - 12:
             x, y, row_h = 12.0, y + row_h + 8, 0.0
         if y < corner_bottom and x + w > corner_x:
             x, y, row_h = 12.0, corner_bottom + 4, 0.0
-        placed.append(PanelControl(cid, label, kind, x, y, w, h))
+        # What the control shows, from the template's own
+        # observation spec -- a selector lists its options, a
+        # readout its sample value, a table its headers and
+        # sample rows, a graph its axes and plotted points.
+        options: tuple[str, ...] = ()
+        detail = ""
+        points: tuple[tuple[float, float], ...] = ()
+        if kind == "selector":
+            options = tuple(selector_options)
+        elif kind == "readout":
+            detail = _readout_detail(label, template_data)
+        elif kind == "table":
+            options, detail = _table_data(template_data)
+        elif kind == "graph":
+            detail, points = _graph_data(template_data)
+        placed.append(
+            PanelControl(
+                cid, label, kind, x, y, w, h,
+                options=options, detail=detail, points=points,
+            )
+        )
         x += w + 10
         row_h = max(row_h, h)
     height = max(_PANEL_H, y + row_h + 12)
@@ -774,17 +1020,57 @@ def _svg_open(width: float, height: float, css_class: str) -> list[str]:
 
 
 def wiring_svg(diagram: WiringDiagram, *, width: float = 920.0) -> str:
-    """The wiring diagram as a self-contained SVG drawing."""
+    """The wiring diagram as a self-contained SVG drawing.
+
+    The canvas height is computed from the content -- the
+    lowest node bottom, plus the notes -- never a fixed 70
+    units, so the robot band below the bench schematic is
+    drawn, not cut off. Run labels are short (the full
+    wording lives in the node details and the notes); two
+    labels that would land on the same spot are stepped
+    apart. A node detail longer than its box is truncated
+    with an ellipsis, and the full text is repeated in the
+    notes under the drawing, so nothing is lost to the
+    truncation."""
     scale = width / 100.0
-    height = 70.0 * scale + 22.0 + 13.0 * len(diagram.notes)
+    # The lowest node bottom sets the drawing height; the
+    # bench alone is 70 units, the robot band ends at 88.
+    content_bottom = 70.0
+    for node in diagram.nodes:
+        content_bottom = max(content_bottom, node.y + node.h)
+    band_y = None
+    for node in diagram.nodes:
+        if node.y >= 70.0 and (band_y is None or node.y < band_y):
+            band_y = node.y
+    notes = list(diagram.notes)
+    # Which details truncate is computed first, so a
+    # truncated detail's full text is counted in the height
+    # from the start.
+    truncated: list[tuple[str, str]] = []
+    for node in diagram.nodes:
+        max_chars = max(8, int((node.w * scale - 10.0) / 4.4))
+        if len(node.detail) > max_chars:
+            truncated.append((node.label, node.detail))
+    if truncated:
+        notes = notes + [
+            f"{label} — {detail}" for label, detail in truncated
+        ]
+    height = content_bottom * scale + 22.0 + 13.0 * len(notes)
     out = _svg_open(width, height, "wiring")
     by_role = {node.role: node for node in diagram.nodes}
 
     def px(v: float) -> float:
         return v * scale
 
+    if band_y is not None:
+        out.append(
+            f'<text x="2" y="{px(band_y - 4.0):.1f}" fill="{_ACCENT}" '
+            f'font-size="9.5" font-weight="bold">ROBOT — ON-BOARD '
+            f'WIRING</text>'
+        )
     # Runs first (under the boxes): orthogonal elbows from the
     # source's edge to the target's edge.
+    used_labels: dict[tuple[int, int], int] = {}
     for run in diagram.runs:
         a, b = by_role[run.from_role], by_role[run.to_role]
         ax, ay = px(a.x + a.w), px(a.y + a.h / 2)
@@ -800,8 +1086,12 @@ def wiring_svg(diagram: WiringDiagram, *, width: float = 920.0) -> str:
             f'L {mid_x:.1f} {by:.1f} L {bx:.1f} {by:.1f}" fill="none" '
             f'stroke="{colour}" stroke-width="1.6"{dash}/>'
         )
+        label_x, label_y = mid_x + 3.0, (ay + by) / 2 - 3.0
+        key = (int(label_x // 12), int(label_y // 12))
+        step = used_labels.get(key, 0)
+        used_labels[key] = step + 1
         out.append(
-            f'<text x="{mid_x + 3:.1f}" y="{(ay + by) / 2 - 3:.1f}" '
+            f'<text x="{label_x:.1f}" y="{label_y + 10.0 * step:.1f}" '
             f'fill="{_MUTED}" font-size="8.5">{_esc(run.label)}</text>'
         )
     for node in diagram.nodes:
@@ -815,12 +1105,16 @@ def wiring_svg(diagram: WiringDiagram, *, width: float = 920.0) -> str:
             f'<text x="{x + 5:.1f}" y="{y + 13:.1f}" fill="{_TEXT}" '
             f'font-size="9.5" font-weight="bold">{_esc(node.label)}</text>'
         )
+        max_chars = max(8, int((w - 10.0) / 4.4))
+        shown = node.detail
+        if len(shown) > max_chars:
+            shown = shown[: max_chars - 1].rstrip() + "…"
         out.append(
             f'<text x="{x + 5:.1f}" y="{y + 25:.1f}" fill="{_MUTED}" '
-            f'font-size="8">{_esc(node.detail)}</text>'
+            f'font-size="8">{_esc(shown)}</text>'
         )
-    note_y = 70.0 * scale + 16.0
-    for note in diagram.notes:
+    note_y = content_bottom * scale + 16.0
+    for note in notes:
         out.append(
             f'<text x="2" y="{note_y:.1f}" fill="{_MUTED}" '
             f'font-size="9">{_esc(note)}</text>'
@@ -830,9 +1124,26 @@ def wiring_svg(diagram: WiringDiagram, *, width: float = 920.0) -> str:
     return "\n".join(out)
 
 
+
+def _fit_text(text: str, width_px: float, char_px: float = 4.7) -> str:
+    """Truncate ``text`` to ``width_px`` at ``char_px`` per
+    character, with an ellipsis -- a control's content must
+    never run past its own box."""
+    max_chars = max(4, int(width_px / char_px))
+    if len(text) <= max_chars:
+        return text
+    return text[: max_chars - 1].rstrip() + "…"
+
+
 def panel_svg(layout: PanelLayout, *, width: float = 760.0) -> str:
     """The panel face as a self-contained SVG drawing, with
-    dimension lines for the face width and height."""
+    dimension lines for the face width and height. Every kind
+    is drawn as what it is, from the data the layout carries:
+    a selector lists its options with the default marked, a
+    button is raised, a readout shows its sample value with
+    its unit, a table is ruled with its headers and sample
+    rows, a graph has axes and its plotted line -- never an
+    empty box with a caption."""
     scale = width / (layout.width_mm + 36.0)
     height = (layout.height_mm + 30.0) * scale
     ox, oy = 4.0, 4.0
@@ -870,6 +1181,30 @@ def panel_svg(layout: PanelLayout, *, width: float = 760.0) -> str:
                 f'{_esc(control.label)}</text>'
             )
             continue
+        inner = w - 10.0
+        if control.kind == "button":
+            # Raised: a darker base with the face lifted off it.
+            out.append(
+                f'<rect x="{x:.1f}" y="{y + 2:.1f}" width="{w:.1f}" '
+                f'height="{h:.1f}" fill="#14161A" stroke="#4A5158" '
+                f'stroke-width="1"/>'
+            )
+            out.append(
+                f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" '
+                f'height="{h:.1f}" fill="#2A4A55" stroke="{_ACCENT}" '
+                f'stroke-width="1.1"/>'
+            )
+            out.append(
+                f'<line x1="{x + 2:.1f}" y1="{y + 1.5:.1f}" '
+                f'x2="{x + w - 2:.1f}" y2="{y + 1.5:.1f}" '
+                f'stroke="#7AD9E8" stroke-width="1"/>'
+            )
+            out.append(
+                f'<text x="{x + w / 2:.1f}" y="{y + h / 2 + 3:.1f}" '
+                f'fill="{_TEXT}" font-size="8.5" text-anchor="middle" '
+                f'font-weight="bold">{_esc(control.label)}</text>'
+            )
+            continue
         fill = "#22252B"
         stroke = _ACCENT if control.kind in ("button", "selector") else "#4A5158"
         out.append(
@@ -878,8 +1213,87 @@ def panel_svg(layout: PanelLayout, *, width: float = 760.0) -> str:
         )
         out.append(
             f'<text x="{x + 5:.1f}" y="{y + 13:.1f}" fill="{_TEXT}" '
-            f'font-size="8.5">{_esc(control.label)}</text>'
+            f'font-size="8.5" font-weight="bold">'
+            f'{_esc(_fit_text(control.label, inner))}</text>'
         )
+        if control.kind == "selector":
+            # Every option, in order, the default marked --
+            # truncated to the box width when the list is long,
+            # never silently cut to three.
+            options_text = "  ".join(
+                f"[{o}]" if i == 0 else o
+                for i, o in enumerate(control.options)
+            )
+            out.append(
+                f'<text x="{x + 5:.1f}" y="{y + h - 4:.1f}" '
+                f'fill="{_MUTED}" font-size="8">'
+                f'{_esc(_fit_text(options_text, inner, 4.4))}</text>'
+            )
+        elif control.kind == "readout":
+            out.append(
+                f'<text x="{x + 5:.1f}" y="{y + h - 4:.1f}" '
+                f'fill="{_ACCENT}" font-size="8.5" '
+                f'font-family="monospace">'
+                f'{_esc(_fit_text(control.detail, inner, 5.1))}</text>'
+            )
+        elif control.kind == "table":
+            header = "  |  ".join(control.options)
+            out.append(
+                f'<text x="{x + 5:.1f}" y="{y + 24:.1f}" '
+                f'fill="{_MUTED}" font-size="7.5">'
+                f'{_esc(_fit_text(header, inner, 4.2))}</text>'
+            )
+            out.append(
+                f'<line x1="{x + 3:.1f}" y1="{y + 28:.1f}" '
+                f'x2="{x + w - 3:.1f}" y2="{y + 28:.1f}" '
+                f'stroke="#4A5158" stroke-width="0.8"/>'
+            )
+            row_y = y + 39.0
+            for row in control.detail.split(" | ")[:2]:
+                out.append(
+                    f'<text x="{x + 5:.1f}" y="{row_y:.1f}" '
+                    f'fill="{_TEXT}" font-size="7.5">'
+                    f'{_esc(_fit_text(row, inner, 4.2))}</text>'
+                )
+                row_y += 10.0
+        elif control.kind == "graph":
+            axes = control.detail.split(" · ")
+            pad_l, pad_b = 8.0, 14.0
+            gx0, gy0 = x + pad_l, y + 14.0
+            gx1, gy1 = x + w - 4.0, y + h - pad_b
+            out.append(
+                f'<line x1="{gx0:.1f}" y1="{gy0:.1f}" '
+                f'x2="{gx0:.1f}" y2="{gy1:.1f}" stroke="{_MUTED}" '
+                f'stroke-width="1"/>'
+            )
+            out.append(
+                f'<line x1="{gx0:.1f}" y1="{gy1:.1f}" '
+                f'x2="{gx1:.1f}" y2="{gy1:.1f}" stroke="{_MUTED}" '
+                f'stroke-width="1"/>'
+            )
+            if len(axes) == 2:
+                out.append(
+                    f'<text x="{gx0 + 2:.1f}" y="{gy0 + 8:.1f}" '
+                    f'fill="{_MUTED}" font-size="7">'
+                    f'{_esc(_fit_text(axes[1], gx1 - gx0 - 4, 3.9))}'
+                    f'</text>'
+                )
+                out.append(
+                    f'<text x="{(gx0 + gx1) / 2:.1f}" '
+                    f'y="{gy1 + 9:.1f}" fill="{_MUTED}" font-size="7" '
+                    f'text-anchor="middle">'
+                    f'{_esc(_fit_text(axes[0], gx1 - gx0, 3.9))}</text>'
+                )
+            if len(control.points) >= 2:
+                pts = " ".join(
+                    f"{gx0 + pxn * (gx1 - gx0):.1f},"
+                    f"{gy1 - pyn * (gy1 - gy0):.1f}"
+                    for pxn, pyn in control.points
+                )
+                out.append(
+                    f'<polyline points="{pts}" fill="none" '
+                    f'stroke="{_ACCENT}" stroke-width="1.4"/>'
+                )
     # Dimension lines: width under the face, height at its right.
     dim_y = py(layout.height_mm) + 16
     out.append(

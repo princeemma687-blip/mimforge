@@ -295,7 +295,7 @@ def test_density_steps_fit_apparatus_not_consumables():
     assert "liquid L" not in apparatus
     beaker = plan.step_for_part("apparatus:beaker")
     assert beaker.bom_lines[0].quantity == 2
-    assert plan.total_ngn == 259500
+    assert plan.total_ngn == 341500
     assert not plan.is_provisional and plan.total_note == ""
 
 
@@ -316,7 +316,7 @@ def test_optics_steps_fit_block_and_pins_not_paper_or_pencil():
     assert "pencil" not in apparatus
     pins = plan.step_for_part("apparatus:optical pins")
     assert pins.bom_lines[0].apparatus_quantity == 4
-    assert plan.total_ngn == 220100
+    assert plan.total_ngn == 302100
 
 
 def test_generated_assembly_survives_unpriced_and_consumables():

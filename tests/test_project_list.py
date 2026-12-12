@@ -193,3 +193,119 @@ def test_opening_second_row_opens_second_copy(app, tmp_path):
     panel.open_button.click()
     assert window.current_project is not None
     assert window.current_project.project_id == saved[1].project_id
+
+
+# ------------------------------------------- function sweep D2 (2026-12-11)
+
+
+def test_copy_button_duplicates_the_selected_project(app, tmp_path):
+    """D2: COPY on a picked row duplicates the project under
+    <id>-copy with the same title and content, picks the new row
+    in the list, and says so on the status line."""
+    from mimforge.projects import list_projects, open_project
+
+    store = tmp_path / "projects"
+    source = create_project(store, "orig", "Same title")
+    source.put_record("practical", "p1", {"title": "First practical"})
+    source.save()
+    source.close()
+    window = MainWindow(projects_dir=store)
+    panel = window.projects_panel
+    assert panel.project_list.count() == 1
+
+    panel.project_list.setCurrentRow(0)
+    panel.copy_button.click()
+
+    assert panel.project_list.count() == 2
+    assert list_projects(store) == ["orig", "orig-copy"]
+    assert "COPIED" in panel.status_label.text()
+    assert "orig-copy" in panel.status_label.text()
+    assert panel.project_list.currentRow() == 1
+    copied = open_project(store, "orig-copy")
+    assert copied.title == "Same title"
+    assert copied.get_record("practical", "p1") == {
+        "title": "First practical"
+    }
+    assert copied.verify() is True
+
+
+def test_copy_button_repeats_with_a_numbered_id(app, tmp_path):
+    """D2: copying twice does not collide -- the second copy takes
+    <id>-copy-2."""
+    from mimforge.projects import list_projects
+
+    store = tmp_path / "projects"
+    _make_project(store, "orig", "Same title")
+    window = MainWindow(projects_dir=store)
+    panel = window.projects_panel
+    panel.project_list.setCurrentRow(0)
+    panel.copy_button.click()
+    panel.project_list.setCurrentRow(0)
+    panel.copy_button.click()
+    assert list_projects(store) == ["orig", "orig-copy", "orig-copy-2"]
+
+
+def test_delete_button_removes_the_selected_project(app, tmp_path):
+    """D2: DELETE on a picked row removes the folder and every
+    file in it, drops it from the list, and says so on the status
+    line; the other project is untouched."""
+    from mimforge.projects import list_projects
+
+    store = tmp_path / "projects"
+    _make_project(store, "gone", "Delete me")
+    _make_project(store, "keep", "Keep me")
+    window = MainWindow(projects_dir=store)
+    panel = window.projects_panel
+    assert panel.project_list.count() == 2
+
+    panel.project_list.setCurrentRow(0)
+    panel.delete_button.click()
+
+    assert panel.project_list.count() == 1
+    assert list_projects(store) == ["keep"]
+    assert not (store / "gone").exists()
+    assert (store / "keep").exists()
+    assert "DELETED" in panel.status_label.text()
+
+
+def test_copy_and_delete_buttons_need_a_selection(app, tmp_path):
+    """D2: COPY / DELETE with no row picked refuse in plain words
+    instead of acting on the wrong project."""
+    store = tmp_path / "projects"
+    _make_project(store, "only", "Only project")
+    window = MainWindow(projects_dir=store)
+    panel = window.projects_panel
+    assert panel.project_list.currentRow() == -1
+
+    panel.copy_button.click()
+    assert "CHOOSE A SAVED PROJECT" in panel.status_label.text()
+    panel.delete_button.click()
+    assert "CHOOSE A SAVED PROJECT" in panel.status_label.text()
+    assert (store / "only").exists()
+
+
+def test_delete_button_refuses_the_open_project(app, tmp_path):
+    """D2: the project currently open cannot be deleted from the
+    panel -- the shell refuses in plain words and the folder
+    stays, so the open project is never pulled out from under
+    the window."""
+    from mimforge.templates import list_templates
+
+    store = tmp_path / "projects"
+    window = MainWindow(projects_dir=store)
+    template_name = list_templates()[0]["name"]
+    window.create_project(template_name, "Open project")
+    window.create_project(template_name, "Other project")
+    saved = window.saved_projects()
+    panel = window.projects_panel
+    panel.project_list.setCurrentRow(0)
+    panel.open_button.click()
+    assert window.current_project is not None
+    assert window.current_project.project_id == saved[0].project_id
+
+    panel.project_list.setCurrentRow(0)
+    panel.delete_button.click()
+
+    assert "IS OPEN" in panel.status_label.text()
+    assert (store / saved[0].project_id).exists()
+    assert panel.project_list.count() == 2

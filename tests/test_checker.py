@@ -169,31 +169,33 @@ def test_client_bad_replies_are_unavailable():
     assert client.check("code", {}).verdict == "unavailable"
 
 
-def test_service_gates_and_counts(tmp_path):
+def test_service_counts_completed_calls(tmp_path):
     calls: list = []
     client = CheckerClient(
         "https://worker.example",
         opener=_opener_returning({"verdict": "agree"}, calls),
     )
     service = CheckerService(
-        tmp_path / "checker-state.json", client=client, daily_cap=2
+        tmp_path / "checker-state.json", client=client
     )
     assert service.check("draft", {}).verdict == "agree"
     assert service.calls_today == 1
     assert service.check("lesson", {}).verdict == "agree"
     assert service.calls_today == 2
-    # Cap reached: no further call is even attempted.
-    assert service.check("risk", {}).verdict == "capped"
-    assert len(calls) == 2
+    # No cap (Prince, 2026-12-11): a third call still goes out
+    # and still counts.
+    assert service.check("risk", {}).verdict == "agree"
+    assert service.calls_today == 3
+    assert len(calls) == 3
 
 
-def test_service_unavailable_does_not_burn_the_cap(tmp_path):
+def test_service_unavailable_does_not_count(tmp_path):
     def dead_opener(request, timeout=None):
         raise urllib.error.URLError("offline")
 
     client = CheckerClient("https://worker.example", opener=dead_opener)
     service = CheckerService(
-        tmp_path / "state.json", client=client, daily_cap=1
+        tmp_path / "state.json", client=client
     )
     assert service.check("draft", {}).verdict == "unavailable"
     assert service.calls_today == 0
@@ -223,20 +225,21 @@ def test_service_state_persists_and_the_day_rolls_over(tmp_path):
         opener=_opener_returning({"verdict": "agree"}, []),
     )
     service = CheckerService(
-        path, client=client, daily_cap=1, today=lambda: day["today"]
+        path, client=client, today=lambda: day["today"]
     )
     service.set_enabled(False)
     assert service.check("draft", {}).verdict == "off"
 
     # A fresh service over the same file remembers the toggle.
     again = CheckerService(
-        path, client=client, daily_cap=1, today=lambda: day["today"]
+        path, client=client, today=lambda: day["today"]
     )
     assert not again.enabled
     again.set_enabled(True)
     assert again.check("draft", {}).verdict == "agree"
-    assert again.check("draft", {}).verdict == "capped"
-    # Tomorrow the cap resets; the toggle stays as the teacher left it.
+    assert again.check("draft", {}).verdict == "agree"
+    assert again.calls_today == 2
+    # Tomorrow the count resets; the toggle stays as the teacher left it.
     day["today"] = "2026-11-27"
     assert again.calls_today == 0
     assert again.check("draft", {}).verdict == "agree"

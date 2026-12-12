@@ -3,8 +3,10 @@
 A project is a folder holding one SQLite database plus a manifest.
 The database is the source of truth for structured records (practicals,
 demonstrations, steps, designs, runs); the manifest records a SHA-256
-hash of the project's canonical logical content and of every media file
-so a save -> reopen -> save round trip is verifiable (test T1.1).
+hash of the project's canonical logical content, a SHA-256 of the
+project.db file bytes themselves (so trailing garbage SQLite itself
+tolerates is still caught at open), and of every media file -- so a
+save -> reopen -> save round trip is verifiable (test T1.1).
 
 Everything here is generic: records are stored as JSON payloads keyed by
 ``kind`` and ``id``. Nothing in this module knows about any particular
@@ -13,8 +15,10 @@ practical, subject or syllabus.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import shutil
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -330,6 +334,11 @@ class Project:
             "project_id": self.project_id,
             "title": self.title,
             "content_hash": digest,
+            # Byte-level seal (D3, sprint 2026-12-11): the SHA-256
+            # of the project.db file itself, taken after the write
+            # above -- trailing garbage SQLite tolerates is caught
+            # at open even though the logical content is untouched.
+            "db_sha256": _file_sha256(db_path),
             "media": dict(sorted(self.media.items())),
             "format_version": 1,
             "created_at": (
@@ -379,6 +388,13 @@ class Project:
     def verify(self) -> bool:
         """True when the stored manifest hash matches the live content.
 
+        Both seals must hold: the logical content hash AND, when
+        the manifest carries one (projects saved before the
+        database seal existed have none, and still verify on the
+        logical seal alone), the SHA-256 of the project.db file
+        bytes -- trailing garbage appended to the database fails
+        here exactly like a changed record does.
+
         A missing or unreadable manifest is simply "not verified":
         this is a boolean check and it answers False, it does not
         raise."""
@@ -391,7 +407,16 @@ class Project:
             )
         except (OSError, ValueError):
             return False
-        return manifest.get("content_hash") == self.content_hash()
+        if manifest.get("content_hash") != self.content_hash():
+            return False
+        sealed_db = manifest.get("db_sha256")
+        if sealed_db is not None:
+            try:
+                if _file_sha256(self.root / DB_NAME) != sealed_db:
+                    return False
+            except OSError:
+                return False
+        return True
 
 
 def create_project(base_dir: str | Path, project_id: str, title: str) -> Project:
@@ -418,9 +443,11 @@ def _file_sha256(path: Path) -> str:
 
 def open_project(base_dir: str | Path, project_id: str) -> Project:
     """Open an existing project, verifying its seal first: the
-    manifest hash over the records, AND every media file re-hashed
-    against the manifest -- a media file edited outside the app is
-    detected exactly like a record edit."""
+    manifest hash over the records, the SHA-256 of the
+    project.db file bytes (trailing garbage SQLite tolerates is
+    caught here), AND every media file re-hashed against the
+    manifest -- a media file edited outside the app is detected
+    exactly like a record edit."""
     _check_project_id(project_id)
     root = Path(base_dir) / project_id
     if not root.is_dir():
@@ -483,6 +510,81 @@ def open_project(base_dir: str | Path, project_id: str) -> Project:
                 f"{project_id}: {rel_path}"
             )
     return project
+
+
+def copy_project(base_dir: str | Path, project_id: str, new_id: str) -> Project:
+    """Duplicate a project under a new id: a deep copy of the
+    records and of every file in the project folder (media,
+    packages, database), with a fresh identity -- a new manifest,
+    a new content hash, a new database seal and a new created_at
+    stamp -- and the same title and content. The copy reopens
+    cleanly under its own seal; the source is untouched.
+
+    The source is opened first, so a project whose seal is
+    broken cannot be copied: the copy is refused exactly as an
+    open would be (``IntegrityError``). A copy onto an existing
+    id, or onto the source's own id, is refused in plain words
+    (``ProjectError``)."""
+    _check_project_id(project_id)
+    _check_project_id(new_id)
+    if new_id == project_id:
+        raise ProjectError(
+            f"copy needs a different project id: {project_id!r}"
+        )
+    source = open_project(base_dir, project_id)
+    root = Path(base_dir) / new_id
+    if root.exists():
+        raise ProjectError(f"project already exists: {new_id}")
+    try:
+        shutil.copytree(source.root, root)
+    except OSError as exc:
+        shutil.rmtree(root, ignore_errors=True)
+        raise ProjectError(
+            f"project could not be copied: {project_id} ({exc})"
+        ) from None
+    # The copied manifest still stamps the source's identity and
+    # created_at: drop it, so the copy's first save stamps a
+    # fresh created_at and a manifest (content hash + database
+    # seal) for the new id. The copied database is rewritten by
+    # save() from the records, so its meta project_id follows
+    # the new id too.
+    (root / MANIFEST_NAME).unlink(missing_ok=True)
+    duplicated = Project(
+        root=root,
+        project_id=new_id,
+        title=source.title,
+        records=copy.deepcopy(source.records),
+        media=dict(source.media),
+    )
+    duplicated.save()
+    return duplicated
+
+
+def delete_project(base_dir: str | Path, project_id: str) -> None:
+    """Remove a project folder and everything in it (records,
+    media, packages): after this the id is gone from
+    :func:`list_projects` and no file is left behind.
+
+    The project must be closed first -- an open ``Project``
+    holds the lifecycle promise that ``save()`` refuses after
+    ``close()``, and on Windows a still-open project.db cannot
+    be deleted (WinError 32). Connections in this module are
+    transient and closed deterministically by every operation,
+    so there is no handle for this function to close: closing
+    is the caller's job (the shell refuses to delete the project
+    it currently has open). A missing project is refused in
+    plain words (``ProjectError``), never a raw filesystem
+    error."""
+    _check_project_id(project_id)
+    root = Path(base_dir) / project_id
+    if not root.is_dir():
+        raise ProjectError(f"no such project: {project_id}")
+    try:
+        shutil.rmtree(root)
+    except OSError as exc:
+        raise ProjectError(
+            f"project could not be deleted: {project_id} ({exc})"
+        ) from None
 
 
 def list_projects(base_dir: str | Path) -> list[str]:

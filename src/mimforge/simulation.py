@@ -64,6 +64,29 @@ class SimResult:
             for t, (x, y) in zip(self.times_s, self.track_xy)
         ]
 
+    @property
+    def cause_effect(self) -> dict:
+        """The simulated causal chain: releasing the load is
+        the cause, the swing that follows is the effect. The
+        period is the simulation's own measured outcome, never
+        a value taken from the video -- the chain is what the
+        3D demo shows, in the same order the video shows it:
+        release first, swing after."""
+        return {
+            "cause": (
+                f"Release the load from {self.release_deg:g}°"
+            ),
+            "effect": (
+                "The load swings with period "
+                f"{self.period_s:.2f} s"
+            ),
+            "source": "simulated",
+            "evidence": (
+                f"{self.engine} simulation, suspension "
+                f"{self.length_m:.3f} m"
+            ),
+        }
+
 
 def build_model_xml(
     params: GantryParameters,

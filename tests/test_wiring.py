@@ -56,6 +56,10 @@ def test_diagram_covers_the_whole_electrical_system():
         "spool",
         "release",
         "sensor",
+        "robot_battery",
+        "robot_controller",
+        "robot_actuators",
+        "robot_chest",
     }
 
 
@@ -208,6 +212,8 @@ def test_titration_wiring_shows_the_burette_not_a_spool():
     assert _roles(diagram) == {
         "power_inlet", "psu", "estop", "limits", "controller",
         "carriage", "burette_gate", "endpoint_camera", "swirl_station",
+        "robot_battery", "robot_controller", "robot_actuators",
+        "robot_chest",
     }
     for run in diagram.runs:
         assert run.from_role in _roles(diagram)
@@ -241,9 +247,11 @@ def test_spool_machine_keeps_the_spool_set():
     assert _roles(diagram) == {
         "power_inlet", "psu", "estop", "limits", "controller",
         "carriage", "spool", "release", "sensor",
+        "robot_battery", "robot_controller", "robot_actuators",
+        "robot_chest",
     }
-    assert len(diagram.nodes) == 9
-    assert len(diagram.runs) == 9
+    assert len(diagram.nodes) == 13
+    assert len(diagram.runs) == 14
 
 
 def test_practical_wiring_svg_is_self_contained():
@@ -283,6 +291,8 @@ def test_density_wiring_shows_lowering_balance_and_camera():
         "power_inlet", "psu", "estop", "limits", "controller",
         "carriage", "lowering_carriage", "balance_reader",
         "camera",
+        "robot_battery", "robot_controller", "robot_actuators",
+        "robot_chest",
     }
     labels = " | ".join(_labels(diagram))
     assert "LOWERING CARRIAGE" in labels
@@ -300,6 +310,8 @@ def test_optics_wiring_shows_pin_carriage_and_overhead_camera():
     assert _roles(diagram) == {
         "power_inlet", "psu", "estop", "limits", "controller",
         "carriage", "pin_placement_carriage", "overhead_camera",
+        "robot_battery", "robot_controller", "robot_actuators",
+        "robot_chest",
     }
     labels = " | ".join(_labels(diagram))
     assert "PIN-PLACEMENT CARRIAGE" in labels
@@ -400,3 +412,142 @@ def test_density_optics_generated_panel_kinds():
         _assert_inside_and_disjoint(
             build_panel_layout(load_template_data(name))
         )
+
+
+# ------------------------------------- robot band + labels (Fix B)
+
+
+def test_robot_band_wires_battery_controller_servos_and_chest():
+    # The robot's own wiring is a band below the bench
+    # schematic, on every diagram: battery -> on-board
+    # controller -> servos + chest panel, charged from the
+    # bench supply, and the E-stop breaks the servo enable.
+    diagram = _diagram()
+    band = {node.role: node for node in diagram.nodes}
+    assert band["robot_battery"].label == "ROBOT BATTERY"
+    assert band["robot_controller"].label == "ROBOT CONTROLLER"
+    assert band["robot_actuators"].label == "ARM + DRIVE SERVOS"
+    assert band["robot_chest"].label == "CHEST PANEL"
+    assert all(node.y >= 70.0 for role, node in band.items()
+               if role.startswith("robot_"))
+    runs = {
+        (run.from_role, run.to_role): run for run in diagram.runs
+    }
+    assert ("psu", "robot_battery") in runs
+    assert ("robot_battery", "robot_controller") in runs
+    assert runs[("estop", "robot_controller")].kind == "safety"
+    assert ("robot_controller", "robot_actuators") in runs
+    assert ("robot_controller", "robot_chest") in runs
+    # The battery detail names the tier's own robot BOM line.
+    assert "12 V 7 Ah" in band["robot_battery"].detail
+    # The stabiliser pads carry no wiring and get no node.
+    assert not any("pad" in role for role in band)
+
+
+def test_robot_band_bom_names_follow_the_tier():
+    # A BOM built with the robot names the tier's own robot
+    # BOM line; a gantry-only BOM keeps the design's plain
+    # words. (Robot assembly names do not vary by tier the
+    # way gantry lines do -- only their prices do -- so the
+    # check is the line name, not a tier difference.)
+    from mimforge.bom import generate_bom_for_template
+
+    data = load_template_data("density")
+    ids = _build_gantry(
+        PARAMS, end_effector="clamp",
+        include_suspended_load=False,
+    ).part_ids
+    bom = generate_bom_for_template(
+        DB, "prototype", ids, data, include_robot=True
+    )
+    diagram = build_wiring_diagram(
+        PARAMS, bom, db=DB, template_data=data,
+        end_effector="clamp",
+    )
+    assert diagram.node("robot_battery").detail == (
+        "Robot battery — 12 V 7 Ah sealed lead-acid"
+    )
+    assert diagram.node("robot_actuators").detail == (
+        "Robot actuators — four joint servos, two drive motors"
+    )
+    gantry_only = _diagram("prototype")
+    assert gantry_only.node("robot_battery").detail == (
+        "12 V 7 Ah sealed lead-acid"
+    )
+
+
+def test_wiring_svg_draws_the_robot_band_and_keeps_full_details():
+    svg = wiring_svg(_diagram())
+    assert "ROBOT — ON-BOARD WIRING" in svg
+    assert "ROBOT BATTERY" in svg
+    assert "ARM + DRIVE SERVOS" in svg
+    # The canvas grew past the old fixed 70 units: the SVG
+    # height covers the band (88 units) plus the notes.
+    height = float(svg.split('height="')[1].split('"')[0])
+    assert height > 88.0 * 920.0 / 100.0
+    # A truncated detail's full text survives in the notes
+    # under the drawing.
+    assert "current-limited, short-circuit cut-off" in svg
+
+
+def test_wiring_run_labels_are_short():
+    diagram = _diagram()
+    for run in diagram.runs:
+        assert len(run.label) <= 20, run.label
+
+
+def test_panel_selector_lists_real_options_and_default():
+    layout = build_panel_layout(load_template_data("density"))
+    selector = next(
+        c for c in layout.controls if c.kind == "selector"
+    )
+    assert selector.options == (
+        "S1", "S2", "S3 (slotted mass)", "S4", "S5"
+    )
+    svg = panel_svg(layout)
+    assert "[S1]" in svg
+    assert "S5" in svg
+
+
+def test_panel_readout_shows_sample_value_with_unit():
+    density = build_panel_layout(load_template_data("density"))
+    reading = next(
+        c for c in density.controls if c.label == "BALANCE READING"
+    )
+    assert reading.detail == "2.6 N"
+    hooke = build_panel_layout(load_template_data("hooke"))
+    extension = next(
+        c for c in hooke.controls if c.label == "EXTENSION READING"
+    )
+    assert extension.detail == "3.9 cm"
+    pendulum = build_panel_layout(load_template_data("pendulum"))
+    live = next(
+        c for c in pendulum.controls if c.kind == "readout"
+    )
+    assert live.detail == "Count: 0 · Time: 0.0 s"
+
+
+def test_panel_table_carries_headers_and_sample_rows():
+    layout = build_panel_layout(load_template_data("optics"))
+    table = next(c for c in layout.controls if c.kind == "table")
+    assert "angle of incidence i" in table.options
+    assert "angle of refraction r" in table.options
+    assert "20" in table.detail and "13" in table.detail
+    svg = panel_svg(layout)
+    assert "angle of incidence i" in svg
+    assert "polyline" in svg  # the graph plots i against r
+
+
+def test_panel_graph_plots_numeric_columns_only():
+    density = build_panel_layout(load_template_data("density"))
+    graph = next(c for c in density.controls if c.kind == "graph")
+    # Density's first column is the solid name, not numeric:
+    # axes are drawn, no line is invented.
+    assert graph.detail == "solid · weight in air, W_a"
+    assert graph.points == ()
+    optics = build_panel_layout(load_template_data("optics"))
+    graph = next(c for c in optics.controls if c.kind == "graph")
+    assert graph.detail == "angle of incidence i · angle of refraction r"
+    assert len(graph.points) >= 2
+    assert all(0.0 <= x <= 1.0 and 0.0 <= y <= 1.0
+               for x, y in graph.points)

@@ -298,6 +298,38 @@ def generate_qnx_control_package(
     params = qnx_safety_parameters(limits, heartbeat_interval_ms)
     practical = (template or {}).get("practical", {}) or {}
     title = str(practical.get("title", "Untitled practical"))
+    # The timing controller is per-practical: only the
+    # pendulum counts cycles (20 cycles, 2 optical-gate edges
+    # per cycle, the simulated-gate timing test). Every other
+    # practical omits cycle counting entirely and says so in
+    # the configuration -- a titration, density or optics
+    # package must never carry the pendulum's 20-cycle values.
+    from .blueprint3d import practical_key_for_template
+
+    practical_key = practical_key_for_template(template)
+    if practical_key == "pendulum":
+        timing_controller = {
+            "target_cycles": 20,
+            "edges_per_cycle": 2,
+            "min_edge_interval_ns": 100000000,
+            "watchdog_timeout_ns": 5000000000,
+            "kick_deadline_ns": 500000000,
+            "control_loop_period_ns": 1000000,
+            "control_loop_deadline_ns": 2000000,
+        }
+    else:
+        timing_controller = {
+            "note": (
+                "No cycle counting for this practical: it has "
+                "no repeated-cycle measurement. target_cycles "
+                "and edges_per_cycle are omitted deliberately -- "
+                "the pendulum's 20 cycles / 2 edges per cycle "
+                "belong to the pendulum's optical-gate timing "
+                "alone and are not copied here."
+            ),
+            "control_loop_period_ns": 1000000,
+            "control_loop_deadline_ns": 2000000,
+        }
 
     def dump(payload) -> str:
         return _json.dumps(payload, indent=2, sort_keys=True) + "\n"
@@ -316,15 +348,7 @@ def generate_qnx_control_package(
         "device_path": "/dev/mimforge",
         "heartbeat_interval_ms": params["heartbeat_interval_ms"],
         "speed_cap_um_s": params["speed_cap_um_s"],
-        "timing_controller": {
-            "target_cycles": 20,
-            "edges_per_cycle": 2,
-            "min_edge_interval_ns": 100000000,
-            "watchdog_timeout_ns": 5000000000,
-            "kick_deadline_ns": 500000000,
-            "control_loop_period_ns": 1000000,
-            "control_loop_deadline_ns": 2000000,
-        },
+        "timing_controller": timing_controller,
         "priorities_sched_fifo": priorities,
         "verification_status": "host-verified; on-target QEMU "
         "evidence pending the QNX SDP 8.0 session",
@@ -402,14 +426,28 @@ def generate_qnx_control_package(
             "— this produces mimforge_controller_qnx (standalone "
             "first-phase demo), mimforge_safety_monitor_qnx and "
             "mimforge_machine_controller_qnx.",
-            "4. Boot the QNX 8.0 x86_64 image under QEMU, transfer "
-            "the binaries, start the safety authority first, then "
-            "the machine: `./mimforge_safety_monitor_qnx` and "
-            "`./mimforge_machine_controller_qnx 2.0` (the argument "
-            "is the period in seconds for the simulated-gate "
-            "timing test; the run times 20 cycles under the "
-            "monitor's supervision and prints the timing log plus "
-            "control-loop deadline/jitter evidence).",
+            (
+                "4. Boot the QNX 8.0 x86_64 image under QEMU, transfer "
+                "the binaries, start the safety authority first, then "
+                "the machine: `./mimforge_safety_monitor_qnx` and "
+                "`./mimforge_machine_controller_qnx 2.0` (the argument "
+                "is the period in seconds for the simulated-gate "
+                "timing test; the run times 20 cycles under the "
+                "monitor's supervision and prints the timing log plus "
+                "control-loop deadline/jitter evidence)."
+                if practical_key == "pendulum"
+                else "4. Boot the QNX 8.0 x86_64 image under QEMU, "
+                "transfer the binaries, start the safety authority "
+                "first, then the machine: "
+                "`./mimforge_safety_monitor_qnx` and "
+                "`./mimforge_machine_controller_qnx` (no period "
+                "argument: this practical has no cycle counting, so "
+                "there is no simulated-gate timing test to run -- the "
+                "20-cycle / 2.0 s invocation belongs to the pendulum "
+                "alone. The controller runs this practical's motion "
+                "under the monitor's supervision and prints the "
+                "control-loop deadline/jitter evidence)."
+            ),
             "5. Host build and tests (no SDP needed): `make test` "
             "in qnx/ — 220 checks, 0 failures (93 timing + 127 "
             "safety), host-verified.",

@@ -55,8 +55,8 @@ class AuthoringPanel(QWidget):
     #: the current video. Nothing is sent before this signal.
     assisted_requested = Signal()
 
-    #: Emitted when the teacher asks Muse to build from the
-    #: imported video: the sampled frames go to the Muse
+    #: Emitted when the teacher asks to build from the
+    #: imported video: the sampled frames go to the online
     #: stations, a known practical is applied at HIGH confidence
     #: or a generated practical is built for teacher
     #: confirmation. Nothing is sent before this signal. (In a
@@ -137,7 +137,7 @@ class AuthoringPanel(QWidget):
         layout.addLayout(import_row)
 
         assisted_row = QHBoxLayout()
-        self.assisted_button = QPushButton("ASK CLAUDE TO ANALYSE THIS VIDEO")
+        self.assisted_button = QPushButton("ANALYSE THIS VIDEO")
         self.assisted_button.setFont(mono_font(10, bold=True))
         self.assisted_button.clicked.connect(self.assisted_requested.emit)
         assisted_row.addWidget(self.assisted_button)
@@ -155,7 +155,7 @@ class AuthoringPanel(QWidget):
 
         muse_row = QHBoxLayout()
         self.muse_analysis_button = QPushButton(
-            "ASK MUSE TO BUILD FROM THIS VIDEO"
+            "BUILD FROM THIS VIDEO"
         )
         self.muse_analysis_button.setFont(mono_font(10, bold=True))
         self.muse_analysis_button.clicked.connect(
@@ -164,9 +164,9 @@ class AuthoringPanel(QWidget):
         muse_row.addWidget(self.muse_analysis_button)
         self.muse_analysis_note_label = QLabel(
             "FRAMES FROM THIS VIDEO WILL BE SENT FOR ONLINE "
-            "ANALYSIS IF YOU ASK. MUSE IDENTIFIES A KNOWN "
-            "PRACTICAL, OR BUILDS A GENERATED ONE FOR THE "
-            "TEACHER TO CONFIRM."
+            "ANALYSIS IF YOU ASK. THE VIDEO ANALYSIS IDENTIFIES "
+            "A KNOWN PRACTICAL, OR BUILDS A GENERATED ONE FOR "
+            "THE TEACHER TO CONFIRM."
         )
         self.muse_analysis_note_label.setFont(mono_font(9))
         self.muse_analysis_note_label.setStyleSheet(f"color: {MUTED};")
@@ -305,7 +305,7 @@ class AuthoringPanel(QWidget):
             )
         else:
             self.voice_label.setText(
-                "VOICE: NONE — THE APP'S AI VOICE WILL READ THIS STEP "
+                "VOICE: NONE — THE APP VOICE WILL READ THIS STEP "
                 "WHEN THE LESSON IS BUILT"
             )
 

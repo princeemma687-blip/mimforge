@@ -306,7 +306,7 @@ def test_assisted_click_unconfigured_says_not_set_up(app, tmp_path):
     assert not window.author_panel.assisted_button.isHidden()
     window.author_panel.assisted_button.click()
     assert window.author_panel.import_status_label.text() == (
-        "CLAUDE ANALYSIS: NOT SET UP — THE LOCAL RESULT STANDS"
+        "ASSISTED ANALYSIS: NOT SET UP — THE LOCAL RESULT STANDS"
     )
 
 

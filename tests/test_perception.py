@@ -207,3 +207,81 @@ def test_split_period_estimates_rejects_no_intervals():
 
     with pytest.raises(ValueError):
         split_period_estimates(np.array([]))
+
+
+# ------------------------------------------------- frame motion signature
+
+
+def _write_video(path, frames, fps=30.0):
+    """Write ``frames`` (BGR uint8 arrays) to ``path`` as mp4."""
+    import cv2
+
+    height, width = frames[0].shape[:2]
+    writer = cv2.VideoWriter(
+        str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
+    )
+    for frame in frames:
+        writer.write(frame)
+    writer.release()
+
+
+def test_frame_signature_static_video_is_static(tmp_path):
+    """Identical frames: the difference series is flat, so the
+    signature is "static" -- never a period, never "none"."""
+    import numpy as np
+
+    from mimforge.perception import frame_motion_signature
+
+    frame = np.full((90, 160, 3), 128, dtype=np.uint8)
+    path = tmp_path / "static.mp4"
+    _write_video(path, [frame] * 60)
+    signature = frame_motion_signature(path)
+    assert signature["motion"] == "static"
+    assert signature["samples"] >= 9
+
+
+def test_frame_signature_periodic_video_is_periodic(tmp_path):
+    """A dot swinging sinusoidally (true period 2.0 s): the
+    difference series repeats, so the signature is "periodic".
+    The reported peak lag is the DIFFERENCE period (half the
+    true period) and is never presented as a measurement -- the
+    signature carries only the label."""
+    import numpy as np
+
+    from mimforge.perception import frame_motion_signature
+
+    frames = []
+    for i in range(180):  # 6 s at 30 fps
+        frame = np.zeros((90, 160, 3), dtype=np.uint8)
+        x = int(80 + 50 * np.sin(2 * np.pi * i / 60.0))
+        frame[40:50, x - 5 : x + 5] = 255
+        frames.append(frame)
+    path = tmp_path / "periodic.mp4"
+    _write_video(path, frames)
+    signature = frame_motion_signature(path)
+    assert signature["motion"] == "periodic"
+    assert signature["peak"] is not None
+    assert signature["peak"] >= 0.65
+    assert signature["repeat"] is not None
+    assert signature["repeat"] >= 0.30
+
+
+def test_frame_signature_proof_pendulum_is_periodic():
+    """The proof pendulum clip (true period 1.90 s) reads
+    periodic from frame differences alone -- no tracker, no
+    SAM, no colour prompt needed for the third signal."""
+    from mimforge.perception import frame_motion_signature
+
+    signature = frame_motion_signature(VIDEOS / "demo_L090cm.mp4")
+    assert signature["motion"] == "periodic"
+    assert signature["peak"] == pytest.approx(0.845, abs=0.05)
+    assert signature["peak_lag_s"] == pytest.approx(1.0, abs=0.15)
+
+
+def test_frame_signature_missing_file_is_none():
+    """An unreadable video is "none", never an exception."""
+    from mimforge.perception import frame_motion_signature
+
+    signature = frame_motion_signature(VIDEOS / "no-such-clip.mp4")
+    assert signature["motion"] == "none"
+    assert signature["samples"] == 0

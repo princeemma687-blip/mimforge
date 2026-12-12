@@ -35,7 +35,6 @@ import re
 
 from .blueprint3d import (
     inspector_compute,
-    inspector_spec_for_template,
     practical_key_for_template,
 )
 
@@ -699,20 +698,201 @@ def _optics(template_data: dict) -> dict:
     }
 
 
+def _numeric_options(axis: dict) -> list[float]:
+    """The numeric settings one variation axis offers, from
+    its stated values / values_seen / options or its stated
+    range. Empty when the axis states no numbers -- none are
+    invented. Unlike the inspector panel, there is NO cap on
+    how many axes or values are shown: every recovered value
+    appears (a range stepped finely is bounded at 64 settings
+    so a runaway step cannot flood the section)."""
+    for field in ("values", "values_seen", "options"):
+        raw = axis.get(field)
+        if isinstance(raw, (list, tuple)):
+            values = []
+            for item in raw:
+                if _is_number(item) and float(item) not in values:
+                    values.append(float(item))
+            if values:
+                return values
+    low = high = step = None
+    raw_range = axis.get("range")
+    if isinstance(raw_range, (list, tuple)) and len(raw_range) >= 2:
+        if _is_number(raw_range[0]) and _is_number(raw_range[1]):
+            low, high = float(raw_range[0]), float(raw_range[1])
+            if len(raw_range) >= 3 and _is_number(raw_range[2]):
+                step = float(raw_range[2])
+    elif isinstance(raw_range, dict):
+        if _is_number(raw_range.get("min")) and _is_number(
+            raw_range.get("max")
+        ):
+            low = float(raw_range["min"])
+            high = float(raw_range["max"])
+            if _is_number(raw_range.get("step")):
+                step = float(raw_range.get("step"))
+    if low is None and _is_number(axis.get("min")) and _is_number(
+        axis.get("max")
+    ):
+        low, high = float(axis["min"]), float(axis["max"])
+        if _is_number(axis.get("step")):
+            step = float(axis["step"])
+    if low is None or high is None or high < low:
+        return []
+    if high == low:
+        return [low]
+    if step and step > 0:
+        values = []
+        value = low
+        while value <= high + 1e-9 and len(values) < 64:
+            values.append(round(value, 6))
+            value += step
+        if values and values[-1] != high:
+            values.append(high)
+        return values
+    return [
+        round(low + (high - low) * index / 4.0, 6)
+        for index in range(5)
+    ]
+
+
+def _is_number(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _normalised_name(name: str) -> str:
+    return " ".join(str(name or "").strip().lower().split())
+
+
+def _generated_axis_controls(template_data: dict) -> list[dict]:
+    """Every numeric variation axis the generated practical's
+    own data states, as inspector-style controls -- ALL of
+    them, in the template's order, with every recovered value
+    as a setting. The inspector panel caps its controls (a
+    machine-panel limit, out of this module's scope); this
+    section is the teacher-facing record, so it does not
+    inherit that cap: a dropped axis here is a variation the
+    video named that the teacher never sees. Axes with
+    values come first from the stated variation axes, then
+    topped up from the recovered readings' columns, so a
+    recovered axis that was never declared as one (a
+    magnification range, a column of counts) still appears."""
+    metadata = template_data.get("generated_practical") or {}
+    axes = []
+    for source in (
+        metadata.get("variation_axes")
+        if isinstance(metadata, dict) else None,
+        template_data.get("variation_axes"),
+    ):
+        if isinstance(source, (list, tuple)) and source:
+            axes = [a for a in source if isinstance(a, dict)]
+            break
+    controls = []
+    covered = set()
+    for axis in axes:
+        name = str(
+            axis.get("name") or axis.get("axis")
+            or axis.get("parameter") or ""
+        ).strip()
+        values = _numeric_options(axis)
+        if not name or not values:
+            continue
+        unit = str(axis.get("unit", "") or "").strip()
+        machine_only = axis.get("source") == "machine_only"
+        suffix = (
+            " (machine-only)" if machine_only
+            else " (teacher to confirm)"
+        )
+        default = axis.get("value", axis.get("default"))
+        default_value = (
+            float(default)
+            if _is_number(default) and float(default) in values
+            else values[len(values) // 2]
+            if len(values) > 2 and axis.get("range") is not None
+            else values[0]
+        )
+        controls.append({
+            "id": f"sel-axis-{len(controls)}",
+            "label": name + suffix,
+            "options": [
+                {
+                    "value": str(v),
+                    "label": f"{v:g} {unit}".strip(),
+                }
+                for v in values
+            ],
+            "default": str(default_value),
+        })
+        covered.add(_normalised_name(name))
+    spec = template_data.get("observation_spec") or {}
+    columns = [
+        c for c in (spec.get("columns") or [])
+        if isinstance(c, dict)
+    ]
+    rows = [
+        r for r in (spec.get("rows") or [])
+        if isinstance(r, dict)
+    ]
+    for column in columns:
+        key = column.get("key")
+        label = str(column.get("label", key or "")).strip()
+        if not key or not label:
+            continue
+        if _normalised_name(label) in covered or (
+            _normalised_name(key) in covered
+        ):
+            continue
+        values = []
+        for row in rows:
+            if _is_number(row.get(key)) and float(
+                row[key]
+            ) not in values:
+                values.append(float(row[key]))
+        if not values:
+            continue
+        unit = str(column.get("unit", "") or "").strip()
+        controls.append({
+            "id": f"sel-axis-{len(controls)}",
+            "label": (
+                f"{label} (recovered values — "
+                "teacher to confirm)"
+            ),
+            "options": [
+                {
+                    "value": str(v),
+                    "label": f"{v:g} {unit}".strip(),
+                }
+                for v in values
+            ],
+            "default": str(values[0]),
+        })
+        covered.add(_normalised_name(label))
+    return controls
+
+
 def _generated(template_data: dict) -> dict:
     """Variations for a generated practical: the axis settings
     its own data states (one axis varied at a time from the
     inspector defaults), or -- when no numeric axis was
     recovered -- the machine-only repeat/carriage plan. Every
     row is an inspector_compute call, and no row states a
-    practical result, because none was recovered."""
-    spec = inspector_spec_for_template(template_data)
-    controls = spec["controls"] if spec else []
-    defaults = {c["id"]: c["default"] for c in controls}
-    labels = {c["id"]: c["label"] for c in controls}
-    axis_controls = [
-        c for c in controls if c["id"].startswith("sel-axis-")
-    ]
+    practical result, because none was recovered. ALL
+    recovered axes appear here (see
+    :func:`_generated_axis_controls`): no axis and no
+    recovered reading is silently truncated to a first few."""
+    step_count = len([
+        s for s in (template_data.get("steps") or [])
+        if isinstance(s, dict)
+    ]) or 1
+    axis_controls = _generated_axis_controls(template_data)
+    defaults = {c["id"]: c["default"] for c in axis_controls}
+    defaults.setdefault("sel-repeat", "1")
+    defaults.setdefault("sel-speed", "100")
+    defaults.setdefault("sel-step-count", str(step_count))
+    labels = {c["id"]: c["label"] for c in axis_controls}
     columns = [
         "Variation",
         "Setting",
@@ -743,13 +923,14 @@ def _generated(template_data: dict) -> dict:
                     "worked": False,
                 })
         notes = [
-            "The settings above are the numeric variation "
-            "axes / recovered quantity values the generated "
-            "practical's own data states, varied one at a "
-            "time from the inspector defaults. They are "
-            "settings for a teacher to confirm, not results: "
-            "no worked result was recovered from the video, "
-            "and none is stated here.",
+            "The settings above are every numeric variation "
+            "axis / recovered quantity value the generated "
+            "practical's own data states -- all of them, not "
+            "the first few -- varied one at a time from the "
+            "inspector defaults. They are settings for a "
+            "teacher to confirm, not results: no worked result "
+            "was recovered from the video, and none is stated "
+            "here.",
             "The cycle estimate is machine-only: generated "
             "steps × repeat count × a nominal 200 mm of "
             "carriage travel per step, at the stated speed "
@@ -800,6 +981,38 @@ def _generated(template_data: dict) -> dict:
             "machine; it predicts nothing about the "
             "practical.",
         ]
+        # Valueless explicit axes are named here, not silently
+        # dropped: the video named these variations, but no
+        # range was recovered for them, so no inspector control
+        # could be built -- a teacher sets the values. (The
+        # axes themselves carry the same note in the generated
+        # metadata; this note is the teacher-visible copy, in
+        # the section the teacher actually reads.)
+        named = []
+        generated = template_data.get("generated_practical") or {}
+        for axis in generated.get("variation_axes") or []:
+            if not isinstance(axis, dict):
+                continue
+            if axis.get("source") != "explicit_from_video_analysis":
+                continue
+            if any(
+                axis.get(field_name)
+                for field_name in (
+                    "values", "values_seen", "options", "range"
+                )
+            ):
+                continue
+            name = str(axis.get("name") or "").strip()
+            if name and name not in named:
+                named.append(name)
+        if named:
+            notes.append(
+                "The video also named these variation axes, but "
+                "no range was recovered for them, so no setting "
+                "is stated here — teacher to set the values: "
+                + "; ".join(named)
+                + "."
+            )
         intro = (
             "No practical variation was recovered from the "
             "video, so this section states the machine-only "
