@@ -277,9 +277,29 @@ for this wave is recorded in `docs/SCOPE_FREEZE.md` with
 Prince's confirmation still pending. QNX is unchanged:
 host-verified, on-target pending.
 
+**Every video gets an answer (2026-12-12, done).** A
+correction loop checks the app's draft against the video
+evidence before building — corrections must cite evidence
+the app can re-check, and unsupported ones are dropped and
+named. Every from-video path returns a structured answer: a
+blueprint when a task is discernible, otherwise a specific
+cannot-identify statement naming what is missing — never a
+bare error. What the evidence cannot identify may be
+proposed as a fit; a fit enters the design only with the
+teacher's approval first, is labelled "FITTED — TEACHER
+APPROVED" everywhere it appears, and is never presented as
+recovered; every generated blueprint lists what was
+recovered, what was fitted with approval, and what could
+not be identified. Final live verification: 12/12 videos
+answered, 0 fails, 0 bare errors; full suite 1,563 passed,
+0 failed; Worker suite 81/81; QNX host suite 220/220. The
+`mimforge-ai` Worker build carrying the correction loop and
+fit proposals is deployed and live.
+
 Next: Phase 5 unblocks on Prince's sign-in (SDP install → `qcc`
-compile → QEMU run → timing log), then the Windows installer
-test + demo-video recording on his laptop, then submission
+compile → QEMU run → timing log), then a fresh Windows
+installer build of the final code, the installer test +
+demo-video recording on his laptop, then submission
 (Prince registers from 10 Dec; internal submit-by 14 Dec).
 The test suite is the acceptance gate for every phase: `pytest`.
 

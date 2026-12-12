@@ -4,14 +4,19 @@
 
 **Status: DRAFT — do not submit yet.** The app build and the full
 QNX control system are complete and host-verified (220 host
-checks, 0 failures; 1,276 of 1,284 tests passing, 2026-12-11).
-The `mimforge-ai` Worker is deployed and live (health check
-200; secret set by Prince himself, 2026-12-05; rich
-analyse-video schema deployed 2026-12-08), and the Muse
-stations have been exercised live against it. Two items remain
-before submission: (1) the QNX SDP 8.0 install + first `qcc`
-cross-build + QEMU run (needs Prince's one-time myQNX
-sign-in — the on-target evidence step, pending), and (2) the
+checks, 0 failures; full app suite 1,563 passed, 0 failed,
+2026-12-12, re-gated from a clean state). The `mimforge-ai`
+Worker is deployed and live (health check 200; secret set by
+Prince himself, 2026-12-05; correction-loop and
+permission-fitted-items build deployed 2026-12-12), and the
+Muse stations have been exercised live against it: the final
+live verification answered 12/12 videos with 0 fails and 0
+bare errors. Three items remain before submission: (1) the
+QNX SDP 8.0 install + first `qcc` cross-build + QEMU run
+(needs Prince's one-time myQNX sign-in — the on-target
+evidence step, pending), (2) a fresh Windows installer build
+of the final code (the latest CI artifact predates the
+2026-12-11/12 waves; one "Run workflow" tap), and (3) the
 demo video recording (on Prince's Windows laptop, script in
 `docs/DEMO_VIDEO_SCRIPT.md`).
 Prince registers and submits himself from 10 December 2026 (age
@@ -135,6 +140,26 @@ the machine is a teaching machine for school practicals.)
 > apparatus yields no period. Nothing is presented as a
 > measurement that was not measured.
 >
+> **Every video gets an answer:** a correction loop checks
+> the app's draft against the video evidence before building —
+> every correction must cite evidence the app can re-check, and
+> anything unsupported is dropped and named, never silently
+> applied. No demonstration video is met with an error: every
+> from-video path returns a structured answer — a blueprint
+> when a task is discernible from recovered evidence,
+> otherwise a specific cannot-identify statement naming what
+> is missing. What the evidence cannot identify, the app may
+> propose as a fit; a fit enters the design only with the
+> teacher's approval first, is labelled "FITTED — TEACHER
+> APPROVED" everywhere it appears, and is never presented as
+> recovered. Every generated blueprint carries a section
+> listing what was recovered, what was fitted with approval,
+> and what could not be identified. Final live verification
+> (2026-12-12): 12/12 videos answered, 0 fails, 0 bare
+> errors; fits were offered and approved-labelled on four of
+> them, and a presentation-only video correctly answered
+> cannot-identify with no fits invented.
+>
 > **What QNX is for, honestly:** Mimforge Studio designs the
 > machine; QNX runs it. The desktop app is the design studio
 > and operator console; the deterministic, safety-critical
@@ -223,6 +248,10 @@ yet proven on target.
 - [ ] QNX cross-build + QEMU run with measured timing log
       (Phase 5 — needs Prince's myQNX sign-in; then `qnx/` log
       file is linked here)
+- [ ] Fresh Windows installer of the final code (latest CI
+      artifact is 2026-12-08, before the Dec 11–12 waves;
+      Actions → "Build Windows installer" → "Run workflow",
+      then the clean-profile install test on Prince's laptop)
 - [ ] Demo video < 3 min, public YouTube (script ready; record
       on Prince's laptop after the Windows installer test)
 - [x] `mimforge-ai` Worker deployed and live (health 200;
@@ -238,7 +267,10 @@ yet proven on target.
 | Recovered constant, video extraction | 9.796 (−0.14% vs 9.81) | `experiments/pendulum_proof/` |
 | Recovered constant, MuJoCo gantry sim | 9.796 (−0.14%), slope 4.030 | Phase 4, test T4.2 |
 | Real-footage tracker coverage | 100% (600/600 frames, 0 gaps) | `experiments/real_footage_track.py` |
-| Test suite | 1,276 of 1,284 tests passing on the VM (2026-12-11); the 8 failures are all in the Muse video-analysis flow (an unknown video's analysis now scores its library practical HIGH, so the known template is applied instead of the design station building a generated practical) — parked for the coordinator, outside the robot/blueprint wave | `pytest` |
+| Test suite | 1,563 passed, 0 failed (full suite, chunked, clean state, 2026-12-12); Worker suite 81/81; frozen self-test + anti-pendulum scan green | `pytest` |
+| Every-video answer, live | 12/12 videos answered, 0 fails, 0 bare errors (final live verification, 2026-12-12); 4 videos still exhaust the review budget on transport drops and return blueprints from recovered evidence with the exhausted station named | live run report, 2026-12-12 |
+| Permission-fitted items, live | fits offered on 4 videos (s03, s32, s61, s75), approved-labelled "FITTED — TEACHER APPROVED"; a presentation-only video (s06) answered cannot-identify with no fits invented | live run report, 2026-12-12 |
+| Any-video live re-run (44 videos) | 0 perfect / 39 works-with-gaps / 5 fails before the final wave; zero nonsense blueprints; all 37 blueprints then regenerated with validated catalogue designs (37/37 design ok) | live re-run report, 2026-12-12 |
 | Muse-integration stations | 4 (Author video analysis, Design generation, Simulate vary-the-conditions, Playback robot Q&A) | `src/mimforge/muse_stations.py`, Stage 2 |
 | Specification document | mandatory 7-section document, gated at the blueprint export, shipped inside the blueprint document | `src/mimforge/` spec-document tests, Stage 2 |
 | Blueprint document | the app's only end export: one self-contained HTML file — interactive 3D from the design's real dimensions, drawing sheet, panels, wiring, BOM tiers, build steps, specification, QNX system, manifest + task plans, verification results; optional cloud final touches with a figure-flagging changes summary and teacher approve/disapprove | `src/mimforge/blueprint.py`, `blueprint3d.py`, blueprint wave |
