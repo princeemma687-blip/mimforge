@@ -114,8 +114,12 @@ Binding rules, mirroring :mod:`mimforge.checker` and
   the corrected effect replaces the wording-stated clause
   only on those conditions. An uncorrected wording-stated
   outcome still stands as before.
-- Readings: a quantity has a unit, always. A unitless display
-  number is NOT a reading and is dropped. A duplicate value
+- Readings: a quantity has a unit, always -- and a genuine
+  count (organisms per quadrat, a tally) carries the count
+  label as its unit: a count with count context and no
+  physical unit is accepted and labelled ``"count"``, never
+  refused as unitless. A unitless display number with no
+  count context is NOT a reading and is dropped. A duplicate value
   under a second name is dropped; a computed quantity (a mean,
   an average, a named derived quantity) is applied only as a
   derived reading -- labelled derived, never plain -- via the
@@ -144,6 +148,7 @@ import json
 import math
 import re
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -152,13 +157,13 @@ from .assisted_analysis import (
     ACTION_VOCABULARY,
     MAX_SAMPLED_FRAMES,
     MAX_WORKER_ATTEMPTS,
-    RETRY_BACKOFF_S,
     SampledFrame,
     is_retryable_worker_error,
     sample_frames,
 )
 from .checker import WORKER_USER_AGENT, CheckerService
 from .generated_practical import (
+    _name_has_count_context,
     _reading_names_a_quantity,
     _same_quantity,
 )
@@ -167,6 +172,7 @@ __all__ = [
     "ACTION_VOCABULARY",
     "DEFAULT_TIMEOUT_S",
     "REVIEW_CORRECT_ROUTE",
+    "REVIEW_RETRY_BACKOFF_S",
     "CorrectionResult",
     "MuseCorrectionService",
     "ReviewCorrectClient",
@@ -182,9 +188,20 @@ __all__ = [
 REVIEW_CORRECT_ROUTE = "/ai/review-correct"
 
 #: Timeout for the review route (seconds): the Worker budgets
-#: 45 s per provider attempt, and each client-side attempt gets
-#: the full timeout -- the same budget as the stations.
-DEFAULT_TIMEOUT_S = 120.0
+#: 45 s per provider attempt across up to three attempts
+#: (~137 s with its backoffs), so each client-side attempt
+#: gets 150 s -- enough for the Worker to finish its own
+#: retries and return its honest 502 instead of the client
+#: aborting mid-retry and wasting the work (the old 120 s
+#: budget was shorter than the Worker's worst case).
+DEFAULT_TIMEOUT_S = 150.0
+
+#: Seconds slept between review attempts: ~2 s before attempt
+#: 2, ~6 s before attempt 3. Longer than the stations'
+#: backoff because the review route's failures cluster on
+#: provider rate limits and dropped long-wait connections,
+#: neither of which clears in a second (2026-12-12 re-run).
+REVIEW_RETRY_BACKOFF_S: tuple[float, ...] = (2.0, 6.0)
 
 #: At most this many transcript characters travel with a review.
 MAX_TRANSCRIPT_CHARS = 8000
@@ -304,6 +321,64 @@ _NO_UNIT = frozenset(
     {"", "unspecified", "unknown", "none", "n/a", "-"}
 )
 
+#: Filming equipment: gear that records the video rather than
+#: taking part in the practical. A camera tripod standing on
+#: the counter is how the video was shot, not apparatus a
+#: teacher needs (s54, 2026-12-12: the loop affirmed a camera
+#: tripod as candle-making apparatus). A correction naming
+#: filming gear is dropped -- and the entry removed from the
+#: corrected draft -- unless the task itself is filming.
+#: Measurement cameras are exempt: a thermal camera or a
+#: camera obscura IS the apparatus of its practical.
+_FILMING_GEAR_TOKENS: frozenset[str] = frozenset(
+    {"camera", "tripod", "gimbal", "camcorder", "webcam", "filming"}
+)
+_FILMING_GEAR_PHRASES: tuple[str, ...] = (
+    "phone stand",
+    "camera stand",
+    "phone tripod",
+    "video camera",
+)
+_FILMING_EXEMPT_TOKENS: frozenset[str] = frozenset(
+    {"obscura", "thermal", "infrared"}
+)
+#: Words in the draft's task wording (title, sequence, steps)
+#: that make the task itself a filming task. Transcript
+#: meta-mentions ("videos on this channel") do not count:
+#: only what the practical DOES counts.
+_FILMING_TASK_WORDS: frozenset[str] = frozenset(
+    {
+        "film",
+        "filming",
+        "photograph",
+        "photography",
+        "videograph",
+        "videography",
+        "camerawork",
+    }
+)
+
+#: Reason phrases that state the draft is CONTRADICTED by the
+#: evidence -- what an effect or step REMOVAL must cite. A
+#: removal that merely proposes a replacement, or cites a
+#: frame without saying the draft outcome never happens,
+#: removes nothing (s61, 2026-12-12: the loop deleted the
+#: only correct effect on a bare frame citation).
+_CONTRADICTION_MARKERS: tuple[str, ...] = (
+    "contradict",
+    "not visible",
+    "not seen",
+    "never happens",
+    "never occurs",
+    "does not occur",
+    "does not happen",
+    "is not shown",
+    "not shown",
+    "no such",
+    "never appears",
+    "does not appear",
+)
+
 #: The only sources a corrected reading may claim.
 _READING_SOURCES = frozenset({"seen", "heard"})
 
@@ -329,10 +404,24 @@ OFFLINE_REFUSAL_STATUS = (
 )
 
 
-def offline_refusal_status() -> str:
+def offline_refusal_status(missing=None) -> str:
     """The plain status the upload flow shows when the video
-    cannot be read because there is no connection."""
-    return OFFLINE_REFUSAL_STATUS
+    cannot be read because there is no connection. When the
+    specific cannot-identify items are known, they ride on
+    the status: the offline refusal states what could not be
+    identified, never a bare "needs a connection" alone."""
+    items = [
+        str(item).strip()
+        for item in (missing or ())
+        if str(item).strip()
+    ]
+    if not items:
+        return OFFLINE_REFUSAL_STATUS
+    return (
+        OFFLINE_REFUSAL_STATUS
+        + " — WHAT COULD NOT BE IDENTIFIED: "
+        + "; ".join(items)
+    )
 
 
 # ------------------------------------------------------------- helpers
@@ -393,6 +482,182 @@ def _content_tokens(text: str) -> set[str]:
         for word in _TOKEN.findall((text or "").lower())
         if word not in _STOPWORDS and len(word) > 1
     }
+
+
+def _ordered_content_tokens(text: str) -> list[str]:
+    """The content tokens of ``text`` in order (duplicates
+    kept out): the first one is a name's head token, the word
+    that says what the thing is ("nichrome" in "nichrome wire
+    loop on cork holder")."""
+    seen: list[str] = []
+    for word in _TOKEN.findall((text or "").lower()):
+        if word in _STOPWORDS or len(word) <= 1:
+            continue
+        stemmed = _stem(word)
+        if stemmed not in seen:
+            seen.append(stemmed)
+    return seen
+
+
+def _edit_distance(a: str, b: str) -> int:
+    """Levenshtein distance, for transcript mis-hearings: the
+    s12 transcript hears "NICROM" for nichrome, and a strict
+    token match would drop a genuine correction for a
+    transcription slip."""
+    if a == b:
+        return 0
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(
+                min(
+                    previous[j] + 1,
+                    current[j - 1] + 1,
+                    previous[j - 1] + (0 if ca == cb else 1),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _token_matches(token: str, candidates: set[str]) -> bool:
+    """True when ``token`` is evidenced by ``candidates``:
+    an exact stem match, a prefix match (one word is the
+    other's opening, at least four letters -- "shot" for
+    "shots"), or a small edit distance for longer words (a
+    transcript mis-hearing, "nicrom" for "nichrome")."""
+    if token in candidates:
+        return True
+    for candidate in candidates:
+        shorter, longer = sorted((token, candidate), key=len)
+        if len(shorter) >= 4 and longer.startswith(shorter):
+            return True
+        if len(token) >= 5 and len(candidate) >= 5:
+            allowed = 2 if max(len(token), len(candidate)) >= 7 else 1
+            if _edit_distance(token, candidate) <= allowed:
+                return True
+    return False
+
+
+_NUMBER_ONES = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+    "fourteen": 14, "fifteen": 15, "sixteen": 16,
+    "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+_NUMBER_TENS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_NUMBER_FRACTIONS = {
+    "half": 0.5, "quarter": 0.25, "third": 1.0 / 3.0,
+    "eighth": 0.125,
+}
+_DIGIT_NUMBER = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
+
+
+def _transcript_numbers(text: str) -> set[float]:
+    """Every number the transcript states: digits ("100",
+    "3.99", "1,000"), word numbers ("a hundred", "twenty
+    five", "three point five"), and simple fractions
+    ("half", "three quarters"). A corrected reading's value
+    must be one of these, or be evidenced by a frame change
+    for a quantity the draft already measures -- a number
+    stated nowhere is never invented (s62, 2026-12-12: a
+    "10 ft" shooting distance passed validation with no
+    number anywhere in the transcript)."""
+    numbers: set[float] = set()
+    lowered = (text or "").lower()
+    for match in _DIGIT_NUMBER.findall(lowered):
+        try:
+            numbers.add(float(match.replace(",", "")))
+        except ValueError:
+            continue
+    words = _TOKEN.findall(lowered)
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word in _NUMBER_FRACTIONS:
+            numbers.add(_NUMBER_FRACTIONS[word])
+            index += 1
+            continue
+        if word in ("quarters", "thirds", "eighths", "halves"):
+            base = _NUMBER_FRACTIONS[word[:-1]]
+            count = 1
+            if index > 0 and words[index - 1] in _NUMBER_ONES:
+                count = _NUMBER_ONES[words[index - 1]]
+            numbers.add(base * count)
+            index += 1
+            continue
+        value = None
+        consumed = 0
+        if word in _NUMBER_ONES or word in _NUMBER_TENS or word in (
+            "hundred", "thousand",
+        ) or (
+            word in ("a", "an")
+            and index + 1 < len(words)
+            and words[index + 1] in ("hundred", "thousand")
+        ):
+            total = 0
+            current = 0
+            cursor = index
+            while cursor < len(words):
+                token = words[cursor]
+                if token in _NUMBER_ONES:
+                    current += _NUMBER_ONES[token]
+                elif token in _NUMBER_TENS:
+                    current += _NUMBER_TENS[token]
+                elif token == "hundred":
+                    current = (current or 1) * 100
+                elif token == "thousand":
+                    total += (current or 1) * 1000
+                    current = 0
+                elif token in ("a", "an") and cursor == index:
+                    current += 1
+                elif token == "and" and current:
+                    pass
+                else:
+                    break
+                cursor += 1
+            value = float(total + current)
+            consumed = cursor - index
+            # "three point five" -> 3.5
+            if (
+                cursor < len(words)
+                and words[cursor] == "point"
+                and cursor + 1 < len(words)
+                and words[cursor + 1] in _NUMBER_ONES
+            ):
+                fraction = 0.0
+                place = 0.1
+                cursor += 1
+                while cursor < len(words) and words[cursor] in _NUMBER_ONES:
+                    fraction += _NUMBER_ONES[words[cursor]] * place
+                    place /= 10.0
+                    cursor += 1
+                value += fraction
+                consumed = cursor - index
+        if value is not None and consumed:
+            numbers.add(value)
+            index += consumed
+        else:
+            index += 1
+    return numbers
+
+
+def _number_supported(value: float, numbers: set[float]) -> bool:
+    """True when ``value`` is a number the transcript states
+    (fractions compare within a rounding tolerance: a spoken
+    "third" supports 0.33)."""
+    for stated in numbers:
+        if abs(stated - value) <= 1e-9:
+            return True
+        if stated in (0.5, 0.25, 0.125) or abs(stated * 3 - 1.0) < 1e-9:
+            if abs(stated - value) <= 0.005:
+                return True
+    return False
 
 
 def _contains_markup(value) -> bool:
@@ -561,6 +826,18 @@ class _Context:
         self.transcript_text = transcript_text or ""
         self.transcript_tokens = _content_tokens(self.transcript_text)
         self.draft_tokens = _content_tokens(self._draft_text())
+        # The draft's own task wording -- title, sequence, step
+        # titles and details -- WITHOUT apparatus/material
+        # names: a name the draft already lists must never
+        # evidence itself (the s54 camera-tripod bleed passed
+        # exactly that circular check).
+        self.step_tokens = _content_tokens(self._step_text())
+        self.filming_task = bool(
+            self.step_tokens & _FILMING_TASK_WORDS
+        )
+        self.transcript_numbers = _transcript_numbers(
+            self.transcript_text
+        )
         self.original_steps = (
             copy.deepcopy(original_steps)
             if isinstance(original_steps, list)
@@ -583,6 +860,26 @@ class _Context:
         quantities = draft.get("quantities")
         if isinstance(quantities, dict):
             parts.extend(str(name) for name in quantities)
+        return " ".join(parts)
+
+    def _step_text(self) -> str:
+        draft = self.draft
+        parts: list[str] = [
+            str(draft.get("practical_title") or ""),
+            str(draft.get("sequence") or ""),
+        ]
+        for step in self.steps():
+            if isinstance(step, dict):
+                parts.append(str(step.get("title") or ""))
+                parts.append(str(step.get("detail") or ""))
+                parts.append(str(step.get("narration") or ""))
+            elif isinstance(step, str):
+                parts.append(step)
+        quantities = draft.get("quantities")
+        if isinstance(quantities, dict):
+            parts.extend(str(name) for name in quantities)
+        for item in self._named("measured_quantities"):
+            parts.append(str(item.get("name") or ""))
         return " ".join(parts)
 
     def steps(self) -> list:
@@ -700,15 +997,38 @@ def _repeats_step_wording(effect: str, step: dict) -> bool:
     return effect_tokens <= step_tokens
 
 
-def _evidence_for_apparatus(name: str, ctx: _Context, t_seconds) -> bool:
-    """True when the draft carries evidence for a NEW apparatus
-    or material name: its words appear in the transcript, or
-    in the draft's own wording, or the correction points at
-    the frame that shows it with an in-range timestamp."""
+def _is_filming_gear(name: str) -> bool:
+    """True when an apparatus/material name is filming
+    equipment -- gear that records the video, not gear the
+    practical uses. Measurement cameras (thermal, infrared,
+    camera obscura) are exempt: they measure, they do not
+    merely record."""
     tokens = _content_tokens(name)
-    if tokens & ctx.transcript_tokens:
+    if tokens & _FILMING_EXEMPT_TOKENS:
+        return False
+    if tokens & _FILMING_GEAR_TOKENS:
         return True
-    if tokens & ctx.draft_tokens:
+    lowered = _norm_key(name)
+    return any(phrase in lowered for phrase in _FILMING_GEAR_PHRASES)
+
+
+def _evidence_for_apparatus(name: str, ctx: _Context, t_seconds) -> bool:
+    """True when a NEW apparatus or material name is
+    evidenced: the name (or a clear mis-hearing of its head
+    word) appears in the transcript, or the correction
+    points at the frame that shows it with an in-range
+    timestamp. The draft's own apparatus list is never
+    evidence for itself -- the old any-token-overlap check
+    let a name pass on a generic shared word, and on the
+    draft's own listing of the very item under review (s54)."""
+    ordered = _ordered_content_tokens(name)
+    if not ordered:
+        return False
+    if _norm_key(name) and _norm_key(name) in _norm_key(
+        ctx.transcript_text
+    ):
+        return True
+    if _token_matches(ordered[0], ctx.transcript_tokens):
         return True
     if (
         _is_number(t_seconds)
@@ -716,6 +1036,26 @@ def _evidence_for_apparatus(name: str, ctx: _Context, t_seconds) -> bool:
     ):
         return True
     return False
+
+
+def _remove_named(corrected: dict, collection: str, name: str) -> bool:
+    """Remove every entry named ``name`` from ``corrected``'s
+    ``collection`` list. True when something was removed."""
+    items = corrected.get(collection)
+    if not isinstance(items, list):
+        return False
+    kept = [
+        item for item in items
+        if not (
+            isinstance(item, dict)
+            and _norm_key(str(item.get("name") or ""))
+            == _norm_key(name)
+        )
+    ]
+    if len(kept) == len(items):
+        return False
+    corrected[collection] = kept
+    return True
 
 
 def _find_named(items: list[dict], name: str) -> Optional[int]:
@@ -780,6 +1120,11 @@ class ValidationOutcome:
     malformed: bool = False
     blueprint: Optional[dict] = None
     worker_meta: Optional[dict] = None
+    #: Suggested fits for items the evidence cannot identify,
+    #: validated locally (guards passed). A fit is offered to
+    #: the teacher; it is never applied by the review itself.
+    fit_proposals: list = field(default_factory=list)
+    dropped_fits: list = field(default_factory=list)
 
 
 #: Analysis fields the Worker's reply carries at the top level
@@ -832,6 +1177,40 @@ def _change_frame_time(reason: str):
         return float(match.group(1))
     except ValueError:
         return None
+
+
+def _is_removal_change(field: str, raw: dict) -> bool:
+    """True for an effect or step REMOVAL: a
+    ``procedure_steps[i].effect`` change with ``after`` null,
+    or a ``procedure_steps`` change with ``after`` null.
+    Removals are deferred behind every other change and must
+    cite evidence the draft is wrong (see
+    :func:`_removal_cites_contradiction`)."""
+    if raw.get("after") is not None:
+        return False
+    if field == "procedure_steps":
+        return True
+    match = _STEP_FIELD.match(field or "")
+    return bool(match and match.group(2) == "effect")
+
+
+def _removal_cites_contradiction(reason: str, ctx: _Context) -> bool:
+    """True when a removal's reason states the draft outcome
+    is contradicted by the evidence -- a contradiction
+    marker plus a frame timestamp in range or a transcript
+    citation. A bare frame citation ("frame t=12s: person
+    in plank position") proposes; it does not contradict,
+    and it removes nothing (s61)."""
+    lowered = (reason or "").lower()
+    if not any(marker in lowered for marker in _CONTRADICTION_MARKERS):
+        return False
+    t_seconds = _change_frame_time(reason)
+    if (
+        _is_number(t_seconds)
+        and 0.0 <= float(t_seconds) <= ctx.duration_s + _TIME_TOLERANCE_S
+    ):
+        return True
+    return "transcript" in lowered
 
 
 def _change_is_suggestion(reason: str, confidence) -> bool:
@@ -1028,6 +1407,15 @@ def validate_and_apply(
             entry["derived"] = True
         applied.append(entry)
 
+    # Suggested fits: validated against the local draft with
+    # the same guards as corrections. They are offered to the
+    # teacher for approval; the review never applies one.
+    from .video_answer import validate_fit_proposals
+
+    fit_proposals, dropped_fits = validate_fit_proposals(
+        payload.get("fit_proposals"), draft=draft
+    )
+
     readability = analysis.get("readability")
     if isinstance(readability, dict) and readability.get(
         "readable"
@@ -1038,14 +1426,28 @@ def validate_and_apply(
             "the corrected analysis was unreadable -- "
             "the local draft stands",
         )
+        # No fits are invented for a task that is not there:
+        # an unreadable/task-free video gets a cannot-identify
+        # statement, never suggested fits.
+        dropped_fits = dropped_fits + [
+            {
+                "kind": fit.get("kind") or "fit",
+                "detail": fit.get("target") or "",
+                "reason": "no fits are offered for an unreadable video",
+            }
+            for fit in fit_proposals
+        ]
         return ValidationOutcome(
             corrected=corrected,
             applied=applied,
             dropped=dropped,
             blueprint=blueprint,
             worker_meta=worker_meta,
+            fit_proposals=[],
+            dropped_fits=dropped_fits,
         )
 
+    deferred_removals: list = []
     for raw in raw_changes[:MAX_CORRECTIONS]:
         if not isinstance(raw, dict):
             drop("unknown", "", "the change is not an object")
@@ -1106,6 +1508,19 @@ def validate_and_apply(
                 "the change touches a speed or force cap",
             )
             continue
+        if _is_removal_change(field, raw):
+            # Effect and step removals run last: whether a
+            # removal may land depends on whether the same
+            # reply replaces what it removes, and a
+            # replacement later in the list must land first.
+            deferred_removals.append((field, raw))
+            continue
+        _apply_worker_change(
+            field, raw, analysis, blueprint, ctx, corrected,
+            apply, drop,
+        )
+
+    for field, raw in deferred_removals:
         _apply_worker_change(
             field, raw, analysis, blueprint, ctx, corrected,
             apply, drop,
@@ -1117,6 +1532,8 @@ def validate_and_apply(
         dropped=dropped,
         blueprint=blueprint,
         worker_meta=worker_meta,
+        fit_proposals=fit_proposals,
+        dropped_fits=dropped_fits,
     )
 
 
@@ -1163,15 +1580,43 @@ def _apply_worker_change(
                 target_steps = corrected.get("procedure_steps")
                 if not isinstance(target_steps, list):
                     target_steps = corrected.get("steps")
-                if (
-                    isinstance(target_steps, list)
+                target = (
+                    target_steps[index]
+                    if isinstance(target_steps, list)
                     and 0 <= index < len(target_steps)
                     and isinstance(target_steps[index], dict)
+                    else None
+                )
+                if target is not None and target.get(
+                    "review_corrected_effect"
                 ):
-                    target_steps[index].pop("effect", None)
-                    target_steps[index].pop(
-                        "review_corrected_effect", None
+                    # The same reply already replaced this
+                    # effect with a validated corrected one:
+                    # the removal is superseded, and applying
+                    # it would delete the replacement.
+                    drop(
+                        field, "",
+                        "a corrected effect in this reply "
+                        "replaces the draft effect -- the "
+                        "removal is superseded",
                     )
+                    return
+                if not _removal_cites_contradiction(reason, ctx):
+                    # Removing an effect must cite evidence
+                    # the draft effect is wrong (a frame or
+                    # transcript contradiction), not merely
+                    # propose a replacement. A removal that
+                    # leaves the step with no effect and no
+                    # evidenced replacement is dropped (s61).
+                    drop(
+                        field, "",
+                        "removing the effect cites no evidence "
+                        "that the draft effect is wrong",
+                    )
+                    return
+                if target is not None:
+                    target.pop("effect", None)
+                    target.pop("review_corrected_effect", None)
                 apply(
                     "correct_effect",
                     f"removed effect from step {index}",
@@ -1271,6 +1716,19 @@ def _apply_step_list_change(
     after = change.get("after")
     before = change.get("before")
     if after is None:
+        if not _removal_cites_contradiction(
+            str(change.get("reason") or ""), ctx
+        ):
+            # Removing a whole step, like removing an
+            # effect, must cite evidence the step is wrong
+            # (a frame or transcript contradiction), not
+            # merely propose a different procedure.
+            drop(
+                "procedure_steps", str(before or ""),
+                "removing the step cites no evidence that "
+                "the draft step is wrong",
+            )
+            return
         title = str(before or "").strip()
         steps = ctx.steps()
         target_index = None
@@ -1524,6 +1982,8 @@ def _apply_named_change(
             "unit": entry.get("unit"),
             "source": entry.get("source"),
         }
+        if t_seconds is not None:
+            raw["t_seconds"] = t_seconds
         if _is_derived_reading(entry_label, {}):
             raw["derived"] = True
         # ``before`` decides the kind: an addition carries
@@ -1621,6 +2081,16 @@ def _apply_named_change(
                 apply, drop,
             )
         else:
+            if _is_filming_gear(entry_name) and not ctx.filming_task:
+                _remove_named(corrected, "materials", entry_name)
+                drop(
+                    "add_material",
+                    entry_name,
+                    "filming equipment is not a practical "
+                    "material -- it records the video, the task "
+                    "does not use it",
+                )
+                return
             existing = _find_named(
                 ctx._named("materials"), entry_name
             )
@@ -1678,13 +2148,16 @@ def _apply_named_change(
                 "analysis",
             )
             return
+        quantity_raw = {
+            "name": name,
+            "value": entry.get("value"),
+            "unit": entry.get("unit"),
+        }
+        if t_seconds is not None:
+            quantity_raw["t_seconds"] = t_seconds
         _handle_correction(
             "correct_quantity",
-            {
-                "name": name,
-                "value": entry.get("value"),
-                "unit": entry.get("unit"),
-            },
+            quantity_raw,
             ctx, corrected, apply, drop,
         )
         return
@@ -2011,6 +2484,66 @@ def _correct_title(raw, ctx, corrected, apply, drop) -> None:
     apply("correct_title", title)
 
 
+def _quantity_named(label: str, ctx: _Context) -> bool:
+    """True when the draft already treats ``label`` as a
+    quantity it measures: every content word of the label is
+    evidenced by the draft's measured quantities, its
+    quantity names, or its step wording. A frame-cited
+    "seen" value may then stand for that quantity -- the
+    frame evidences the VALUE of a quantity the practical
+    already measures, never a quantity invented whole
+    (s62's "shooting distance": the draft measures no
+    distance, and its steps name no distance either)."""
+    tokens = _ordered_content_tokens(label)
+    if not tokens:
+        return False
+    return all(
+        _token_matches(token, ctx.step_tokens) for token in tokens
+    )
+
+
+def _value_supported(value, source, label, ctx: _Context, t_seconds) -> bool:
+    """True when a corrected reading/quantity value is
+    supported by evidence: the number is stated in the
+    transcript (digits, word numbers, or fractions), or it
+    is a "seen" value for a quantity the draft already
+    measures and the change cites the frame that shows it.
+    Anything else is a number stated nowhere, and the review
+    never invents values."""
+    if _number_supported(float(value), ctx.transcript_numbers):
+        return True
+    if (
+        source == "seen"
+        and _is_number(t_seconds)
+        and 0.0 <= float(t_seconds) <= ctx.duration_s + _TIME_TOLERANCE_S
+        and _quantity_named(label, ctx)
+    ):
+        return True
+    return False
+
+
+def _unsupported_value(kind, label, value, source, raw, ctx, drop) -> bool:
+    """Drop (and return True) when a plain reading/quantity
+    value is stated nowhere: not in the transcript, and not
+    seen on a cited frame for a quantity the draft already
+    measures. A derived reading (a mean, an average) is
+    computed from readings the draft already carries and is
+    labelled derived, never plain -- its value needs no
+    transcript number."""
+    if _is_derived_reading(label, raw):
+        return False
+    if _value_supported(value, source, label, ctx, raw.get("t_seconds")):
+        return False
+    drop(
+        kind,
+        label,
+        "the value is stated nowhere -- not in the "
+        "transcript, and not seen on a cited frame for a "
+        "quantity the draft measures",
+    )
+    return True
+
+
 def _reading_correction(kind, raw, ctx, corrected, apply, drop) -> None:
     label = _clean_text(raw.get("label"), _MAX_NAME_CHARS)
     value = raw.get("value")
@@ -2027,13 +2560,21 @@ def _reading_correction(kind, raw, ctx, corrected, apply, drop) -> None:
         or not unit.strip()
         or unit.strip().lower() in _NO_UNIT
     ):
-        drop(
-            kind,
-            label,
-            "the reading has no unit -- a unitless display "
-            "number is not a reading",
-        )
-        return
+        if _name_has_count_context(label):
+            # A genuine count (organisms per quadrat, a
+            # tally) is a legitimate unitless reading: it is
+            # labelled as a count, never refused for having
+            # no physical unit. A bare display number carries
+            # no count context and is still dropped below.
+            unit = "count"
+        else:
+            drop(
+                kind,
+                label,
+                "the reading has no unit -- a unitless display "
+                "number is not a reading",
+            )
+            return
     unit = unit.strip()[:_MAX_UNIT_CHARS]
     if not isinstance(source, str) or source.strip().lower() not in (
         _READING_SOURCES
@@ -2078,6 +2619,10 @@ def _reading_correction(kind, raw, ctx, corrected, apply, drop) -> None:
             recovered = ctx.recovered_readings()
             recovered_index = _find_reading(recovered, label)
             if recovered_index is not None:
+                if _unsupported_value(
+                    kind, label, value, source, raw, ctx, drop
+                ):
+                    return
                 old = recovered[recovered_index]
                 corrected_entry = dict(entry)
                 if old.get("span"):
@@ -2104,6 +2649,10 @@ def _reading_correction(kind, raw, ctx, corrected, apply, drop) -> None:
                 drop(kind, label, "the reading index is not in the draft")
                 return
             target_index = index
+        if _unsupported_value(
+            kind, label, value, source, raw, ctx, drop
+        ):
+            return
         readings[target_index] = entry
         apply("correct_reading", f"{label} = {float(value):g} {unit}")
         return
@@ -2132,6 +2681,8 @@ def _reading_correction(kind, raw, ctx, corrected, apply, drop) -> None:
                 "another name",
             )
             return
+    if _unsupported_value(kind, label, value, source, raw, ctx, drop):
+        return
     readings.append(entry)
     derived = _is_derived_reading(label, raw)
     if derived:
@@ -2236,6 +2787,20 @@ def _correct_apparatus(raw, ctx, corrected, apply, drop) -> None:
         items = corrected["apparatus"] = []
     items = [item for item in items if isinstance(item, dict)]
     corrected["apparatus"] = items
+    if _is_filming_gear(name) and not ctx.filming_task:
+        # Filming equipment records the video; it is never
+        # practical apparatus unless the task itself is
+        # filming. The correction is dropped and the entry
+        # removed, so bleed the draft already carries does
+        # not survive on the loop's affirmation (s54).
+        _remove_named(corrected, "apparatus", name)
+        drop(
+            "correct_apparatus",
+            name,
+            "filming equipment is not practical apparatus -- "
+            "it records the video, the task does not use it",
+        )
+        return
     existing = _find_named(items, name)
     if existing is None and not _evidence_for_apparatus(
         name, ctx, raw.get("t_seconds")
@@ -2243,8 +2808,8 @@ def _correct_apparatus(raw, ctx, corrected, apply, drop) -> None:
         drop(
             "correct_apparatus",
             name,
-            "no evidence in the transcript, the draft wording, "
-            "or a frame timestamp for this apparatus",
+            "no evidence in the transcript or a frame "
+            "timestamp for this apparatus",
         )
         return
     entry = {
@@ -2268,12 +2833,21 @@ def _add_material(raw, ctx, corrected, apply, drop) -> None:
     if notes is not None and not isinstance(notes, str):
         drop("add_material", name, "the notes are not text")
         return
+    if _is_filming_gear(name) and not ctx.filming_task:
+        _remove_named(corrected, "materials", name)
+        drop(
+            "add_material",
+            name,
+            "filming equipment is not a practical material -- "
+            "it records the video, the task does not use it",
+        )
+        return
     if not _evidence_for_apparatus(name, ctx, raw.get("t_seconds")):
         drop(
             "add_material",
             name,
-            "no evidence in the transcript, the draft wording, "
-            "or a frame timestamp for this material",
+            "no evidence in the transcript or a frame "
+            "timestamp for this material",
         )
         return
     items = corrected.get("materials")
@@ -2340,12 +2914,21 @@ def _correct_quantity(raw, ctx, corrected, apply, drop) -> None:
         or not unit.strip()
         or unit.strip().lower() in _NO_UNIT
     ):
-        drop(
-            "correct_quantity",
-            name,
-            "the quantity has no unit",
-        )
-        return
+        if _name_has_count_context(name):
+            # A count quantity carries the count label as
+            # its unit (see _reading_correction).
+            unit = "count"
+        else:
+            drop(
+                "correct_quantity",
+                name,
+                "the quantity has no unit",
+            )
+            return
+    # Quantities are the practical's named parameters, not
+    # measurements claimed from the video, so they keep the
+    # unit rule only; the stated-number support rule guards
+    # readings, the measurement claims (s62).
     quantities = corrected.get("quantities")
     if not isinstance(quantities, dict):
         quantities = corrected["quantities"] = {}
@@ -2395,6 +2978,28 @@ def _correct_measured_quantity(raw, ctx, corrected, apply, drop) -> None:
         "role": (role or "")[:_MAX_ROLE_CHARS],
     }
     existing = _find_named(items, name)
+    name_tokens = _ordered_content_tokens(name)
+    evidenced = bool(name_tokens) and (
+        _quantity_named(name, ctx)
+        or all(
+            _token_matches(token, ctx.transcript_tokens)
+            for token in name_tokens
+        )
+    )
+    if existing is None and not evidenced:
+        # A NEW measured quantity claims the practical
+        # measures something: every word of its name must be
+        # evidenced by the draft's task wording or the
+        # transcript. A bare frame citation cannot invent a
+        # measured quantity whole (s62's "shooting distance":
+        # no distance is measured or named anywhere).
+        drop(
+            "correct_measured_quantity",
+            name,
+            "no evidence in the transcript or the draft's "
+            "task wording for this measured quantity",
+        )
+        return
     if existing is not None:
         items[existing] = entry
     else:
@@ -2452,6 +3057,21 @@ def _correct_timed_action(raw, ctx, corrected, apply, drop) -> None:
 # ------------------------------------------------------------- transport
 
 
+def _http_failure_detail(status: int) -> str:
+    """The honest ``detail`` for an HTTP failure status: a 404
+    means the deployed Worker predates the route; 401/403 is
+    an authorisation refusal; an exhausted transient status
+    (408/429/5xx) is a service error; any other 4xx is a
+    decided rejection."""
+    if status == 404:
+        return "route_not_deployed"
+    if status in (401, 403):
+        return "not_authorised"
+    if status >= 500 or status in (408, 429):
+        return "service_error"
+    return "rejected"
+
+
 def _post_review(
     url: str,
     payload: dict,
@@ -2465,11 +3085,19 @@ def _post_review(
     honest reason survives: a 404 means the deployed Worker
     predates the route (``route_not_deployed``); a transport
     failure or timeout means the call never arrived
-    (``not_reachable``); an exhausted 5xx is ``service_error``;
-    a 401/403 is ``not_authorised``; an unparsable or error
-    body is ``bad_reply``. Returns ``(body, attempts,
-    detail)``; ``body`` is None for every failure. Never
-    raises."""
+    (``not_reachable``); an exhausted transient HTTP status
+    (408/429/5xx) is ``service_error``; a 401/403 is
+    ``not_authorised``; another 4xx is ``rejected``; an
+    unparsable or error body is ``bad_reply``. Returns
+    ``(body, attempts, detail)``; ``body`` is None for every
+    failure. Never raises.
+
+    Real ``urllib`` raises ``HTTPError`` for error statuses
+    instead of returning them, so the exception branch maps
+    the status to its honest detail too -- the 2026-12-12
+    live re-run recorded every failure as ``not_reachable``
+    because the exception branch never looked at the status,
+    which hid the failure classes from the run record."""
     sleep = sleep or time.sleep
     data = json.dumps(payload).encode("utf-8")
     attempts = 0
@@ -2490,22 +3118,22 @@ def _post_review(
                 is_retryable_worker_error(exc)
                 and attempts < MAX_WORKER_ATTEMPTS
             ):
-                sleep(RETRY_BACKOFF_S[attempts - 1])
+                sleep(REVIEW_RETRY_BACKOFF_S[attempts - 1])
                 continue
+            if isinstance(exc, urllib.error.HTTPError) and isinstance(
+                exc.code, int
+            ):
+                return None, attempts, _http_failure_detail(exc.code)
             return None, attempts, "not_reachable"
-        if isinstance(status, int) and status >= 500:
+        if isinstance(status, int) and (
+            status >= 500 or status in (408, 429)
+        ):
             if attempts < MAX_WORKER_ATTEMPTS:
-                sleep(RETRY_BACKOFF_S[attempts - 1])
+                sleep(REVIEW_RETRY_BACKOFF_S[attempts - 1])
                 continue
             return None, attempts, "service_error"
-        if isinstance(status, int) and status == 404:
-            # The deployed Worker predates the route: honest
-            # unavailable, never a pretend-corrected draft.
-            return None, attempts, "route_not_deployed"
         if isinstance(status, int) and status >= 400:
-            if status in (401, 403):
-                return None, attempts, "not_authorised"
-            return None, attempts, "rejected"
+            return None, attempts, _http_failure_detail(status)
         try:
             body = json.loads(raw.decode("utf-8"))
         except Exception:
@@ -2567,6 +3195,10 @@ class CorrectionResult:
     checked_at: str = ""
     corrected_blueprint: Optional[dict] = None
     worker_meta: Optional[dict] = None
+    #: Suggested fits validated locally, awaiting teacher
+    #: approval. Never applied by the review itself.
+    fit_proposals: list = field(default_factory=list)
+    dropped_fits: list = field(default_factory=list)
 
     def plain(self) -> str:
         """The one-line status, in plain neutral words. No
@@ -2576,6 +3208,13 @@ class CorrectionResult:
             applied_count = len(self.applied)
             dropped_count = len(self.dropped)
             if applied_count == 0 and dropped_count == 0:
+                if self.fit_proposals:
+                    return (
+                        "REVIEW — NOTHING TO CORRECT — "
+                        f"{len(self.fit_proposals)} SUGGESTED "
+                        "FIT(S) AWAIT TEACHER APPROVAL — "
+                        "THE LOCAL DRAFT STANDS"
+                    )
                 return (
                     "REVIEW — NOTHING TO CORRECT — "
                     "THE LOCAL DRAFT STANDS"
@@ -2596,6 +3235,11 @@ class CorrectionResult:
             if dropped_count:
                 line += (
                     f", {dropped_count} DROPPED AS UNSUPPORTED"
+                )
+            if self.fit_proposals:
+                line += (
+                    f"; {len(self.fit_proposals)} SUGGESTED "
+                    "FIT(S) AWAIT TEACHER APPROVAL"
                 )
             return line + "; THE LOCAL DRAFT STANDS"
         if self.status == "not_set_up":
@@ -2650,6 +3294,12 @@ class CorrectionResult:
             ),
             "applied": [dict(entry) for entry in self.applied],
             "dropped": [dict(entry) for entry in self.dropped],
+            "fit_proposals": [
+                dict(entry) for entry in self.fit_proposals
+            ],
+            "dropped_fits": [
+                dict(entry) for entry in self.dropped_fits
+            ],
             "attempts": self.attempts,
             "detail": self.detail,
             "checked_at": self.checked_at,
@@ -2665,9 +3315,11 @@ def correction_alignment_entry(result) -> dict:
 
     ``result`` is a :class:`CorrectionResult` or its
     :meth:`CorrectionResult.to_dict` shape."""
+    fits_offered = 0
     if isinstance(result, CorrectionResult):
         applied = list(result.applied)
         dropped = list(result.dropped)
+        fits_offered = len(result.fit_proposals or [])
     elif isinstance(result, dict):
         applied = result.get("applied") or []
         dropped = result.get("dropped") or []
@@ -2675,6 +3327,8 @@ def correction_alignment_entry(result) -> dict:
             applied = []
         if not isinstance(dropped, list):
             dropped = []
+        fits = result.get("fit_proposals") or []
+        fits_offered = len(fits) if isinstance(fits, list) else 0
     else:
         applied, dropped = [], []
     total = len(applied) + len(dropped)
@@ -2685,10 +3339,17 @@ def correction_alignment_entry(result) -> dict:
     if dropped:
         overall += f"; {len(dropped)} dropped as unsupported"
     overall += "."
+    if fits_offered:
+        overall += (
+            f" {fits_offered} suggested fit(s) offered for "
+            "teacher approval; unapproved fits are not "
+            "recovered evidence."
+        )
     return {
         "applied": len(applied),
         "dropped": len(dropped),
         "of": total,
+        "fits_offered": fits_offered,
         "overall": overall,
     }
 
@@ -2812,6 +3473,8 @@ class ReviewCorrectClient:
             worker_meta=outcome.worker_meta,
             applied=outcome.applied,
             dropped=outcome.dropped,
+            fit_proposals=outcome.fit_proposals,
+            dropped_fits=outcome.dropped_fits,
             checked_at=stamp,
             attempts=attempts,
         )

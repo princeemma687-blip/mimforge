@@ -2722,3 +2722,538 @@ def test_blueprint_from_corrected_data_passes_export_integrity(tmp_path, monkeyp
     assert "The spring extends further" in doc
     assert "6.0" in doc and "cm" in doc
     assert proof.verify(out, expect_generated=True)
+
+
+# --------------------------------- reliability + validation tightening
+#
+# 2026-12-12 live re-run follow-up. Reliability: 22 of 37
+# correction calls were unavailable, 21 of them without ever
+# retrying -- real urllib raises HTTPError instead of returning
+# a status, and the exception branch both misclassified
+# transient failures (408/429, http.client drops) and
+# mislabelled every HTTP failure not_reachable. Validation:
+# three loop losses (s54 camera-tripod bleed, s61 correct
+# effect removed, s62 unsupported "10 ft") are pinned here
+# from the saved live records, alongside the genuine wins
+# that must keep landing (s35, s12, s23, s69, new09).
+
+
+def _opener_http_error(code, calls: list):
+    def opener(request, timeout=None):
+        calls.append((request, timeout))
+        raise urllib.error.HTTPError(
+            request.full_url, code, "error", None, None
+        )
+
+    return opener
+
+
+def test_client_http_502_retries_then_service_error():
+    """Real urllib raises HTTPError for a 502 (the Worker's
+    provider_unavailable shape): three attempts, honest
+    service_error detail -- never not_reachable."""
+    calls: list = []
+    sleeps: list = []
+    client = ReviewCorrectClient(
+        "https://worker.example",
+        opener=_opener_http_error(502, calls),
+        sleep=sleeps.append,
+    )
+    result = client.review(_frames(), 60.0, "", _paint_draft())
+    assert result.status == "unavailable"
+    assert result.detail == "service_error"
+    assert result.attempts == 3
+    assert len(calls) == 3
+    assert sleeps == [2.0, 6.0]
+
+
+@pytest.mark.parametrize("code", [408, 429])
+def test_client_transient_http_errors_are_retried(code):
+    calls: list = []
+    client = ReviewCorrectClient(
+        "https://worker.example",
+        opener=_opener_http_error(code, calls),
+        sleep=lambda seconds: None,
+    )
+    result = client.review(_frames(), 60.0, "", _paint_draft())
+    assert result.status == "unavailable"
+    assert result.detail == "service_error"
+    assert result.attempts == 3
+
+
+@pytest.mark.parametrize(
+    "code,detail",
+    [(401, "not_authorised"), (403, "not_authorised"),
+     (404, "route_not_deployed"), (400, "rejected"),
+     (413, "rejected")],
+)
+def test_client_decided_http_errors_are_not_retried(code, detail):
+    """A decided 4xx through the real HTTPError path: one
+    attempt, its honest detail."""
+    calls: list = []
+    client = ReviewCorrectClient(
+        "https://worker.example",
+        opener=_opener_http_error(code, calls),
+        sleep=lambda seconds: None,
+    )
+    result = client.review(_frames(), 60.0, "", _paint_draft())
+    assert result.status == "unavailable"
+    assert result.detail == detail
+    assert result.attempts == 1
+    assert len(calls) == 1
+
+
+def test_client_dropped_connection_is_retried():
+    """An IncompleteRead (connection cut mid-response during
+    the Worker's long provider wait) is retried, then the
+    honest not_reachable after the budget."""
+    import http.client
+
+    calls: list = []
+
+    def opener(request, timeout=None):
+        calls.append(request)
+        raise http.client.IncompleteRead(b"")
+
+    client = ReviewCorrectClient(
+        "https://worker.example",
+        opener=opener,
+        sleep=lambda seconds: None,
+    )
+    result = client.review(_frames(), 60.0, "", _paint_draft())
+    assert result.status == "unavailable"
+    assert result.detail == "not_reachable"
+    assert result.attempts == 3
+    assert len(calls) == 3
+
+
+def _candle_draft() -> dict:
+    """s54 shape: candle making whose draft already carries a
+    camera tripod (analyse-video bleed) on the counter."""
+    draft = _paint_draft()
+    draft["practical_title"] = "Making candles"
+    draft["apparatus"] = [
+        {"name": "glass jars", "quantity": 8, "notes": ""},
+        {"name": "candle wicks", "quantity": 8, "notes": ""},
+        {"name": "camera tripod", "quantity": 1, "notes": ""},
+    ]
+    draft["procedure_steps"] = [
+        {"title": "Place wicks in jars",
+         "detail": "Place one wick upright in each glass jar",
+         "action": "translate", "effect": "jars contain upright wicks"},
+    ]
+    draft["sequence"] = "Place a wick in each glass jar and secure it."
+    return draft
+
+
+def test_camera_tripod_correction_is_dropped_and_removed():
+    """s54: filming equipment is not practical apparatus.
+    The correction is dropped and the entry removed, so
+    bleed the draft already carries does not survive on the
+    loop's affirmation."""
+    outcome = validate_and_apply(
+        _worker_reply(
+            _candle_draft(),
+            [{"kind": "correct_apparatus", "name": "camera tripod",
+              "quantity": 1}],
+        ),
+        _candle_draft(),
+        60.0,
+        "Secure your wick to your jar, then measure and melt your wax.",
+    )
+    assert outcome.applied == []
+    assert len(outcome.dropped) == 1
+    assert "filming equipment" in outcome.dropped[0]["reason"]
+    names = [a["name"] for a in outcome.corrected["apparatus"]]
+    assert "camera tripod" not in names
+    assert "glass jars" in names
+
+
+def test_new_camera_apparatus_is_dropped_without_draft_entry():
+    """A NEW camera/tripod addition is dropped the same way,
+    frame citation or not."""
+    outcome = validate_and_apply(
+        _worker_reply(
+            _candle_draft(),
+            [{"kind": "correct_apparatus", "name": "tripod",
+              "quantity": 1}],
+        ),
+        _candle_draft(),
+        60.0,
+        "",
+    )
+    assert outcome.applied == []
+    assert "filming equipment" in outcome.dropped[0]["reason"]
+
+
+def test_filming_task_may_carry_a_tripod():
+    """When the task itself is filming, the tripod is the
+    apparatus and the correction lands."""
+    draft = _candle_draft()
+    draft["practical_title"] = "Filming a candle tutorial"
+    draft["procedure_steps"] = [
+        {"title": "Film the wick placement",
+         "detail": "Film the wick being placed in the jar",
+         "action": "translate", "effect": ""},
+    ]
+    draft["apparatus"] = [
+        {"name": "glass jars", "quantity": 8, "notes": ""},
+    ]
+    outcome = validate_and_apply(
+        _worker_reply(
+            draft,
+            [{"kind": "correct_apparatus", "name": "camera tripod",
+              "quantity": 1}],
+        ),
+        draft,
+        60.0,
+        "",
+    )
+    assert len(outcome.applied) == 1
+    names = [a["name"] for a in outcome.corrected["apparatus"]]
+    assert "camera tripod" in names
+
+
+def test_thermal_camera_is_measurement_apparatus_not_filming_gear():
+    """A thermal camera measures; the filming-gear rule must
+    not drop measurement cameras."""
+    draft = _candle_draft()
+    draft["apparatus"] = [
+        {"name": "glass jars", "quantity": 8, "notes": ""},
+    ]
+    outcome = validate_and_apply(
+        _worker_reply(
+            draft,
+            [{"kind": "correct_apparatus", "name": "thermal camera",
+              "quantity": 1}],
+        ),
+        draft,
+        60.0,
+        "",
+    )
+    assert len(outcome.applied) == 1
+
+
+def test_apparatus_named_only_in_draft_listing_is_not_evidence():
+    """The circular check is gone: a new apparatus whose
+    only 'evidence' is a generic word shared with the
+    draft's own listing, with no transcript head word and
+    no frame citation, is dropped."""
+    draft = _hooke_draft()
+    reply = _worker_reply(
+        draft,
+        [{"kind": "correct_apparatus", "name": "spring scale",
+          "quantity": 1}],
+        reasons={0: "transcript: 'hang the mass and read it'"},
+    )
+    outcome = validate_and_apply(reply, draft, 60.0, "hang the mass")
+    # "spring" is the head word and IS in the transcript
+    # route only when the transcript states it; here the
+    # transcript does not, and no frame is cited.
+    assert outcome.applied == []
+    assert "no evidence" in outcome.dropped[0]["reason"]
+
+
+def test_apparatus_head_word_mishearing_still_lands():
+    """s12: the transcript hears "NICROM" for nichrome. The
+    head-word fuzzy match keeps the genuine rename."""
+    draft = _hooke_draft()
+    draft["apparatus"] = [
+        {"name": "wire loop on cork holder", "quantity": 1, "notes": ""},
+    ]
+    reply = _worker_reply(
+        draft,
+        [{"kind": "correct_apparatus",
+          "name": "nichrome wire loop on cork holder", "quantity": 1}],
+        reasons={0: "transcript: 'dip the NICROM loop into powder'"},
+    )
+    outcome = validate_and_apply(
+        reply, draft, 60.0,
+        "I'll then dip the NICROM loop into powder and hopefully "
+        "some of the powder should stick",
+    )
+    assert len(outcome.applied) == 1
+
+
+def _plank_draft() -> dict:
+    """s61 shape: one correct effect, three steps without."""
+    draft = _paint_draft()
+    draft["practical_title"] = "Plank hold"
+    draft["apparatus"] = []
+    draft["materials"] = []
+    draft["procedure_steps"] = [
+        {"title": "Move into high plank",
+         "detail": "Move from kneeling to straight-body plank",
+         "action": "translate", "effect": "body is straight in plank"},
+        {"title": "Hold plank",
+         "detail": "Hold straight plank position",
+         "action": "hold", "effect": ""},
+    ]
+    draft["sequence"] = "Person moves from kneeling to high plank."
+    return draft
+
+
+def test_effect_removal_without_contradiction_is_dropped():
+    """s61: a bare frame citation proposes, it does not
+    contradict. Removing the only correct effect with no
+    replacement and no contradiction evidence is dropped;
+    the effect stands."""
+    draft = _plank_draft()
+    reply = _worker_reply(
+        draft,
+        [{"kind": "correct_effect", "step_index": 0, "effect": None}],
+        reasons={0: "frame t=12s: person in plank position"},
+    )
+    outcome = validate_and_apply(reply, draft, 60.0, "")
+    assert outcome.applied == []
+    assert "cites no evidence" in outcome.dropped[0]["reason"]
+    assert (
+        outcome.corrected["procedure_steps"][0]["effect"]
+        == "body is straight in plank"
+    )
+
+
+def test_effect_removal_with_contradiction_is_applied():
+    """A removal that states the draft outcome never happens,
+    citing the frame that contradicts it, lands."""
+    draft = _plank_draft()
+    reply = _worker_reply(
+        draft,
+        [{"kind": "correct_effect", "step_index": 0, "effect": None}],
+        reasons={0: "frame t=12s: the body is not straight -- "
+                    "the draft effect does not occur"},
+    )
+    outcome = validate_and_apply(reply, draft, 60.0, "")
+    assert len(outcome.applied) == 1
+    assert "effect" not in outcome.corrected["procedure_steps"][0]
+
+
+def test_effect_removal_superseded_by_replacement_is_dropped():
+    """When the same reply replaces the effect with a
+    validated corrected one, the removal is superseded --
+    applying it would delete the replacement."""
+    draft = _plank_draft()
+    reply = _worker_reply(
+        draft,
+        [
+            {"kind": "correct_effect", "step_index": 0,
+             "effect": "body is straight and supported on hands"},
+            {"kind": "correct_effect", "step_index": 0,
+             "effect": None},
+        ],
+        reasons={
+            0: "frame t=12s: body straight, supported on hands",
+            1: "frame t=12s: the draft effect does not occur",
+        },
+    )
+    outcome = validate_and_apply(reply, draft, 60.0, "")
+    assert len(outcome.applied) == 1
+    assert len(outcome.dropped) == 1
+    assert "superseded" in outcome.dropped[0]["reason"]
+    assert (
+        outcome.corrected["procedure_steps"][0]["effect"]
+        == "body is straight and supported on hands"
+    )
+
+
+def test_step_removal_without_contradiction_is_dropped():
+    draft = _plank_draft()
+    corrected = copy.deepcopy(draft)
+    reply = {
+        **corrected,
+        "blueprint": {"title": "Plank hold", "sections": []},
+        "changes": [
+            {"field": "procedure_steps", "before": "Hold plank",
+             "after": None,
+             "reason": "frame t=20s: person holding plank",
+             "confidence": 0.9},
+        ],
+        "meta": copy.deepcopy(_WORKER_META),
+    }
+    outcome = validate_and_apply(reply, draft, 60.0, "")
+    assert outcome.applied == []
+    assert "cites no evidence" in outcome.dropped[0]["reason"]
+    assert len(outcome.corrected["procedure_steps"]) == 2
+
+
+def _drill_draft() -> dict:
+    """s62 shape: a basketball drill measuring nothing."""
+    draft = _paint_draft()
+    draft["practical_title"] = "Ball pick ups"
+    draft["apparatus"] = [
+        {"name": "basketball", "quantity": 1, "notes": ""},
+        {"name": "basketball hoop", "quantity": 1, "notes": ""},
+    ]
+    draft["materials"] = []
+    draft["procedure_steps"] = [
+        {"title": "Pick up ball with right-hand dribble",
+         "detail": "Bounce ball hard and bring it into shooting pocket",
+         "action": "grasp", "effect": "ball is controlled"},
+        {"title": "Shoot jump shot",
+         "detail": "Raise ball overhead and release toward hoop",
+         "action": "release", "effect": ""},
+    ]
+    draft["sequence"] = "Person dribbles into a jump shot."
+    draft["measured_quantities"] = []
+    return draft
+
+
+_DRILL_TRANSCRIPT = (
+    "And make sure after I smash it, bring to my shooting pocket "
+    "the shooting form and mechanics. Once you shot a few reps "
+    "then let's switch over to the other side."
+)
+
+
+def test_unsupported_distance_reading_is_dropped():
+    """s62: "10 ft" stated nowhere -- no number in the
+    transcript, and the draft measures no distance. A bare
+    frame citation cannot invent the quantity."""
+    outcome = validate_and_apply(
+        _worker_reply(
+            _drill_draft(),
+            [{"kind": "add_reading", "label": "shooting distance",
+              "value": 10.0, "unit": "ft", "source": "seen"}],
+        ),
+        _drill_draft(),
+        60.0,
+        _DRILL_TRANSCRIPT,
+    )
+    assert outcome.applied == []
+    assert "stated nowhere" in outcome.dropped[0]["reason"]
+    assert outcome.corrected["readings"] == []
+
+
+def test_invented_measured_quantity_is_dropped():
+    """s62: a new measured quantity whose name is evidenced
+    nowhere in the transcript or task wording is dropped."""
+    outcome = validate_and_apply(
+        _worker_reply(
+            _drill_draft(),
+            [{"kind": "correct_measured_quantity",
+              "name": "shooting distance", "unit": "ft",
+              "role": "target"}],
+        ),
+        _drill_draft(),
+        60.0,
+        _DRILL_TRANSCRIPT,
+    )
+    assert outcome.applied == []
+    assert "no evidence" in outcome.dropped[0]["reason"]
+
+
+def test_transcript_word_numbers_support_readings():
+    """s23: "a hundred degree Celsius" and "a minimum of
+    three minutes" support 100 and 3 -- word numbers count."""
+    draft = _paint_draft()
+    draft["practical_title"] = "Making tea"
+    transcript = (
+        "It should reach a hundred degree Celsius for the tea "
+        "to brew properly. You must give it a minimum of "
+        "three minutes."
+    )
+    outcome = validate_and_apply(
+        _worker_reply(
+            draft,
+            [
+                {"kind": "add_reading", "label": "water temperature",
+                 "value": 100.0, "unit": "degree Celsius",
+                 "source": "heard"},
+                {"kind": "add_reading", "label": "brew time minimum",
+                 "value": 3.0, "unit": "minutes", "source": "heard"},
+            ],
+            reasons={
+                0: "transcript: 'a hundred degree Celsius'",
+                1: "transcript: 'a minimum of three minutes'",
+            },
+        ),
+        draft,
+        60.0,
+        transcript,
+    )
+    assert len(outcome.applied) == 2
+    assert outcome.dropped == []
+
+
+def test_seen_reading_for_measured_quantity_lands_on_frame_citation():
+    """A seen value for a quantity the draft already
+    measures, citing the frame that shows it, lands --
+    the frame evidences the value, not the quantity."""
+    outcome = validate_and_apply(
+        _worker_reply(
+            _hooke_draft(),
+            [{"kind": "add_reading", "label": "Extension at 2.0 N",
+              "value": 6.0, "unit": "cm", "source": "seen"}],
+        ),
+        _hooke_draft(),
+        60.0,
+        "",
+    )
+    assert len(outcome.applied) == 1
+
+
+def test_seen_reading_without_frame_citation_is_dropped():
+    """The same seen value citing only the transcript (which
+    states no number) is stated nowhere and drops."""
+    outcome = validate_and_apply(
+        _worker_reply(
+            _hooke_draft(),
+            [{"kind": "add_reading", "label": "Extension at 2.0 N",
+              "value": 6.0, "unit": "cm", "source": "seen"}],
+            reasons={0: "transcript: 'read the extension'"},
+        ),
+        _hooke_draft(),
+        60.0,
+        "read the extension",
+    )
+    assert outcome.applied == []
+    assert "stated nowhere" in outcome.dropped[0]["reason"]
+
+
+def test_genuine_wins_still_land():
+    """The live wins, replayed in miniature: s35 effects,
+    s69 effect, new09 frame-visible apparatus."""
+    # s35: both effects rewritten correct.
+    draft = _paint_draft()
+    draft["procedure_steps"][0]["effect"] = "the wall turns blue"
+    draft["procedure_steps"][1]["effect"] = "the wall turns blue"
+    outcome = validate_and_apply(
+        _worker_reply(
+            draft,
+            [
+                {"kind": "correct_effect", "step_index": 0,
+                 "effect": "roller sleeve coated in blue paint"},
+                {"kind": "correct_effect", "step_index": 1,
+                 "effect": "unpainted wall area becomes covered "
+                           "in blue paint"},
+            ],
+        ),
+        draft,
+        60.0,
+        _PAINT_TRANSCRIPT,
+    )
+    assert len(outcome.applied) == 2
+    # new09: spring + slotted mass, frame-visible, transcript
+    # states neither -- the frame route carries them.
+    draft = _hooke_draft()
+    draft["apparatus"] = [
+        {"name": "retort stand", "quantity": 1, "notes": ""},
+        {"name": "clamp", "quantity": 1, "notes": ""},
+    ]
+    outcome = validate_and_apply(
+        _worker_reply(
+            draft,
+            [
+                {"kind": "correct_apparatus", "name": "helical spring",
+                 "quantity": 1},
+                {"kind": "correct_apparatus", "name": "slotted mass",
+                 "quantity": 1},
+            ],
+        ),
+        draft,
+        60.0,
+        "1, 2, 3, 4, 5, 6, 7, 8, 9, 10",
+    )
+    assert len(outcome.applied) == 2
+    names = [a["name"] for a in outcome.corrected["apparatus"]]
+    assert "helical spring" in names and "slotted mass" in names

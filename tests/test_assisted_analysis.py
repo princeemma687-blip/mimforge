@@ -15,6 +15,7 @@ and measured vs assisted figures are never blended.
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import urllib.error
@@ -33,6 +34,7 @@ from mimforge.assisted_analysis import (
     SampledFrame,
     attach_transcript_recovery,
     combined_coverage_report,
+    is_retryable_worker_error,
     normalise_provenance,
     request_assisted_analysis,
     should_offer_assisted_analysis,
@@ -589,6 +591,92 @@ def test_exhausted_retry_is_unavailable_with_attempts_3():
     assert len(calls) == 3
     assert sleeps == [1.0, 2.0]
     assert "AFTER 3 ATTEMPTS" in result.plain()
+
+
+@pytest.mark.parametrize(
+    "exc,retryable",
+    [
+        # 5xx: the service failed, another attempt may land.
+        (urllib.error.HTTPError("u", 500, "x", None, None), True),
+        (urllib.error.HTTPError("u", 502, "x", None, None), True),
+        (urllib.error.HTTPError("u", 503, "x", None, None), True),
+        (urllib.error.HTTPError("u", 504, "x", None, None), True),
+        # 408/429 are transient by definition: the edge or the
+        # provider asks the caller to come back (live re-run
+        # 2026-12-12: these were misclassified as decided).
+        (urllib.error.HTTPError("u", 408, "x", None, None), True),
+        (urllib.error.HTTPError("u", 429, "x", None, None), True),
+        # Decided 4xx: auth, validation, not found, too large.
+        (urllib.error.HTTPError("u", 400, "x", None, None), False),
+        (urllib.error.HTTPError("u", 401, "x", None, None), False),
+        (urllib.error.HTTPError("u", 403, "x", None, None), False),
+        (urllib.error.HTTPError("u", 404, "x", None, None), False),
+        (urllib.error.HTTPError("u", 413, "x", None, None), False),
+        # Transport failures: the call never arrived.
+        (urllib.error.URLError("no connection"), True),
+        (TimeoutError("timed out"), True),
+        (ConnectionResetError("reset"), True),
+        # http.client drops are HTTPExceptions, not OSErrors:
+        # a connection cut mid-response during the Worker's
+        # long provider wait is exactly what a retry is for.
+        (http.client.IncompleteRead(b""), True),
+        (http.client.BadStatusLine("garbled"), True),
+        (http.client.RemoteDisconnected("closed"), True),
+        # Not transport, not HTTP: a programming error is
+        # decided, never retried.
+        (ValueError("bad value"), False),
+    ],
+)
+def test_retryable_worker_error_classification(exc, retryable):
+    """Each failure type is retried or not, with its reason:
+    transient (5xx, 408, 429, timeout, transport, dropped
+    connection) retries; decided (other 4xx, programming
+    errors) never does."""
+    assert is_retryable_worker_error(exc) is retryable
+
+
+@pytest.mark.parametrize("code", [408, 429])
+def test_transient_client_errors_are_retried(code):
+    """408/429 through the real client: retried to the
+    attempt budget, unlike the decided 4xx below."""
+    calls: list = []
+
+    def throttled_opener(request, timeout=None):
+        calls.append(request)
+        raise urllib.error.HTTPError(
+            request.full_url, code, "transient", None, None
+        )
+
+    client = AssistedClient(
+        "https://worker.example",
+        opener=throttled_opener,
+        sleep=lambda _s: None,
+    )
+    result = client.analyse(_frames(), duration_s=2.0, fps=10.0)
+    assert result.status == "unavailable"
+    assert result.attempts == MAX_WORKER_ATTEMPTS
+    assert len(calls) == MAX_WORKER_ATTEMPTS
+
+
+def test_dropped_connection_mid_response_is_retried():
+    """An IncompleteRead (connection cut while the reply was
+    arriving) recovers on the next attempt."""
+    calls: list = []
+
+    def flaky_opener(request, timeout=None):
+        calls.append(request)
+        if len(calls) == 1:
+            raise http.client.IncompleteRead(b"")
+        return _Response(json.dumps(_valid_payload()).encode("utf-8"))
+
+    client = AssistedClient(
+        "https://worker.example",
+        opener=flaky_opener,
+        sleep=lambda _s: None,
+    )
+    result = client.analyse(_frames(), duration_s=2.0, fps=10.0)
+    assert result.status == "ok"
+    assert result.attempts == 2
 
 
 @pytest.mark.parametrize("code", [400, 401, 403, 404])

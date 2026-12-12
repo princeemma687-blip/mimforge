@@ -395,6 +395,7 @@ def test_summary_counts_sources():
     assert cause_effect_summary(items) == {
         "total": 4,
         "recovered": 2,
+        "fitted": 0,
         "teacher_confirm": 1,
         "absent": 1,
     }
@@ -508,6 +509,7 @@ def test_generated_alignment_is_fractions_not_a_fake_100():
     assert metadata["cause_effect"]["coverage"] == {
         "total": 3,
         "recovered": 3,
+        "fitted": 0,
         "teacher_confirm": 0,
         "absent": 0,
     }

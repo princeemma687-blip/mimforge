@@ -711,6 +711,23 @@ class MainWindow(QMainWindow):
         self.author_panel.voice_remove_requested.connect(
             self.remove_teacher_voice
         )
+        self.author_panel.fit_approve_requested.connect(
+            self.approve_fit
+        )
+        self.author_panel.fit_decline_requested.connect(
+            self.decline_fit
+        )
+        self.author_panel.fits_approve_all_requested.connect(
+            self.approve_all_fits
+        )
+        self.author_panel.fits_decline_all_requested.connect(
+            self.decline_all_fits
+        )
+        # The from-video build context kept for fit approvals:
+        # approving a fit rebuilds the generated practical
+        # locally from the same recovered evidence -- no new
+        # online call is made for a teacher decision.
+        self._fit_context: dict | None = None
         self._recorder = None
         self._capture_session = None
         self._record_path: Path | None = None
@@ -1338,6 +1355,8 @@ class MainWindow(QMainWindow):
                     "muse_design",
                     "generated_practical",
                     "generated_refusal",
+                    "video_answer",
+                    "correction",
                     "template_applied",
                 ):
                     if key in record:
@@ -1399,11 +1418,30 @@ class MainWindow(QMainWindow):
         """Apply a HIGH-confidence library identification: the
         library template replaces the placeholder (or the
         library choice the teacher asked Muse to build from),
-        the draft is rebuilt, and the status says plainly that
-        no measurement was taken from the video."""
+        the draft is rebuilt, and the video's own readings are
+        carried into the applied template as the readings of
+        record -- the template's worked-example values stay
+        labelled as assumed template values, never presented
+        as recovered from or verified by the video. When the
+        video recovered no readings, the status says plainly
+        that no measurement was taken from the video."""
+        from ..library_readings import apply_video_readings
         from ..templates import load_template_data, template_from_data
 
-        data = load_template_data(proposal.template_key)
+        analysis = getattr(proposal, "worker_analysis", None)
+        transcript_text = (
+            getattr(transcript, "full_text", "") or ""
+        )
+        data = apply_video_readings(
+            load_template_data(proposal.template_key),
+            analysis,
+            transcript_text,
+        )
+        video_block = data.get("video_readings") or {}
+        carried = list(video_block.get("readings") or []) + list(
+            video_block.get("derived_readings") or []
+        )
+        proposal.video_contributed_measurement = bool(carried)
         template = template_from_data(data)
         record = dict(demo or {})
         record["identification"] = proposal.to_dict()
@@ -1413,7 +1451,8 @@ class MainWindow(QMainWindow):
             "title": proposal.title,
             "band": proposal.band,
             "confidence": round(float(proposal.confidence), 3),
-            "video_contributed_measurement": False,
+            "video_contributed_measurement": bool(carried),
+            "video_readings": carried,
         }
         self._store_demo_record(record)
         self._replace_template_record(
@@ -1427,38 +1466,65 @@ class MainWindow(QMainWindow):
         draft = self._rebuild_draft_and_show(
             template, data, proposal.template_key, transcript
         )
-        draft.warnings.append(
-            "IDENTIFICATION: identified from this video at HIGH "
-            f"confidence ({proposal.confidence:.2f}) and the "
-            "library practical applied; no measurement was taken "
-            "from the video -- teacher to confirm before use"
-        )
+        if carried:
+            draft.warnings.append(
+                "IDENTIFICATION: identified from this video at "
+                f"HIGH confidence ({proposal.confidence:.2f}) "
+                "and the library practical applied; the "
+                "readings recovered from this video are "
+                "carried as the readings of record and the "
+                "template's worked-example values are assumed "
+                "template values, not video-verified -- "
+                "teacher to confirm before use"
+            )
+        else:
+            draft.warnings.append(
+                "IDENTIFICATION: identified from this video at HIGH "
+                f"confidence ({proposal.confidence:.2f}) and the "
+                "library practical applied; no measurement was taken "
+                "from the video -- teacher to confirm before use"
+            )
         self.current_project.put_record(
             "draft", "current", draft.to_dict()
         )
         self.current_project.save()
-        status = (
-            "IDENTIFIED FROM THIS VIDEO — "
-            f"{proposal.title.upper()} (HIGH CONFIDENCE "
-            f"{proposal.confidence:.2f}) — LIBRARY PRACTICAL "
-            "APPLIED; NO MEASUREMENT WAS TAKEN FROM THE VIDEO — "
-            "TEACHER TO CONFIRM"
-        )
+        if carried:
+            status = (
+                "IDENTIFIED FROM THIS VIDEO — "
+                f"{proposal.title.upper()} (HIGH CONFIDENCE "
+                f"{proposal.confidence:.2f}) — LIBRARY PRACTICAL "
+                "APPLIED; READINGS RECOVERED FROM THIS VIDEO "
+                "ARE CARRIED AS THE READINGS OF RECORD AND "
+                "TEMPLATE VALUES ARE ASSUMED, NOT "
+                "VIDEO-VERIFIED — TEACHER TO CONFIRM"
+            )
+        else:
+            status = (
+                "IDENTIFIED FROM THIS VIDEO — "
+                f"{proposal.title.upper()} (HIGH CONFIDENCE "
+                f"{proposal.confidence:.2f}) — LIBRARY PRACTICAL "
+                "APPLIED; NO MEASUREMENT WAS TAKEN FROM THE VIDEO — "
+                "TEACHER TO CONFIRM"
+            )
         return draft, " · ".join(p for p in (segment, status) if p)
 
     def _apply_generated_template(
         self, analysis_dict, design_dict, demo, transcript, segment="",
         period_s=None, motion=None, correction=None,
+        fit_proposals=(), approved_fit_ids=(), answer_context=None,
     ):
         """Build the generated practical from the analysis (and
         the catalogue design, when the design station answered)
         and apply it, labelled, for teacher confirmation. A
-        refusal is plain and builds nothing. ``period_s`` is a
-        period genuinely recovered from the video's tracked
-        motion and ``motion`` the import's motion signature: the
-        builder carries the period as a labelled teacher-confirm
-        reading (never a worked result) and records the explicit
-        NOT VERIFIED verification outcome."""
+        refusal is a cannot-identify ANSWER naming what is
+        missing, and builds nothing. ``period_s`` is a period
+        genuinely recovered from the video's tracked motion and
+        ``motion`` the import's motion signature: the builder
+        carries the period as a labelled teacher-confirm reading
+        (never a worked result) and records the explicit NOT
+        VERIFIED verification outcome. Suggested fits are
+        offered for teacher approval; only approved fits are
+        applied, labelled fitted."""
         from ..generated_practical import (
             GENERATED_LABEL,
             build_generated_practical,
@@ -1467,6 +1533,17 @@ class MainWindow(QMainWindow):
         from ..templates import template_from_data
 
         record = dict(demo or {})
+        correction_payload = None
+        if isinstance(correction, dict):
+            correction_payload = dict(
+                correction_alignment_entry(correction)
+            )
+            correction_payload["dropped_changes"] = list(
+                correction.get("dropped") or []
+            )
+            correction_payload["corrected_blueprint"] = (
+                correction.get("corrected_blueprint")
+            )
         result = build_generated_practical(
             analysis_dict,
             transcript_text=transcript.full_text,
@@ -1474,11 +1551,10 @@ class MainWindow(QMainWindow):
             source_name=str(record.get("source_name", "")),
             period_s=period_s,
             motion=motion,
-            correction=(
-                correction_alignment_entry(correction)
-                if isinstance(correction, dict)
-                else None
-            ),
+            correction=correction_payload,
+            fit_proposals=fit_proposals,
+            approved_fit_ids=approved_fit_ids,
+            answer_context=answer_context,
         )
         if not result.ok or result.template_data is None:
             record["generated_refusal"] = {
@@ -1486,14 +1562,40 @@ class MainWindow(QMainWindow):
                 "reasons": list(result.reasons),
                 "label": result.label,
                 "provenance": result.provenance,
+                "cannot_identify": list(result.cannot_identify),
+                "identified": dict(result.identified),
+            }
+            record["video_answer"] = {
+                "status": "cannot_identify",
+                "answered": True,
+                "cannot_identify": list(result.cannot_identify),
+                "identified": dict(result.identified),
+                "reasons": list(result.reasons),
             }
             self._store_demo_record(record)
             self.current_project.save()
+            self._fit_context = None
             reasons = "; ".join(result.reasons) or (
                 "the video could not be read clearly enough"
             )
+            missing = "; ".join(result.cannot_identify)
+            recovered_bits = []
+            for key in ("apparatus", "steps", "readings", "hazards"):
+                values = result.identified.get(key) or []
+                if values:
+                    recovered_bits.append(
+                        f"{key}: {', '.join(str(v) for v in values[:4])}"
+                    )
             status = self._cannot_tell_status(
-                f"THE GENERATED PRACTICAL WAS NOT BUILT — {reasons}"
+                "ANSWERED — CANNOT IDENTIFY FROM THIS VIDEO: "
+                f"NO BLUEPRINT COULD BE BUILT — {reasons}. "
+                f"WHAT COULD NOT BE IDENTIFIED: {missing}"
+                + (
+                    ". WHAT WAS RECOVERED: "
+                    + "; ".join(recovered_bits)
+                    if recovered_bits
+                    else ""
+                )
             )
             return None, " · ".join(
                 p for p in (segment, status) if p
@@ -1510,12 +1612,24 @@ class MainWindow(QMainWindow):
             "source_name": result.source_name,
             "warnings": list(result.warnings),
             "not_recovered": list(result.not_recovered),
+            "cannot_identify": list(result.cannot_identify),
+            "fit_proposals": [dict(f) for f in result.fit_proposals],
+            "fitted_items": [dict(f) for f in result.fitted_items],
             "video_contributed_measurement": bool(
                 result.recovered_readings
             ),
         }
         record["generated_practical"] = provenance
         record["template_applied"] = provenance
+        record["video_answer"] = {
+            "status": "blueprint",
+            "answered": True,
+            "cannot_identify": list(result.cannot_identify),
+            "identified": dict(result.identified),
+            "fit_proposals": [dict(f) for f in result.fit_proposals],
+            "fitted_items": [dict(f) for f in result.fitted_items],
+            "completeness": dict(result.completeness),
+        }
         record.pop("generated_refusal", None)
         self._store_demo_record(record)
         self._replace_template_record(
@@ -1541,24 +1655,373 @@ class MainWindow(QMainWindow):
             "draft", "current", draft.to_dict()
         )
         self.current_project.save()
+        # Keep the build context for teacher fit decisions:
+        # approving or declining a suggested fit rebuilds
+        # locally from this same recovered evidence.
+        self._fit_context = {
+            "analysis_dict": analysis_dict,
+            "design_dict": design_dict,
+            "demo": record,
+            "transcript": transcript,
+            "segment": segment,
+            "period_s": period_s,
+            "motion": motion,
+            "correction": correction,
+            "fit_proposals": [dict(f) for f in result.fit_proposals],
+            "answer_context": answer_context,
+        }
+        panel = getattr(self, "author_panel", None)
+        if panel is not None and hasattr(panel, "show_fit_proposals"):
+            panel.show_fit_proposals(result.fit_proposals)
+        pending_fits = [
+            fit for fit in result.fit_proposals
+            if fit.get("status") == "pending"
+        ]
         status = (
             f"{GENERATED_LABEL} — {result.title.upper()} — "
             "TEACHER TO CONFIRM EVERY STEP BEFORE USE"
+            f" — {len(result.cannot_identify)} ITEM(S) NOT "
+            "IDENTIFIED, LISTED IN THE BLUEPRINT"
         )
+        if pending_fits:
+            status += (
+                f"; {len(pending_fits)} SUGGESTED FIT(S) — "
+                "APPROVE TO INCLUDE IN AUTHOR"
+            )
+        if result.fitted_items:
+            status += (
+                f"; {len(result.fitted_items)} FITTED ITEM(S) "
+                "INCLUDED AS FITTED — TEACHER APPROVED"
+            )
         return draft, " · ".join(p for p in (segment, status) if p)
 
+    # ---------------------------------------------------- fit approvals
+
+    def _rebuild_with_fit_decisions(self):
+        """Rebuild the generated practical after a teacher fit
+        decision, locally from the kept build context. No
+        online call is made for a teacher decision."""
+        context = getattr(self, "_fit_context", None)
+        if not context:
+            return None
+        proposals = [dict(f) for f in context["fit_proposals"]]
+        approved = [
+            fit["id"] for fit in proposals
+            if fit.get("status") == "approved"
+        ]
+        try:
+            draft, status = self._apply_generated_template(
+                context["analysis_dict"],
+                context["design_dict"],
+                context["demo"],
+                context["transcript"],
+                segment=context["segment"],
+                period_s=context["period_s"],
+                motion=context["motion"],
+                correction=context["correction"],
+                fit_proposals=proposals,
+                approved_fit_ids=approved,
+                answer_context=context["answer_context"],
+            )
+        except Exception:
+            # Never an error surface: the standing blueprint
+            # remains the answer, and the fit decision that
+            # could not be applied is named specifically.
+            status = self._cannot_tell_status(
+                "ANSWERED — THE BLUEPRINT FROM THIS VIDEO "
+                "STANDS AS BUILT: THE FIT DECISION COULD NOT "
+                "BE APPLIED ON THIS COMPUTER. WHAT COULD NOT "
+                "BE IDENTIFIED: the fitted items — not "
+                "identified — teacher to confirm (the fit "
+                "decision could not be applied; the standing "
+                "blueprint lists every gap)"
+            )
+            panel = getattr(self, "author_panel", None)
+            if panel is not None:
+                panel.show_import_status(status)
+            self.statusBar().showMessage(status)
+            return None
+        panel = getattr(self, "author_panel", None)
+        if panel is not None:
+            panel.show_import_status(status)
+        self.statusBar().showMessage(status)
+        return draft
+
+    def _decide_fit(self, fit_id: str, decision: str):
+        context = getattr(self, "_fit_context", None)
+        if not context or not fit_id:
+            return None
+        for fit in context["fit_proposals"]:
+            if fit.get("id") == fit_id:
+                fit["status"] = decision
+        return self._rebuild_with_fit_decisions()
+
+    def approve_fit(self, fit_id: str):
+        """Teacher approval for one suggested fit: it enters
+        the blueprint labelled fitted — teacher approved."""
+        return self._decide_fit(fit_id, "approved")
+
+    def decline_fit(self, fit_id: str):
+        """Teacher declines one suggested fit: the item stays
+        listed as not identified."""
+        return self._decide_fit(fit_id, "declined")
+
+    def approve_all_fits(self):
+        context = getattr(self, "_fit_context", None)
+        if not context:
+            return None
+        for fit in context["fit_proposals"]:
+            if fit.get("status") == "pending":
+                fit["status"] = "approved"
+        return self._rebuild_with_fit_decisions()
+
+    def decline_all_fits(self):
+        context = getattr(self, "_fit_context", None)
+        if not context:
+            return None
+        for fit in context["fit_proposals"]:
+            if fit.get("status") == "pending":
+                fit["status"] = "declined"
+        return self._rebuild_with_fit_decisions()
+
     def _run_video_needful(self, path, demo, transcript, local_proposal=None):
-        """Do the needful for one added video: apply a local HIGH
-        identification without sending anything; otherwise ask
-        the analyse station, score the library again, apply a
-        HIGH known practical, or build the generated practical
-        (design station first, when available, catalogue only).
-        Returns (draft_or_None, status, None). The online step
-        goes through the tested ``refine_with_worker`` path --
-        the local proposal is scored first and the Worker
-        refines it (one retry on "unavailable") -- never an
-        inline station call scored by hand here. Every failure
-        is a plain cannot-tell and changes no template."""
+        """Do the needful for one added video. Every video gets
+        an answer (Prince, 2026-12-12): a HIGH library
+        identification, a generated blueprint built from what
+        was recovered (with suggested fits offered for teacher
+        approval), or a specific cannot-identify statement
+        naming what is missing. No exit path returns a bare
+        failure: an internal failure is caught here and still
+        answered with the specific cannot-identify statement
+        built from the recovered evidence."""
+        try:
+            return self._run_video_needful_inner(
+                path, demo, transcript,
+                local_proposal=local_proposal,
+            )
+        except Exception:
+            return self._answer_after_internal_failure(
+                demo, transcript
+            )
+
+    def _answer_after_internal_failure(self, demo, transcript):
+        """The structured answer when the from-video flow hit
+        an internal failure: what was recovered is named, what
+        could not be identified is named, and the project and
+        its video stand saved. Never an error surface."""
+        from ..video_answer import specific_missing
+
+        record = dict(demo or {})
+        transcript_text = ""
+        if transcript is not None:
+            full_text = getattr(transcript, "full_text", "")
+            transcript_text = (
+                full_text() if callable(full_text) else str(full_text or "")
+            )
+        missing = specific_missing(
+            transcript_text=transcript_text,
+            analysis=record.get("muse_analysis") or {},
+            builder_reasons=(
+                "the practical could not be assembled from the "
+                "recovered evidence on this computer",
+            ),
+        )
+        record["video_answer"] = {
+            "status": "cannot_identify",
+            "answered": True,
+            "cannot_identify": missing,
+            "reasons": [
+                "the practical could not be assembled from the "
+                "recovered evidence on this computer"
+            ],
+        }
+        try:
+            self._store_demo_record(record)
+            self.current_project.save()
+        except Exception:
+            pass
+        status = self._cannot_tell_status(
+            "ANSWERED — CANNOT IDENTIFY FROM THIS VIDEO: "
+            "NO BLUEPRINT COULD BE BUILT — THE PRACTICAL "
+            "COULD NOT BE ASSEMBLED FROM THE RECOVERED "
+            "EVIDENCE ON THIS COMPUTER. WHAT COULD NOT BE "
+            "IDENTIFIED: " + "; ".join(missing)
+        )
+        return None, status, None
+
+    def _design_with_retry(self, service, analysis_dict):
+        """The design station with its full retry budget: a
+        retryable status is retried up to MAX_WORKER_ATTEMPTS
+        logical attempts before the design is given up on (the
+        generated practical is still built, with its platform
+        default labelled and the design named not identified).
+        Returns ``(result_or_None, attempts)``."""
+        from ..assisted_analysis import MAX_WORKER_ATTEMPTS
+
+        result = None
+        attempts = 0
+        while attempts < MAX_WORKER_ATTEMPTS:
+            attempts += 1
+            try:
+                result = service.design(analysis_dict, None)
+            except Exception:
+                result = None
+            status = getattr(result, "status", "unavailable")
+            if (
+                status in ("unavailable", "invalid_response")
+                and attempts < MAX_WORKER_ATTEMPTS
+            ):
+                continue
+            break
+        return result, attempts
+
+    def _degraded_video_answer(
+        self, path, record, transcript, evidence, *,
+        worker_status, attempts=0, segment="",
+        readability_reasons=(), partial_analysis=None,
+    ):
+        """The answer when the online analysis did not answer:
+        built from whatever WAS recovered (any partial
+        analysis, the transcript's own procedure clauses, local
+        transcript recovery). A discernible task still gets
+        the review and design stations at their full retry
+        budget, then a blueprint with its gaps listed; an
+        indiscernible one gets the specific cannot-identify
+        statement. The offline needs-connection refusal stands
+        when no blueprint can be built -- with the specific
+        missing items named."""
+        from ..assisted_analysis import attach_transcript_recovery
+        from ..video_answer import build_recovered_analysis
+
+        stations_exhausted = []
+        if worker_status in (
+            "unavailable", "invalid_response", "no_frames",
+            "not_set_up", "off",
+        ):
+            stations_exhausted.append({
+                "station": "online analysis",
+                "attempts": attempts,
+                "detail": worker_status,
+            })
+        recovered_analysis, discernible, _reasons = (
+            build_recovered_analysis(
+                partial_analysis,
+                transcript.full_text,
+                readability_reasons=readability_reasons,
+            )
+        )
+        recovered_analysis = attach_transcript_recovery(
+            recovered_analysis, transcript.full_text
+        )
+        answer_context = {
+            "worker_status": worker_status,
+            "attempts": attempts,
+            "stations_exhausted": stations_exhausted,
+            "readability_reasons": list(readability_reasons),
+        }
+        if not discernible:
+            draft, status = self._apply_generated_template(
+                recovered_analysis, None, record, transcript,
+                segment=segment,
+                period_s=evidence.period_s if evidence else None,
+                motion=evidence.motion if evidence else None,
+                answer_context=answer_context,
+            )
+            return draft, status, None
+        # A task is discernible from the recovered evidence:
+        # the review and design stations still get their full
+        # budget over the recovered draft.
+        service = getattr(self, "stations_service", None)
+        analysis_dict, correction_result = self._review_correct_draft(
+            path, transcript, recovered_analysis, record
+        )
+        answer_segment = (
+            "ONLINE ANALYSIS DID NOT ANSWER"
+            + (
+                f" AFTER {attempts} ATTEMPTS"
+                if attempts
+                else ""
+            )
+            + " — ANSWER BUILT FROM RECOVERED EVIDENCE"
+        )
+        if correction_result is not None:
+            answer_segment = " · ".join(
+                part
+                for part in (answer_segment, correction_result.plain())
+                if part
+            )
+            if correction_result.status != "ok":
+                stations_exhausted.append({
+                    "station": "review",
+                    "attempts": getattr(correction_result, "attempts", 0),
+                    "detail": (
+                        getattr(correction_result, "detail", "")
+                        or correction_result.status
+                    ),
+                })
+        else:
+            stations_exhausted.append({
+                "station": "review",
+                "attempts": 0,
+                "detail": "not set up",
+            })
+        design_dict = None
+        if self._stations_client_available(service, "design_client"):
+            design_result, design_attempts = self._design_with_retry(
+                service, analysis_dict
+            )
+            if (
+                design_result is not None
+                and design_result.status == "ok"
+                and design_result.design is not None
+            ):
+                design_dict = design_result.design.to_dict()
+                record["muse_design"] = design_dict
+                self._store_demo_record(record)
+                design_record = dict(design_dict)
+                design_record["source"] = "generated_practical"
+                design_record["applied_dimensions"] = []
+                design_record["ignored_dimensions"] = []
+                self.current_project.put_record(
+                    "muse_design", "current", design_record
+                )
+                self.current_project.save()
+            else:
+                stations_exhausted.append({
+                    "station": "design",
+                    "attempts": design_attempts,
+                    "detail": (
+                        getattr(design_result, "status", "unavailable")
+                    ),
+                })
+                if design_result is not None:
+                    record["muse_design_status"] = design_result.status
+                    self._store_demo_record(record)
+                    self.current_project.save()
+        answer_context["stations_exhausted"] = stations_exhausted
+        draft, status = self._apply_generated_template(
+            analysis_dict, design_dict, record, transcript,
+            segment=answer_segment,
+            period_s=evidence.period_s if evidence else None,
+            motion=evidence.motion if evidence else None,
+            correction=(
+                correction_result.to_dict()
+                if correction_result is not None
+                else None
+            ),
+            fit_proposals=(
+                list(correction_result.fit_proposals)
+                if correction_result is not None
+                and correction_result.status == "ok"
+                else ()
+            ),
+            answer_context=answer_context,
+        )
+        return draft, status, None
+
+    def _run_video_needful_inner(
+        self, path, demo, transcript, local_proposal=None
+    ):
         from ..identification import refine_with_worker
         from ..muse_correction import offline_refusal_status
 
@@ -1578,24 +2041,44 @@ class MainWindow(QMainWindow):
                 ),
             )
             return draft, status, None
-        service = getattr(self, "stations_service", None)
-        if not self._stations_client_available(
-            service, "analyse_client"
-        ):
-            return None, self._cannot_tell_status(
-                "ONLINE ANALYSIS IS NOT SET UP ON THIS COMPUTER, "
-                "SO THE VIDEO CANNOT BE READ ONLINE — CONNECT IT "
-                "AND TAP 'BUILD FROM THIS VIDEO'"
-            ), None
-        if path is None:
-            return None, self._cannot_tell_status(
-                "THE VIDEO FILE IS NOT AVAILABLE TO READ — "
-                "ADD THE VIDEO AGAIN IN AUTHOR"
-            ), None
         record = dict(demo or {})
         evidence = self._identification_evidence(
             record, transcript.full_text
         )
+        service = getattr(self, "stations_service", None)
+        if not self._stations_client_available(
+            service, "analyse_client"
+        ):
+            record["muse_analysis_status"] = "not_set_up"
+            self._store_demo_record(record)
+            self.current_project.save()
+            return self._degraded_video_answer(
+                path, record, transcript, evidence,
+                worker_status="not_set_up",
+                attempts=0,
+                readability_reasons=(
+                    "ONLINE ANALYSIS IS NOT SET UP ON THIS "
+                    "COMPUTER, SO THE VIDEO CANNOT BE READ "
+                    "ONLINE — CONNECT IT AND TAP 'BUILD FROM "
+                    "THIS VIDEO'",
+                ),
+            )
+        if path is None:
+            record["muse_analysis_status"] = "no_frames"
+            self._store_demo_record(record)
+            self.current_project.save()
+            return self._degraded_video_answer(
+                path, record, transcript, evidence,
+                worker_status="no_frames",
+                attempts=0,
+                segment=(
+                    "THE VIDEO FILE IS NOT AVAILABLE TO READ — "
+                    "ADD THE VIDEO AGAIN IN AUTHOR"
+                ),
+                readability_reasons=(
+                    "the video file is not available to read",
+                ),
+            )
         if evidence.motion == "none":
             # No motion evidence was stored at import: measure
             # the frame-difference signature now, so the third
@@ -1644,6 +2127,16 @@ class MainWindow(QMainWindow):
                 record["muse_analysis"] = proposal.worker_analysis
             self._store_demo_record(record)
             self.current_project.save()
+            attempts = int(getattr(proposal, "worker_attempts", 0) or 0)
+            readability_reasons = []
+            readability = (proposal.worker_analysis or {}).get(
+                "readability"
+            )
+            if isinstance(readability, dict):
+                readability_reasons = [
+                    str(reason)
+                    for reason in readability.get("reasons") or []
+                ]
             reasons = {
                 "not_set_up": (
                     "ONLINE ANALYSIS IS NOT SET UP ON THIS "
@@ -1651,8 +2144,8 @@ class MainWindow(QMainWindow):
                 ),
                 "off": "ONLINE ANALYSIS IS SWITCHED OFF",
                 # Offline: the upload path refuses honestly with
-                # a plain "needs a connection" status and stops
-                # -- no local substitute build.
+                # a plain "needs a connection" status when no
+                # blueprint can be built from recovered evidence.
                 "unavailable": offline_refusal_status(),
                 "invalid_response": (
                     "THE ONLINE ANALYSIS REPLY COULD NOT BE USED"
@@ -1662,27 +2155,41 @@ class MainWindow(QMainWindow):
                 ),
             }
             if proposal.worker_status == "unreadable":
-                detail = ""
-                readability = (proposal.worker_analysis or {}).get(
-                    "readability"
-                )
-                if isinstance(readability, dict):
-                    detail = " ".join(
-                        str(reason)
-                        for reason in readability.get("reasons") or []
-                    ).strip()
-                reason = (
+                detail = " ".join(readability_reasons).strip()
+                segment = (
                     "THE VIDEO COULD NOT BE READ CLEARLY ENOUGH "
                     "TO IDENTIFY THE PRACTICAL"
                     + (f" — {detail}" if detail else "")
                 )
             else:
-                reason = reasons.get(
+                segment = reasons.get(
                     proposal.worker_status,
                     "ONLINE ANALYSIS COULD NOT READ THE VIDEO",
                 )
-            return None, self._cannot_tell_status(reason), None
+            return self._degraded_video_answer(
+                path, record, transcript, evidence,
+                worker_status=proposal.worker_status,
+                attempts=attempts,
+                segment=segment,
+                readability_reasons=readability_reasons,
+                partial_analysis=proposal.worker_analysis,
+            )
         analysis_dict = proposal.worker_analysis or {}
+        # Local transcript recovery rides on the analysis
+        # from here on: readings and hazards the narration
+        # states in plain words (a quadrat count the station
+        # refused as unitless) are recovered on this computer
+        # with their source spans, so the correction review,
+        # the library carry-over and the generated builder
+        # all see the numbers the video itself stated.
+        # Nothing in the transcript is sent anywhere new:
+        # the review already carries the transcript.
+        from ..assisted_analysis import attach_transcript_recovery
+
+        analysis_dict = attach_transcript_recovery(
+            analysis_dict, transcript.full_text
+        )
+        proposal.worker_analysis = analysis_dict
         record["muse_analysis"] = analysis_dict
         record["muse_analysis_status"] = "ok"
         segment = self._muse_analysis_segment(analysis_dict)
@@ -1701,10 +2208,12 @@ class MainWindow(QMainWindow):
         # path above is untouched): frames + transcript + the
         # local draft go to the review route, and only the
         # corrections that pass local validation reach the draft
-        # before design / blueprint. An unavailable route (the
-        # deployed Worker predates it) leaves the local draft
-        # standing, recorded honestly -- never a
-        # pretend-corrected draft.
+        # before design / blueprint. The review gets its full
+        # retry budget; an unavailable review leaves the local
+        # draft standing, recorded honestly in the blueprint's
+        # not-identified list -- never a pretend-corrected
+        # draft and never a silent loss.
+        stations_exhausted = []
         correction_result = None
         analysis_dict, correction_result = self._review_correct_draft(
             path, transcript, analysis_dict, record
@@ -1715,17 +2224,32 @@ class MainWindow(QMainWindow):
                 for part in (segment, correction_result.plain())
                 if part
             )
+            if correction_result.status != "ok":
+                stations_exhausted.append({
+                    "station": "review",
+                    "attempts": getattr(correction_result, "attempts", 0),
+                    "detail": (
+                        getattr(correction_result, "detail", "")
+                        or correction_result.status
+                    ),
+                })
+        else:
+            stations_exhausted.append({
+                "station": "review",
+                "attempts": 0,
+                "detail": "not set up",
+            })
         # Unknown practical: the design station configures the
         # standard platform from the analysis (catalogue modules
-        # and end effector only -- the builder validates it);
-        # when it is unavailable the generated practical is
-        # still built, with its platform default labelled.
+        # and end effector only -- the builder validates it),
+        # at its full retry budget; when it is unavailable the
+        # generated practical is still built, with its platform
+        # default labelled and the design named not identified.
         design_dict = None
         if self._stations_client_available(service, "design_client"):
-            try:
-                design_result = service.design(analysis_dict, None)
-            except Exception:
-                design_result = None
+            design_result, design_attempts = self._design_with_retry(
+                service, analysis_dict
+            )
             if (
                 design_result is not None
                 and design_result.status == "ok"
@@ -1742,10 +2266,18 @@ class MainWindow(QMainWindow):
                     "muse_design", "current", design_record
                 )
                 self.current_project.save()
-            elif design_result is not None:
-                record["muse_design_status"] = design_result.status
-                self._store_demo_record(record)
-                self.current_project.save()
+            else:
+                stations_exhausted.append({
+                    "station": "design",
+                    "attempts": design_attempts,
+                    "detail": (
+                        getattr(design_result, "status", "unavailable")
+                    ),
+                })
+                if design_result is not None:
+                    record["muse_design_status"] = design_result.status
+                    self._store_demo_record(record)
+                    self.current_project.save()
         draft, status = self._apply_generated_template(
             analysis_dict, design_dict, record, transcript,
             segment=segment,
@@ -1756,6 +2288,19 @@ class MainWindow(QMainWindow):
                 if correction_result is not None
                 else None
             ),
+            fit_proposals=(
+                list(correction_result.fit_proposals)
+                if correction_result is not None
+                and correction_result.status == "ok"
+                else ()
+            ),
+            answer_context={
+                "worker_status": "ok",
+                "attempts": int(
+                    getattr(proposal, "worker_attempts", 0) or 0
+                ),
+                "stations_exhausted": stations_exhausted,
+            },
         )
         return draft, status, None
 
@@ -1794,17 +2339,51 @@ class MainWindow(QMainWindow):
         # sequence, one section per procedure step -- real draft
         # text, nothing invented, no empty fake sections.
         draft_blueprint = build_draft_blueprint(analysis_dict)
-        try:
-            result = service.review(
-                video_path=path,
-                transcript_text=(
-                    str(transcript_text or "")
-                ),
-                draft=analysis_dict,
-                draft_blueprint=draft_blueprint,
+        # The review station gets its full retry budget: a
+        # retryable answer is retried up to MAX_WORKER_ATTEMPTS
+        # logical attempts before the review is given up on.
+        # Decided answers (route not deployed, not authorised,
+        # rejected) are not retried -- they will not change.
+        from ..assisted_analysis import MAX_WORKER_ATTEMPTS
+
+        decided_details = {
+            "route_not_deployed",
+            "not_authorised",
+            "rejected",
+            "no_frames",
+        }
+        result = None
+        total_attempts = 0
+        logical_attempts = 0
+        while logical_attempts < MAX_WORKER_ATTEMPTS:
+            logical_attempts += 1
+            try:
+                result = service.review(
+                    video_path=path,
+                    transcript_text=(
+                        str(transcript_text or "")
+                    ),
+                    draft=analysis_dict,
+                    draft_blueprint=draft_blueprint,
+                )
+            except Exception:
+                return analysis_dict, None
+            total_attempts += max(
+                1, int(getattr(result, "attempts", 0) or 0)
             )
-        except Exception:
-            return analysis_dict, None
+            if (
+                result.status in ("unavailable", "invalid_response")
+                and str(getattr(result, "detail", "") or "")
+                not in decided_details
+                and logical_attempts < MAX_WORKER_ATTEMPTS
+            ):
+                continue
+            break
+        if result is not None and logical_attempts > 1:
+            try:
+                result.attempts = total_attempts
+            except Exception:
+                pass
         record["correction"] = result.to_dict()
         self._store_demo_record(record)
         self.current_project.save()

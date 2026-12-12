@@ -108,6 +108,7 @@ Transport contract (the Worker is Prince's to deploy later):
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import math
 import os
@@ -134,6 +135,7 @@ __all__ = [
     "COVERAGE_HONESTY_THRESHOLD",
     "DEFAULT_ASSISTED_TIMEOUT_S",
     "JPEG_QUALITY",
+    "MAX_FRAME_SIDE_PX",
     "MAX_SAMPLED_FRAMES",
     "MAX_WORKER_ATTEMPTS",
     "OfferDecision",
@@ -197,6 +199,16 @@ SAMPLE_INTERVAL_S = 1.0
 MAX_SAMPLED_FRAMES = 60
 #: JPEG quality for sampled frames on the wire.
 JPEG_QUALITY = 80
+#: Longest side (pixels) a sampled frame is downscaled to before
+#: encoding. The model reads sampled frames to identify apparatus
+#: and actions; it gains nothing from 1080p/4K pixels, while the
+#: payload cost is real: 60 native-resolution frames can exceed
+#: the Worker's 20 MB body limit (a decided 413 the retry rule
+#: correctly refuses to retry) and the long upload + long
+#: provider wait is exactly where live connections dropped
+#: (2026-12-12 re-run). 768 px keeps apparatus and on-screen
+#: numbers legible at a fraction of the bytes.
+MAX_FRAME_SIDE_PX = 768
 
 #: The Worker route for assisted analysis (the checker's is /check).
 ASSISTED_ROUTE = "/assisted-analysis"
@@ -231,10 +243,31 @@ def is_retryable_worker_error(exc: BaseException) -> bool:
     the station has already decided, and retrying it only
     burns calls. A non-HTTP exception that is not a timeout
     or transport failure (a bad reply body, a programming
-    error) is not retryable either."""
+    error) is not retryable either.
+
+    Two transient classes the live re-run (2026-12-12) proved
+    were misclassified as decided failures, so 21 of 22
+    correction-loop failures never retried:
+
+    - HTTP 408 (request timeout) and 429 (rate limited) are
+      transient by definition -- the edge or the provider is
+      asking the caller to come back, not refusing the
+      request. Other 4xx statuses stay non-retryable.
+    - ``http.client`` transport failures (``IncompleteRead``,
+      ``BadStatusLine`` -- the connection dropped or garbled
+      mid-response during the Worker's long provider wait)
+      are ``HTTPException``\\ s, not ``OSError``\\ s, so the
+      old check let them fall through as non-retryable. A
+      dropped connection is exactly what a retry is for."""
     if isinstance(exc, urllib.error.HTTPError):
-        return exc.code is None or exc.code >= 500
+        return (
+            exc.code is None
+            or exc.code >= 500
+            or exc.code in (408, 429)
+        )
     if isinstance(exc, urllib.error.URLError):
+        return True
+    if isinstance(exc, http.client.HTTPException):
         return True
     return isinstance(exc, (TimeoutError, OSError))
 
@@ -432,6 +465,23 @@ def plan_sample_times(
     return [round(i * stride, 3) for i in range(max_frames)]
 
 
+def _downscale_frame(cv2, frame):
+    """``frame`` shrunk so its longest side is at most
+    :data:`MAX_FRAME_SIDE_PX` (aspect kept, never enlarged).
+    The recorded width/height are the encoded frame's own, so
+    a downscaled frame never claims pixels it does not carry."""
+    height, width = int(frame.shape[0]), int(frame.shape[1])
+    longest = max(width, height)
+    if longest <= MAX_FRAME_SIDE_PX or longest == 0:
+        return frame
+    scale = MAX_FRAME_SIDE_PX / longest
+    return cv2.resize(
+        frame,
+        (max(1, round(width * scale)), max(1, round(height * scale))),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
 def sample_frames(
     path: str | Path,
     interval_s: float = SAMPLE_INTERVAL_S,
@@ -461,6 +511,7 @@ def sample_frames(
     for index, _t, frame in iter_frames(path, stride=stride):
         if index not in wanted:
             continue
+        frame = _downscale_frame(cv2, frame)
         ok, encoded = cv2.imencode(
             ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY]
         )

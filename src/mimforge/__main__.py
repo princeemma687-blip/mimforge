@@ -51,6 +51,8 @@ SELF_TEST_MODULES = [
     "mimforge.firebase_sync",
     "mimforge.generated_practical",
     "mimforge.identification",
+    "mimforge.library_readings",
+    "mimforge.video_answer",
     "mimforge.manifest",
     "mimforge.models",
     "mimforge.muse_correction",

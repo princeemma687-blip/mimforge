@@ -927,11 +927,13 @@ def test_from_video_offline_cannot_tell_preserves_placeholder(
         clip, transcriber=_StubTranscriber("")
     )
     assert draft is not None
-    # "unavailable" is retried once inside refine_with_worker
-    # (Fix A F5), so the station is asked twice before the
-    # cannot-tell stands.
+    # "unavailable" uses the full retry budget inside
+    # refine_with_worker (Prince, 2026-12-12: every video
+    # gets an answer), so the station is asked
+    # MAX_WORKER_ATTEMPTS times before the answer is built
+    # from recovered evidence.
     assert [call[0] for call in fake.calls] == [
-        "analyse_video", "analyse_video",
+        "analyse_video", "analyse_video", "analyse_video",
     ]
     assert window.current_template_name == FROM_VIDEO_TEMPLATE_NAME
     assert "awaiting_video" in window.current_template_data
@@ -948,6 +950,13 @@ def test_from_video_offline_cannot_tell_preserves_placeholder(
     assert record["stored_media"]
     assert record["muse_analysis_status"] == "unavailable"
     assert "generated_practical" not in record
+    # The offline refusal is still an answer: a specific
+    # cannot-identify statement naming what is missing.
+    assert "CANNOT IDENTIFY" in status
+    assert "not identified" in status
+    assert record["video_answer"]["status"] == "cannot_identify"
+    assert record["video_answer"]["answered"] is True
+    assert record["video_answer"]["cannot_identify"]
 
 
 def test_from_video_unconfigured_cannot_tell_sends_nothing(
@@ -991,6 +1000,228 @@ def test_from_video_unreadable_plain_refusal(app, tmp_path):
     )
     assert record["muse_analysis_status"] == "unreadable"
     assert "generated_practical" not in record
+
+
+def test_from_video_exhausted_station_answers_from_transcript(
+    app, tmp_path
+):
+    """Provider exhausted after the full retry budget: the
+    video still gets an answer -- a blueprint built from the
+    recovered transcript evidence, with the exhausted station
+    named in its not-identified list. Never a bare fail."""
+    window = _from_video_window(tmp_path)
+    fake = _FakeStations()
+    fake.analyse_result = AnalyseVideoResult(status="unavailable")
+    window.stations_service = fake
+    clip = _tiny_video(tmp_path)
+    draft = window.import_demonstration(
+        clip,
+        transcriber=_StubTranscriber(
+            "And place the stopper ensuring no bubbles are "
+            "trapped inside. Now remove the stopper and add "
+            "10 drops of DO1 reagent followed by 10 drops of "
+            "DO2 reagent. Place stopper back again and mix "
+            "well. Allow it to stand for 20 minutes. Now "
+            "add 10-12 drops of DO3 reagent."
+        ),
+    )
+    assert draft is not None
+    assert [call[0] for call in fake.calls].count(
+        "analyse_video"
+    ) == 3
+    assert window.current_template_name.startswith("generated:")
+    status = window.author_panel.import_status_label.text()
+    assert GENERATED_LABEL in status
+    assert "ANSWER BUILT FROM RECOVERED EVIDENCE" in status
+    record = window.current_project.get_record(
+        "demonstration", "current"
+    )
+    assert record["video_answer"]["status"] == "blueprint"
+    assert record["video_answer"]["answered"] is True
+    assert any(
+        "online analysis" in item
+        for item in record["video_answer"]["cannot_identify"]
+    )
+    window.close()
+
+
+def _flame_unknown_analysis() -> VideoAnalysis:
+    return VideoAnalysis(
+        apparatus=(
+            AnalysedApparatus(name="Bunsen burner", quantity=1),
+            AnalysedApparatus(
+                name="wire loop on cork holder", quantity=1
+            ),
+            AnalysedApparatus(name="glass beaker", quantity=1),
+        ),
+        materials=(
+            AnalysedMaterial(name="lithium chloride powder"),
+            AnalysedMaterial(name="sodium chloride powder"),
+        ),
+        actions=(TimedAction(t_seconds=4.0, label="grasp"),),
+        procedure_steps=(
+            ProcedureStep(
+                title="Prepare wire in liquid",
+                detail=(
+                    "Place the wire loop end into the beaker "
+                    "of clear liquid."
+                ),
+                action="translate",
+            ),
+            ProcedureStep(
+                title="Collect sample on wire",
+                detail=(
+                    "Dip the wire loop into the powder to "
+                    "pick up a sample."
+                ),
+                action="grasp",
+                effect="blue sample adheres to wire loop",
+            ),
+            ProcedureStep(
+                title="Heat sample in Bunsen flame",
+                detail=(
+                    "Hold the wire with the sample in the "
+                    "edge of the Bunsen flame."
+                ),
+                action="heat",
+                effect="flame turns crimson-red around sample",
+            ),
+        ),
+        sequence=(
+            "Prepare the wire, collect the sample, heat it "
+            "in the flame and observe the colour."
+        ),
+        practical_title="Flame tests",
+        subject="Chemistry",
+        confidence={"apparatus": 0.9, "overall": 0.86},
+    )
+
+
+class _FakeCorrection:
+    """A correction service at the documented seam:
+    ``MainWindow.correction_service``."""
+
+    def __init__(self, result):
+        self.result = result
+        self.calls: list = []
+
+    def review(self, video_path=None, **kwargs):
+        self.calls.append((video_path, kwargs))
+        return self.result
+
+
+def _window_with_suggested_fit(tmp_path):
+    from mimforge.muse_correction import CorrectionResult
+    from mimforge.video_answer import validate_fit_proposals
+
+    window = _from_video_window(tmp_path)
+    fake = _fake_with_analysis(_flame_unknown_analysis())
+    window.stations_service = fake
+    draft = _flame_unknown_analysis().to_dict()
+    fits, dropped = validate_fit_proposals(
+        [
+            {
+                "kind": "test",
+                "target": "second flame test",
+                "item": {
+                    "title": "Heat further sample in Bunsen flame",
+                    "detail": (
+                        "Hold the wire loop in the Bunsen "
+                        "flame for the second sample."
+                    ),
+                    "effect": "flame turns yellow",
+                },
+                "rationale": (
+                    "A second flame test is plausible for "
+                    "this task; it was not observed"
+                ),
+                "confidence": 0.6,
+            }
+        ],
+        draft=draft,
+    )
+    assert not dropped
+    window.correction_service = _FakeCorrection(
+        CorrectionResult(
+            status="ok",
+            corrected_analysis=draft,
+            applied=[],
+            dropped=[],
+            fit_proposals=fits,
+        )
+    )
+    clip = _tiny_video(tmp_path)
+    window.import_demonstration(
+        clip,
+        transcriber=_StubTranscriber(
+            "seeing this crimson colour indicates lithium"
+        ),
+    )
+    return window
+
+
+def test_suggested_fit_waits_for_teacher_approval(app, tmp_path):
+    """Permission first: a suggested fit is offered in the
+    panel and stays out of the blueprint until the teacher
+    approves it; approved, it renders fitted."""
+    window = _window_with_suggested_fit(tmp_path)
+    assert window.current_template_name.startswith("generated:")
+    panel = window.author_panel
+    assert panel.fit_list.count() == 1
+    assert "SUGGESTED FIT — APPROVE TO INCLUDE" in (
+        panel.fit_list.item(0).text()
+    )
+    record = window.current_project.get_record(
+        "demonstration", "current"
+    )
+    assert record["generated_practical"]["fitted_items"] == []
+    assert any(
+        "second flame test" in item
+        for item in record["generated_practical"][
+            "cannot_identify"
+        ]
+    )
+
+    panel.fit_approve_all_button.click()
+    status = panel.import_status_label.text()
+    assert "FITTED" in status
+    record = window.current_project.get_record(
+        "demonstration", "current"
+    )
+    fitted = record["generated_practical"]["fitted_items"]
+    assert len(fitted) == 1
+    assert fitted[0]["status"] == "approved"
+    assert "FITTED — TEACHER APPROVED" in panel.fit_list.item(
+        0
+    ).text()
+    assert not any(
+        "second flame test" in item
+        for item in record["generated_practical"][
+            "cannot_identify"
+        ]
+    )
+    window.close()
+
+
+def test_declined_fit_stays_not_identified(app, tmp_path):
+    """Declining a suggested fit keeps the gap listed as not
+    identified and builds nothing fitted."""
+    window = _window_with_suggested_fit(tmp_path)
+    panel = window.author_panel
+    panel.fit_list.setCurrentRow(0)
+    panel.fit_decline_button.click()
+    record = window.current_project.get_record(
+        "demonstration", "current"
+    )
+    assert record["generated_practical"]["fitted_items"] == []
+    assert any(
+        "second flame test" in item and "declined" in item
+        for item in record["generated_practical"][
+            "cannot_identify"
+        ]
+    )
+    assert "stays not identified" in panel.fit_list.item(0).text()
+    window.close()
 
 
 def test_library_import_no_auto_send_then_explicit_build(

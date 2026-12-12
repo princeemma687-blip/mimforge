@@ -21,6 +21,7 @@ Custody rules, by design:
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -227,7 +228,18 @@ class FirebaseAuthClient:
             raw = exc.read() if hasattr(exc, "read") else b""
             code = self._error_code(raw)
             raise AuthError(code) from exc
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        except (
+            urllib.error.URLError,
+            OSError,
+            TimeoutError,
+            http.client.HTTPException,
+        ) as exc:
+            # http.client drops (IncompleteRead, BadStatusLine)
+            # are transport failures too -- the same family
+            # the station retry classifier missed (2026-12-12:
+            # a dropped sign-in response surfaced as a raw
+            # IncompleteRead instead of the honest NETWORK
+            # error the caller handles).
             raise AuthError("NETWORK", _NETWORK_ERROR) from exc
         try:
             parsed = json.loads(raw.decode("utf-8")) if raw else {}

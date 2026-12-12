@@ -26,7 +26,13 @@ Readings extracted:
   numbers such as "three minutes"),
 - angles (deg, including "forty-five degrees"),
 - counts, but ONLY a number next to a counted noun ("6 daisies",
-  "seven daisies") -- a bare count with no noun is not a reading,
+  "seven daisies") or a count label ("population 6") -- a bare
+  count with no noun is not a reading. A count is a legitimate
+  unitless reading: it is labelled with the unit ``"count"``
+  and its counted noun, never refused for having no physical
+  unit. A count the narration calls a mean / average is
+  labelled a mean count and marked derived -- a worked result,
+  never a plain reading,
 - lengths (m / cm / mm / inch, including "six inches" and
   "6-inch"), masses (g / kg), volumes (cup / ml / L),
   forces / voltages / currents (N / V / A) and magnifications
@@ -224,9 +230,23 @@ _LIST_SEP = r"(?:\s*[/,]\s*)"
 #: no unit and none of these nouns is NOT a reading -- that is
 #: what keeps a machine display ("1 / 2.5 / 0") out.
 _COUNT_NOUNS = (
-    r"daisies|daisy|flowers?|organisms?|plants?|seeds?|"
-    r"quadrats?|items?|pieces?|chicks?|eggs?|cells?"
+    r"daisies|daisy|flowers?|organisms?|individuals?|plants?|"
+    r"seeds?|quadrats?|items?|pieces?|chicks?|eggs?|cells?|"
+    r"colonies|colony|snails?|worms?|insects?|trees?|"
+    r"seedlings?|sprouts?|leaves|leaf"
 )
+
+#: Labels that name a count outright ("population 6", "count:
+#: 6", "tally 6"): the number after one of these is a count
+#: reading even when no counted noun stands beside it. The
+#: bare labels are "population" / "tally" only -- "count"
+#: alone is usually the verb ("we count 6 daisies", already
+#: covered by the counted-noun pattern), so it needs a
+#: separator ("count: 6", "count is 6"). A bare number with
+#: neither a counted noun nor one of these labels is still
+#: not a reading.
+_COUNT_LABELS_BARE = r"population|tally"
+_COUNT_LABELS_SEPARATED = r"count|total\s+count|number\s+counted"
 
 
 def _canonical_unit(matched: str) -> tuple[str, str] | None:
@@ -257,8 +277,9 @@ def _reading(
     span: str,
     source: str,
     range_values: tuple[float, float] | None = None,
+    derived: bool = False,
 ) -> dict:
-    return {
+    item = {
         "label": label,
         "kind": kind,
         "value": value,
@@ -271,6 +292,37 @@ def _reading(
         "span": span,
         "source": source,
     }
+    if derived:
+        # A worked result the narration itself calls a mean /
+        # average: carried as derived, never as a plain reading.
+        item["derived"] = True
+    return item
+
+
+def _sentence_before(text: str, start: int) -> str:
+    """The text of the sentence containing ``start``, up to
+    ``start`` -- the context a count is stated in (a mean is
+    named in the same sentence: "find a mean average ...
+    this is seven daisies")."""
+    boundary = max(
+        text.rfind(".", 0, start),
+        text.rfind("!", 0, start),
+        text.rfind("?", 0, start),
+        text.rfind("\n", 0, start),
+    )
+    return text[boundary + 1:start]
+
+
+def _is_mean_context(text: str, start: int) -> bool:
+    """True when the sentence states a mean / average before
+    the number at ``start``."""
+    return bool(
+        re.search(
+            r"\b(mean|average)\b",
+            _sentence_before(text, start),
+            re.IGNORECASE,
+        )
+    )
 
 
 def _scan_readings(text: str, source: str) -> list[dict]:
@@ -351,6 +403,14 @@ def _scan_readings(text: str, source: str) -> list[dict]:
         r"(?![A-Za-z])"
     )
     for match in single_pattern.finditer(text):
+        if re.search(
+            r"\bnearest\s*$",
+            text[max(0, match.start() - 30):match.start()],
+            re.IGNORECASE,
+        ):
+            # "to the nearest 0.1 milliliters" states a
+            # precision, not a reading value.
+            continue
         unit = _canonical_unit(match.group("unit"))
         if unit is None:
             continue
@@ -400,9 +460,49 @@ def _scan_readings(text: str, source: str) -> list[dict]:
             ),
         )
 
+    # 4b. Areas: "one meter squared", "1 m2" spelled out as
+    #     "square metres" -- an area, not a length. Claimed
+    #     before the single-number length pattern can take the
+    #     "meter" half of it.
+    area_pattern = re.compile(
+        rf"(?P<num>{_NUMBER}|{_WORD_NUMBER_ALTERNATION})\s+"
+        r"(?:(?i:meters?|metres?)\s+squared|square\s+"
+        r"(?i:meters?|metres?|centimeters?|centimetres?))"
+        r"\b",
+        re.IGNORECASE,
+    )
+    for match in area_pattern.finditer(text):
+        raw = match.group("num")
+        value = (
+            _number_value(raw)
+            if re.fullmatch(_NUMBER, raw)
+            else _word_number(raw)
+        )
+        if value is None:
+            continue
+        add(
+            match.start(),
+            match.end(),
+            3,
+            _reading(
+                label="area",
+                kind="area",
+                value=value,
+                unit="m²",
+                span=match.group(0),
+                source=source,
+            ),
+        )
+
     # 5. Counts: a number next to a counted noun -- "6 daisies",
-    #    "seven daisies". A bare number with no noun is not a
-    #    reading (see the module docstring).
+    #    "seven daisies" -- or after a count label --
+    #    "population 6". A bare number with no noun and no
+    #    count label is not a reading (see the module
+    #    docstring). A count is labelled with the unit
+    #    "count": it is a legitimate unitless reading, never
+    #    refused for having no physical unit. A count the
+    #    sentence calls a mean / average is labelled a mean
+    #    count and marked derived.
     count_pattern = re.compile(
         rf"(?P<num>{_NUMBER}|{_WORD_NUMBER_ALTERNATION})\s+"
         rf"(?P<noun>{_COUNT_NOUNS})\b",
@@ -418,17 +518,52 @@ def _scan_readings(text: str, source: str) -> list[dict]:
         if value is None:
             continue
         noun = match.group("noun").lower()
+        mean = _is_mean_context(text, match.start())
         add(
             match.start(),
             match.end(),
             5,
             _reading(
-                label=f"count of {noun}",
+                label=(
+                    f"mean count of {noun}" if mean
+                    else f"count of {noun}"
+                ),
                 kind="count",
                 value=value,
-                unit="",
+                unit="count",
                 span=match.group(0),
                 source=source,
+                derived=mean,
+            ),
+        )
+
+    count_label_pattern = re.compile(
+        rf"\b(?P<label>{_COUNT_LABELS_BARE})\b\s*(?::|=|is|was|of)?\s*"
+        rf"(?P<num>{_NUMBER})\b"
+        rf"|\b(?P<label2>{_COUNT_LABELS_SEPARATED})\b\s*"
+        rf"(?::|=|is|was|of)\s*(?P<num2>{_NUMBER})\b",
+        re.IGNORECASE,
+    )
+    for match in count_label_pattern.finditer(text):
+        label_word = " ".join(
+            (match.group("label") or match.group("label2")).lower().split()
+        )
+        number = match.group("num") or match.group("num2")
+        mean = _is_mean_context(text, match.start())
+        add(
+            match.start(),
+            match.end(),
+            5,
+            _reading(
+                label=(
+                    f"mean {label_word}" if mean else label_word
+                ),
+                kind="count",
+                value=_number_value(number),
+                unit="count",
+                span=match.group(0),
+                source=source,
+                derived=mean,
             ),
         )
 

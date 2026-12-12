@@ -1066,6 +1066,9 @@ class IdentificationProposal:
     worker_sequence: str = ""
     video_contributed_measurement: bool = False
     worker_analysis: Optional[dict] = None
+    #: Logical analyse attempts made (the full retry budget is
+    #: MAX_WORKER_ATTEMPTS before the station is given up on).
+    worker_attempts: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -1084,6 +1087,7 @@ class IdentificationProposal:
             "video_contributed_measurement": bool(
                 self.video_contributed_measurement
             ),
+            "worker_attempts": int(self.worker_attempts or 0),
         }
 
     @classmethod
@@ -1131,6 +1135,10 @@ class IdentificationProposal:
             video_contributed_measurement=bool(
                 data.get("video_contributed_measurement", False)
             ),
+            worker_attempts=int(data.get("worker_attempts") or 0)
+            if isinstance(data.get("worker_attempts"), (int, float))
+            and not isinstance(data.get("worker_attempts"), bool)
+            else 0,
         )
 
     def plain(self) -> str:
@@ -1497,12 +1505,15 @@ def refine_with_worker(
 
     ``video_path`` lets the station sample the frames itself
     (the live UI path passes the path, not pre-sampled frames).
-    On ``unavailable`` only -- the Worker could not be reached,
-    or an attempt raised -- the call is tried ONCE more
-    (two attempts total); any other status (``invalid_response``,
-    ``not_set_up``, ``capped``) is answered as-is, never
-    retried. A retry does not double-count against the daily
-    cap: the service counts only ``ok`` results. The attempt
+    The full retry budget is used before the station is given
+    up on (Prince, 2026-12-12: every video gets an answer): a
+    retryable status -- ``unavailable``, ``invalid_response``
+    or ``no_frames``, or an attempt that raised -- is retried
+    up to :data:`~mimforge.assisted_analysis.MAX_WORKER_ATTEMPTS`
+    logical attempts, each of which already retries transport
+    failures inside the station. A decided status
+    (``not_set_up``, ``off``, ``unreadable``) is answered
+    as-is: retrying it cannot change the answer. The attempt
     count is named in the evidence when a retry happened.
     """
     local = propose_template(
@@ -1516,10 +1527,12 @@ def refine_with_worker(
             "The Worker is not set up -- the local proposal stands."
         ]
         return local
+    from .assisted_analysis import MAX_WORKER_ATTEMPTS
+
     hints = _hints_for(templates)
     result = None
     attempts = 0
-    while attempts < 2:
+    while attempts < MAX_WORKER_ATTEMPTS:
         attempts += 1
         try:
             if service is not None:
@@ -1544,18 +1557,22 @@ def refine_with_worker(
         except Exception:
             result = None
         status = getattr(result, "status", "unavailable")
-        if status == "unavailable" and attempts < 2:
+        if (
+            status in ("unavailable", "invalid_response", "no_frames")
+            and attempts < MAX_WORKER_ATTEMPTS
+        ):
             continue
         break
 
     status = getattr(result, "status", "unavailable")
     retry_line = (
-        " The video analysis was tried twice."
+        f" The video analysis was tried {attempts} times."
         if attempts > 1
         else ""
     )
     if status != "ok" or getattr(result, "analysis", None) is None:
         local.worker_status = status if isinstance(status, str) else "unavailable"
+        local.worker_attempts = attempts
         # The analysis is kept even on a failed status when the
         # station sent one: an "unreadable" reply carries the
         # cleared analysis with its readability reasons, and the
@@ -1585,6 +1602,7 @@ def refine_with_worker(
         refined_evidence, templates=templates, candidate=candidate
     )
     refined.worker_status = "ok"
+    refined.worker_attempts = attempts
     refined.worker_apparatus = tuple(names)
     refined.worker_sequence = getattr(analysis, "sequence", "") or ""
     refined.worker_analysis = _analysis_as_dict(analysis)
@@ -1800,7 +1818,7 @@ def identification_lines(proposal) -> list[str]:
 #: standard consequence of that action, never a measurement;
 #: "absent" means nothing was recovered and nothing was
 #: inferred -- the effect is left blank for the teacher.
-CAUSE_EFFECT_SOURCES = ("recovered", "teacher_confirm", "absent")
+CAUSE_EFFECT_SOURCES = ("recovered", "teacher_confirm", "fitted", "absent")
 
 
 @dataclass(frozen=True)
@@ -2580,7 +2598,7 @@ def cause_effect_summary(items) -> dict:
     steps have a recovered effect, how many a teacher-confirm
     inference, how many none at all."""
     counts = {"total": 0, "recovered": 0, "teacher_confirm": 0,
-              "absent": 0}
+              "fitted": 0, "absent": 0}
     for item in items or ():
         source = (
             item.get("source") if isinstance(item, dict)

@@ -36,6 +36,8 @@ original top-level layout and no credential.
 
 from __future__ import annotations
 
+import http.client
+
 import json
 import os
 import urllib.error
@@ -331,7 +333,12 @@ class FirestoreRestBackend:
             raise SyncError(
                 f"the sync service refused (status {status}): {message}"
             ) from exc
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        except (
+            urllib.error.URLError,
+            OSError,
+            TimeoutError,
+            http.client.HTTPException,
+        ) as exc:
             raise SyncError(
                 "the sync service could not be reached — "
                 "check the network connection"

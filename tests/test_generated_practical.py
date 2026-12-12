@@ -571,7 +571,14 @@ def test_invalid_step_primitives_and_refs_are_dropped():
 # ---------------------------------------------------------------- transcript
 
 
-def test_transcript_is_procedure_fallback_and_readings_not_parsed():
+def test_transcript_is_procedure_fallback_and_stated_readings_recovered():
+    """The transcript is the procedure fallback, and a number
+    the narration states plainly ("42 newtons") is recovered
+    locally with its source span (s73 fix wave: the builder
+    used to parse no readings from the transcript, so counts
+    the station refused were lost even though the narration
+    stated them). A bare number with no unit and no counted
+    noun still recovers nothing."""
     payload = _density_payload(sequence="", actions=[])
     del payload["quantities"]
     transcript = (
@@ -585,10 +592,27 @@ def test_transcript_is_procedure_fallback_and_readings_not_parsed():
     assert result.status == "ok", result.reasons
     meta = result.template_data["generated_practical"]
     assert meta["procedure_source"] == "transcript"
-    # The heard number is NOT parsed into a reading by this builder.
-    assert result.recovered_readings == ()
-    assert result.template_data["observation_spec"]["rows"] == []
-    assert any("transcript" in item for item in result.not_recovered)
+    # The heard number is recovered, attributed to its span.
+    assert len(result.recovered_readings) == 1
+    heard = result.recovered_readings[0]
+    assert heard["value"] == 42.0 and heard["unit"] == "N"
+    assert heard["source"] == "transcript"
+    assert heard["span"] == "42 newtons"
+    assert result.template_data["observation_spec"]["rows"] == [
+        {"force": 42.0}
+    ]
+    # A bare display number in the narration recovers nothing.
+    bare = build_generated_practical(
+        payload,
+        transcript_text=(
+            "First hang the solid from the spring balance. "
+            "Then lower the solid into the beaker of water. "
+            "The screen shows 42."
+        ),
+    )
+    assert bare.status == "ok", bare.reasons
+    assert bare.recovered_readings == ()
+    assert bare.template_data["observation_spec"]["rows"] == []
 
 
 # ------------------------------------------------------- F8 primitives
@@ -743,11 +767,13 @@ def test_derived_reading_flagged_seen_conclusion():
 
 def test_unitless_reading_flagged_and_listed():
     """A reading recovered without a unit gains a note and is
-    listed: a unit must never slip through silently."""
+    listed: a unit must never slip through silently. (A count
+    is not unitless in this sense: it is labelled as a count
+    -- see the s73 count tests.)"""
     payload = _density_payload(
         quantities={
             "weight in air": {"value": 2.6, "unit": "N"},
-            "counts": {"value": 20},
+            "extension": {"value": 20},
         }
     )
     result = build_generated_practical(payload)
@@ -755,10 +781,10 @@ def test_unitless_reading_flagged_and_listed():
     unitless = [
         r for r in result.recovered_readings if not r["unit"]
     ]
-    assert [r["name"] for r in unitless] == ["counts"]
+    assert [r["name"] for r in unitless] == ["extension"]
     assert "No unit was recovered" in unitless[0]["note"]
     metadata = result.template_data["generated_practical"]
-    assert "counts" in metadata["reading_flags"]["unitless_readings"]
+    assert "extension" in metadata["reading_flags"]["unitless_readings"]
 
 
 # -------------------------------------------------------- valueless axes
@@ -1990,9 +2016,17 @@ def test_bare_display_readings_dropped_not_presented():
     -- unitless numbers naming no quantity -- are dropped,
     never presented as readings. A real reading WITH a unit
     (0.00 V) stays, and a named quantity with a stated value
-    but a missing unit ("counts" 20) stays, flagged unitless."""
+    but a missing unit ("counts" 20) stays, labelled as a
+    count."""
     payload = {
-        "apparatus": [{"name": "sewing machine"}],
+        # The voltage reading is a real instrument reading:
+        # its voltmeter is part of the evidence (a unit-stated
+        # value with no instrument measuring it is dropped
+        # as unsupported -- see test_builder_evidence_gates).
+        "apparatus": [
+            {"name": "sewing machine"},
+            {"name": "voltmeter"},
+        ],
         "procedure_steps": [
             {
                 "title": "Fold fabric",
@@ -2048,11 +2082,14 @@ def test_bare_display_readings_dropped_not_presented():
     assert voltage["value"] == 0.0 and voltage["unit"] == "V"
     assert "voltage" in labels
     assert spec["rows"] == [{"voltage": 0.0}]
-    # The named unitless quantity stays, flagged unitless.
+    # The count quantity stays, labelled as a count (a
+    # legitimate unitless reading, not a missing unit).
     counts = next(r for r in result.recovered_readings if r["name"] == "counts")
-    assert counts["value"] == 20 and counts["unit"] == ""
+    assert counts["value"] == 20 and counts["unit"] == "count"
+    assert "labelled as a count" in counts["note"]
     flags = result.template_data["generated_practical"]["reading_flags"]
-    assert "counts" in flags["unitless_readings"]
+    assert "counts" in flags["count_readings"]
+    assert "counts" not in flags["unitless_readings"]
     # The dropped readings are recorded, warned about, and
     # listed as not recovered -- never silently dropped.
     assert list(flags["dropped_bare_display_readings"]) == list(junk)

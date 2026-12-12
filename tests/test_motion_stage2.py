@@ -196,9 +196,13 @@ def test_every_button_on_each_panel_is_wired(app, tmp_path):
     # Projects carries 11: the nine it always had, plus COPY
     # and DELETE (Fix C, 2026-12-11) -- both wired, both
     # counted, neither removed.
+    # Author carries 15: the eleven it always had, plus the
+    # four suggested-fit permission buttons (approve / decline
+    # per fit, approve all, decline all; 2026-12-12) -- all
+    # wired, all counted.
     assert counts == {
         "Projects": 11,
-        "Author": 11,
+        "Author": 15,
         "Design": 7,
         "Simulate": 8,
         "Playback": 9,

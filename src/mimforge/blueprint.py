@@ -1924,6 +1924,155 @@ def _tracking_identity_html(demonstration, template_data=None) -> str:
     return "\n".join(out)
 
 
+def _video_answer_html(template_data) -> str:
+    """The from-video answer section: what was identified and
+    fitted, and what could not be identified.
+
+    Every generated blueprint renders BOTH halves: the
+    apparatus, steps, readings and effects recovered from the
+    video (labelled recovered), the teacher-approved fits
+    (labelled fitted, never recovered), the suggested fits
+    still awaiting approval, and every unrecovered item as
+    "not identified — teacher to confirm". A library template
+    renders nothing. Malformed metadata renders the
+    not-recovered list it carries, never a crash."""
+    if not isinstance(template_data, dict):
+        return ""
+    metadata = template_data.get("generated_practical")
+    if not isinstance(metadata, dict):
+        return ""
+    identified = metadata.get("identified")
+    if not isinstance(identified, dict):
+        identified = {}
+    cannot = [
+        str(item).strip()
+        for item in (metadata.get("cannot_identify") or [])
+        if str(item).strip()
+    ]
+    if not cannot:
+        # An older generated template without the explicit
+        # list: its not-recovered entries are the same gaps,
+        # stated in the cannot-identify form.
+        cannot = [
+            f"{str(item).strip()} — not identified — teacher to confirm"
+            if "not identified" not in str(item)
+            else str(item).strip()
+            for item in (metadata.get("not_recovered") or [])
+            if str(item).strip()
+        ]
+    fitted_items = [
+        item for item in (metadata.get("fitted_items") or [])
+        if isinstance(item, dict)
+    ]
+    fit_proposals = [
+        item for item in (metadata.get("fit_proposals") or [])
+        if isinstance(item, dict)
+    ]
+    pending_fits = [
+        item for item in fit_proposals
+        if str(item.get("status") or "pending") == "pending"
+    ]
+    declined_fits = [
+        item for item in fit_proposals
+        if str(item.get("status") or "") == "declined"
+    ]
+    fit_counts = metadata.get("fit_counts")
+    out = [
+        "<h3>WHAT WAS IDENTIFIED AND FITTED — AND WHAT "
+        "COULD NOT BE IDENTIFIED</h3>"
+    ]
+    if isinstance(fit_counts, dict):
+        out.append(
+            "<p>"
+            f"Recovered {fit_counts.get('recovered', 0)} item(s), "
+            "fitted (teacher approved) "
+            f"{fit_counts.get('fitted_approved', 0)}, "
+            "not identified "
+            f"{fit_counts.get('not_identified', len(cannot))}. "
+            "Recovered items were seen or heard in the video; "
+            "fitted items are teacher-approved suggestions and "
+            "were not recovered from the video; not-identified "
+            "items are listed for the teacher to confirm.</p>"
+        )
+    out.append("<h4>IDENTIFIED FROM THE VIDEO — RECOVERED</h4>")
+    rows = []
+    for key, label in (
+        ("apparatus", "APPARATUS"),
+        ("materials", "MATERIALS"),
+        ("steps", "STEPS"),
+        ("readings", "READINGS"),
+        ("effects", "EFFECTS"),
+        ("hazards", "HAZARDS"),
+    ):
+        values = [
+            str(value).strip()
+            for value in (identified.get(key) or [])
+            if str(value).strip()
+        ]
+        detail = (
+            "; ".join(values)
+            if values
+            else "none recovered — see the not-identified list below"
+        )
+        rows.append(
+            f"<tr><td>{label}</td><td>{_esc(detail)}</td></tr>"
+        )
+    out.append(
+        "<table><thead><tr><th>ITEM</th><th>RECOVERED FROM "
+        "THE VIDEO</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
+    )
+    out.append("<h4>FITTED — TEACHER APPROVED</h4>")
+    if fitted_items:
+        items = "".join(
+            "<li>FITTED — TEACHER APPROVED: "
+            f"{_esc(item.get('target') or '')} — "
+            f"{_esc(item.get('display') or '')} "
+            f"({_esc(item.get('rationale') or '')}) — not "
+            "recovered from the video</li>"
+            for item in fitted_items
+        )
+        out.append(f"<ul>{items}</ul>")
+    else:
+        out.append(
+            "<p>No fitted items have been approved. Nothing "
+            "in this blueprint is presented as recovered "
+            "unless it was recovered from the video.</p>"
+        )
+    if pending_fits:
+        out.append("<h4>SUGGESTED FITS — APPROVE TO INCLUDE</h4>")
+        items = "".join(
+            "<li>SUGGESTED FIT — APPROVE TO INCLUDE: "
+            f"{_esc(item.get('target') or '')} — "
+            f"{_esc(item.get('display') or '')} "
+            f"({_esc(item.get('rationale') or '')}) — not "
+            "included until the teacher approves it</li>"
+            for item in pending_fits
+        )
+        out.append(f"<ul>{items}</ul>")
+    if declined_fits:
+        out.append("<h4>SUGGESTED FITS DECLINED</h4>")
+        items = "".join(
+            "<li>SUGGESTED FIT DECLINED: "
+            f"{_esc(item.get('target') or '')} — "
+            f"{_esc(item.get('display') or '')} — stays "
+            "not identified below</li>"
+            for item in declined_fits
+        )
+        out.append(f"<ul>{items}</ul>")
+    out.append("<h4>WHAT COULD NOT BE IDENTIFIED</h4>")
+    if cannot:
+        items = "".join(
+            f"<li>{_esc(item)}</li>" for item in cannot
+        )
+        out.append(f"<ul>{items}</ul>")
+    else:
+        out.append(
+            "<p>Nothing is listed as not identified.</p>"
+        )
+    return "\n".join(out)
+
+
 def _worked_example_html(template_data: dict) -> str:
     """The worked example for the verification section: the
     template's readings table and the working that follows from
@@ -1985,7 +2134,12 @@ def _worked_example_html(template_data: dict) -> str:
         used_steps: set = set()
         items = ""
         for title in method:
-            notes: list = []
+            # Named apart from the worked-example ``notes``
+            # above: rebinding ``notes`` here once hid every
+            # worked-example note (precision notes, source
+            # spans, not-recovered lines) behind a literal
+            # "[]" in the rendered section.
+            step_notes: list = []
             for index, step in enumerate(ordered_steps):
                 if index in used_steps:
                     continue
@@ -1995,15 +2149,15 @@ def _worked_example_html(template_data: dict) -> str:
                 for note in step.get("notes") or []:
                     text = str(note).strip()
                     if text:
-                        notes.append(text)
+                        step_notes.append(text)
                         shown_technique_notes.add(text)
                 break
             notes_html = ""
-            if notes:
+            if step_notes:
                 notes_items = "".join(
                     "<li>Technique note: "
                     f"{_esc(note)}</li>"
-                    for note in notes
+                    for note in step_notes
                 )
                 notes_html = f"<ul>{notes_items}</ul>"
             items += f"<li>{_esc(title)}{notes_html}</li>"
@@ -2078,6 +2232,62 @@ def _worked_example_html(template_data: dict) -> str:
             "NUMBERS DISAGREE</h3>"
             f"<ul>{items}</ul>"
         )
+    # The video's own readings, when a library template was
+    # applied to a video: rendered first, as the readings of
+    # record, with their sources -- the template table that
+    # follows is the template's worked example over assumed
+    # values, never the video's readings.
+    video = example.get("video_readings")
+    video_html = ""
+    if isinstance(video, dict):
+        v_head = "".join(
+            f"<th>{_esc(cell)}</th>" for cell in video.get("headers") or []
+        )
+        v_body = "".join(
+            "<tr>"
+            + "".join(
+                f'<td class="num">{_esc(cell)}</td>' for cell in row
+            )
+            + "</tr>"
+            for row in video.get("rows") or []
+        )
+        derived_body = "".join(
+            "<tr>"
+            + "".join(
+                f'<td class="num">{_esc(cell)}</td>' for cell in row
+            )
+            + "</tr>"
+            for row in video.get("derived_rows") or []
+        )
+        video_html = (
+            f"<h3>{_esc(video.get('label') or 'READINGS RECOVERED FROM THIS VIDEO')} — THE READINGS OF RECORD</h3>"
+        )
+        if video.get("rows"):
+            video_html += (
+                "<p>These readings were recovered from this "
+                "video itself. They are the readings of record "
+                "for this video; a teacher confirms them "
+                "against the video before use.</p>"
+                f"<table><thead><tr>{v_head}</tr></thead>"
+                f"<tbody>{v_body}</tbody></table>"
+            )
+        else:
+            video_html += (
+                "<p>No readings were recovered from this "
+                "video, so there are no video readings of "
+                "record. A teacher supplies the readings; "
+                "none have been invented.</p>"
+            )
+        if derived_body:
+            video_html += (
+                "<p>Derived from the video readings (shown "
+                "only as derived, not as readings):</p>"
+                f"<table><thead><tr>{v_head}</tr></thead>"
+                f"<tbody>{derived_body}</tbody></table>"
+            )
+        if video.get("note"):
+            video_html += f"<p>{_esc(video['note'])}</p>"
+
     label = dossier.generated_label(template_data)
     teacher_confirm = bool(
         label
@@ -2109,6 +2319,21 @@ def _worked_example_html(template_data: dict) -> str:
                 "fabricated.</p>"
             )
         )
+    elif video_html:
+        heading = (
+            "<h3>TEMPLATE WORKED EXAMPLE — ASSUMED VALUES, "
+            "NOT RECOVERED FROM THIS VIDEO</h3>"
+        )
+        intro = (
+            "<p>The template's worked readings, and the "
+            "arithmetic that follows from them, so the "
+            "template's fitted values above can be checked "
+            "instead of taken on trust. These are assumed "
+            "template values: they were not recovered from "
+            "this video, and the template's worked result is "
+            "template arithmetic, not verification of this "
+            "video.</p>"
+        )
     else:
         heading = (
             "<h3>WORKED EXAMPLE — THE READINGS AND THE WORKING</h3>"
@@ -2125,7 +2350,8 @@ def _worked_example_html(template_data: dict) -> str:
         else ""
     )
     return (
-        heading
+        video_html
+        + heading
         + intro
         + table_html
         + f"<ol>{steps}</ol>"
@@ -2747,6 +2973,7 @@ at this tier: {_money(plan.total_ngn)}.{assembly_total_note}</p>
 <h2><span class="secno">09</span>VERIFICATION RESULTS</h2>
 {_verification_html(verification, template_data)}
 {_alignment_html(template_data)}
+{_video_answer_html(template_data)}
 {_identification_html(identification, template_data)}
 {_tracking_identity_html(demonstration, template_data)}
 {_worked_example_html(template_data)}

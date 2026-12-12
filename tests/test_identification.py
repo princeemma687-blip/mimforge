@@ -1449,16 +1449,18 @@ def test_worker_retry_on_unavailable_then_ok():
     )
     assert client.calls == 2
     assert refined.worker_status == "ok"
+    assert refined.worker_attempts == 2
     assert refined.status == "proposed"
     assert refined.template_key == "hooke"
     assert any(
-        "tried twice" in line for line in refined.evidence_list
+        "tried 2 times" in line for line in refined.evidence_list
     )
 
 
 def test_worker_retry_exhausted_keeps_local_proposal():
-    """A client that stays unavailable is tried twice and then
-    the local proposal stands, with the retry named."""
+    """A client that stays unavailable is tried the full retry
+    budget (MAX_WORKER_ATTEMPTS logical attempts) and then the
+    local proposal stands, with the attempts named."""
 
     class _DeadClient:
         def __init__(self):
@@ -1484,20 +1486,22 @@ def test_worker_retry_exhausted_keeps_local_proposal():
         duration_s=70.0,
         analyse_client=client,
     )
-    assert client.calls == 2
+    assert client.calls == 3
     assert refined.worker_status == "unavailable"
+    assert refined.worker_attempts == 3
     assert refined.template_key == local.template_key
     assert refined.confidence == local.confidence
     assert any(
-        "tried twice" in line for line in refined.evidence_list
+        "tried 3 times" in line for line in refined.evidence_list
     )
 
 
-def test_worker_invalid_response_is_not_retried():
-    """Only unavailable is retried: an unusable reply
-    (invalid_response) is answered as-is after a single call --
-    retrying a station that answered badly cannot make its
-    answer better, it only spends the call."""
+def test_worker_invalid_response_uses_full_retry_budget():
+    """An unusable reply (invalid_response) is retried up to the
+    full budget: s07 died on a single unusable reply, and
+    Prince's 2026-12-12 order is that the full retry budget is
+    used across the stations before the app answers from
+    recovered evidence."""
 
     class _BadClient:
         def __init__(self):
@@ -1514,10 +1518,11 @@ def test_worker_invalid_response_is_not_retried():
         duration_s=70.0,
         analyse_client=client,
     )
-    assert client.calls == 1
+    assert client.calls == 3
     assert refined.worker_status == "invalid_response"
-    assert not any(
-        "tried twice" in line for line in refined.evidence_list
+    assert refined.worker_attempts == 3
+    assert any(
+        "tried 3 times" in line for line in refined.evidence_list
     )
 
 

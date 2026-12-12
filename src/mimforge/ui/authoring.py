@@ -83,6 +83,15 @@ class AuthoringPanel(QWidget):
     voice_record_requested = Signal()
     voice_remove_requested = Signal()
 
+    #: Suggested fits for items the video evidence could not
+    #: identify. A fit enters the practical only after the
+    #: teacher approves it here -- per item, or all at once.
+    #: Declined fits stay listed as not identified.
+    fit_approve_requested = Signal(str)
+    fit_decline_requested = Signal(str)
+    fits_approve_all_requested = Signal()
+    fits_decline_all_requested = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._draft: AuthoringDraft | None = None
@@ -173,6 +182,58 @@ class AuthoringPanel(QWidget):
         self.muse_analysis_note_label.setWordWrap(True)
         muse_row.addWidget(self.muse_analysis_note_label, stretch=1)
         layout.addLayout(muse_row)
+
+        # Suggested fits: items the video evidence could not
+        # identify, offered for teacher approval. Nothing here
+        # is included until the teacher approves it.
+        self.fit_label = QLabel(
+            "SUGGESTED FITS — APPROVE TO INCLUDE. NOTHING IS "
+            "INCLUDED UNTIL YOU APPROVE IT."
+        )
+        self.fit_label.setFont(mono_font(9, bold=True))
+        self.fit_label.setStyleSheet(f"color: {ACCENT};")
+        self.fit_label.setWordWrap(True)
+        layout.addWidget(self.fit_label)
+        self.fit_list = QListWidget()
+        self.fit_list.setFont(mono_font(9))
+        self.fit_list.setMaximumHeight(120)
+        layout.addWidget(self.fit_list)
+        fit_row = QHBoxLayout()
+        self.fit_approve_button = QPushButton(
+            "APPROVE SELECTED FIT"
+        )
+        self.fit_approve_button.setFont(mono_font(9, bold=True))
+        self.fit_approve_button.clicked.connect(
+            self._approve_selected_fit
+        )
+        fit_row.addWidget(self.fit_approve_button)
+        self.fit_decline_button = QPushButton(
+            "DECLINE SELECTED FIT"
+        )
+        self.fit_decline_button.setFont(mono_font(9, bold=True))
+        self.fit_decline_button.clicked.connect(
+            self._decline_selected_fit
+        )
+        fit_row.addWidget(self.fit_decline_button)
+        self.fit_approve_all_button = QPushButton(
+            "APPROVE ALL SUGGESTED FITS"
+        )
+        self.fit_approve_all_button.setFont(mono_font(9, bold=True))
+        self.fit_approve_all_button.clicked.connect(
+            self.fits_approve_all_requested.emit
+        )
+        fit_row.addWidget(self.fit_approve_all_button)
+        self.fit_decline_all_button = QPushButton(
+            "DECLINE ALL SUGGESTED FITS"
+        )
+        self.fit_decline_all_button.setFont(mono_font(9, bold=True))
+        self.fit_decline_all_button.clicked.connect(
+            self.fits_decline_all_requested.emit
+        )
+        fit_row.addWidget(self.fit_decline_all_button)
+        layout.addLayout(fit_row)
+        self._fit_ids: list = []
+        self.set_fit_proposals_visible(False)
 
         body = QHBoxLayout()
         self.step_list = QListWidget()
@@ -319,6 +380,85 @@ class AuthoringPanel(QWidget):
 
     def show_import_status(self, text: str) -> None:
         self.import_status_label.setText(text)
+
+    def set_fit_proposals_visible(self, visible: bool) -> None:
+        for widget in (
+            self.fit_label,
+            self.fit_list,
+            self.fit_approve_button,
+            self.fit_decline_button,
+            self.fit_approve_all_button,
+            self.fit_decline_all_button,
+        ):
+            widget.setVisible(bool(visible))
+
+    def show_fit_proposals(self, proposals) -> None:
+        """List the suggested fits awaiting a teacher decision,
+        in plain neutral words. Approved fits show as fitted;
+        declined fits stay listed as not identified."""
+        self.fit_list.clear()
+        self._fit_ids = []
+        pending = 0
+        for proposal in proposals or ():
+            if not isinstance(proposal, dict):
+                continue
+            fit_id = str(proposal.get("id") or "")
+            status = str(proposal.get("status") or "pending")
+            display = str(
+                proposal.get("display")
+                or proposal.get("target")
+                or ""
+            )
+            target = str(proposal.get("target") or "")
+            rationale = str(proposal.get("rationale") or "")
+            if status == "approved":
+                text = (
+                    f"FITTED — TEACHER APPROVED: {target} — "
+                    f"{display}"
+                )
+            elif status == "declined":
+                text = (
+                    f"SUGGESTED FIT DECLINED: {target} — "
+                    f"{display} — stays not identified"
+                )
+            else:
+                pending += 1
+                text = (
+                    "SUGGESTED FIT — APPROVE TO INCLUDE: "
+                    f"{target} — {display} ({rationale})"
+                )
+            self.fit_list.addItem(QListWidgetItem(text))
+            self._fit_ids.append(fit_id)
+        self.set_fit_proposals_visible(bool(self._fit_ids))
+        if self._fit_ids:
+            self.fit_list.setCurrentRow(0)
+        if pending:
+            self.fit_label.setText(
+                "SUGGESTED FITS — APPROVE TO INCLUDE. "
+                f"{pending} AWAIT YOUR DECISION; NOTHING IS "
+                "INCLUDED UNTIL YOU APPROVE IT."
+            )
+        elif self._fit_ids:
+            self.fit_label.setText(
+                "SUGGESTED FITS — EVERY SUGGESTED FIT HAS "
+                "BEEN DECIDED."
+            )
+
+    def _selected_fit_id(self) -> str:
+        row = self.fit_list.currentRow()
+        if 0 <= row < len(self._fit_ids):
+            return self._fit_ids[row]
+        return ""
+
+    def _approve_selected_fit(self) -> None:
+        fit_id = self._selected_fit_id()
+        if fit_id:
+            self.fit_approve_requested.emit(fit_id)
+
+    def _decline_selected_fit(self) -> None:
+        fit_id = self._selected_fit_id()
+        if fit_id:
+            self.fit_decline_requested.emit(fit_id)
 
     def set_from_video_mode(self, from_video: bool) -> None:
         """Label the import button for the project's route. In a

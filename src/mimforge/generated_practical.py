@@ -27,7 +27,15 @@ Honesty rules (binding, mirroring the stations' own rules):
   "left value 1") is not a reading at all: it is dropped from the
   table and the recovered readings, named as dropped, never
   presented as a reading. A named quantity with a stated value
-  but a missing unit stays, flagged unitless.
+  but a missing unit stays, flagged unitless. A genuine count
+  (organisms per quadrat, a tally) is a legitimate unitless
+  reading: it stays, labelled as a count with its source span
+  when one was recovered, and a mean of counts is shown only
+  as a derived result. Readings and hazards the narration
+  states in plain words are recovered locally from the
+  transcript (see :mod:`mimforge.transcript_recovery`) and
+  merged in, so a station reply that dropped them cannot lose
+  the numbers the video itself stated.
 - The transcript is a last-resort procedure source only, and only
   when it carries usable procedure wording: a degenerate
   transcript (empty, mostly punctuation or ellipses, fewer than
@@ -91,6 +99,7 @@ when absent; they are never required.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -302,6 +311,24 @@ class GeneratedPracticalResult:
     verification_outcome: dict = field(default_factory=dict)
     cause_effect: tuple = ()
     alignment_record: dict = field(default_factory=dict)
+    #: Every item the video evidence could not identify, in
+    #: the plain "not identified — teacher to confirm" form.
+    #: Present on every result, built or refused: a refusal is
+    #: a cannot-identify answer, never a bare failure.
+    cannot_identify: tuple = ()
+    #: What WAS recovered (apparatus, steps, readings, effects,
+    #: hazards), for the answer's identified half.
+    identified: dict = field(default_factory=dict)
+    #: Suggested fits offered to the teacher (validated,
+    #: status pending/approved/declined). An unapproved fit
+    #: never enters the practical.
+    fit_proposals: tuple = ()
+    #: Fits the teacher approved and that were applied, each
+    #: labelled fitted -- never recovered.
+    fitted_items: tuple = ()
+    #: The distinct-tests completeness record (signalled vs
+    #: accounted, recovered tests, missing tests).
+    completeness: dict = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -313,14 +340,38 @@ class GeneratedPracticalResult:
         return (self.label, self.provenance)
 
     def plain(self) -> str:
-        """The one-line status, in the stations' plain style."""
+        """The one-line status, in the stations' plain style.
+        A refusal is a cannot-identify ANSWER naming what is
+        missing -- never a bare failure."""
         if self.ok:
-            return (
+            line = (
                 "GENERATED PRACTICAL: BUILT FROM THIS VIDEO — "
                 "TEACHER TO CONFIRM"
             )
+            if self.cannot_identify:
+                line += (
+                    f" — {len(self.cannot_identify)} ITEM(S) "
+                    "NOT IDENTIFIED, LISTED FOR THE TEACHER"
+                )
+            pending = [
+                fit for fit in self.fit_proposals
+                if fit.get("status") == "pending"
+            ]
+            if pending:
+                line += (
+                    f"; {len(pending)} SUGGESTED FIT(S) AWAIT "
+                    "TEACHER APPROVAL"
+                )
+            return line
         detail = "; ".join(self.reasons) or "the video could not be read"
-        return f"GENERATED PRACTICAL: NOT BUILT — {detail}"
+        missing = "; ".join(self.cannot_identify)
+        line = (
+            "ANSWERED — CANNOT IDENTIFY FROM THIS VIDEO: "
+            f"NO BLUEPRINT COULD BE BUILT — {detail}"
+        )
+        if missing:
+            line += f". WHAT COULD NOT BE IDENTIFIED: {missing}"
+        return line
 
     def to_dict(self) -> dict:
         return {
@@ -343,6 +394,11 @@ class GeneratedPracticalResult:
             "verification_outcome": dict(self.verification_outcome),
             "cause_effect": [dict(c) for c in self.cause_effect],
             "alignment_record": dict(self.alignment_record),
+            "cannot_identify": list(self.cannot_identify),
+            "identified": copy.deepcopy(self.identified),
+            "fit_proposals": [dict(f) for f in self.fit_proposals],
+            "fitted_items": [dict(f) for f in self.fitted_items],
+            "completeness": copy.deepcopy(self.completeness),
         }
 
 
@@ -592,6 +648,60 @@ def _normalise_confidence(value: Any) -> dict:
 # ------------------------------------------------------------- apparatus
 
 
+
+#: Filming equipment: gear that records the video rather than
+#: taking part in the practical (mirrors the correction
+#: validator's rule in muse_correction). Measurement cameras
+#: are exempt: a thermal camera IS the apparatus.
+_FILMING_GEAR_TOKENS = frozenset(
+    {"camera", "tripod", "gimbal", "camcorder", "webcam", "filming"}
+)
+_FILMING_GEAR_PHRASES = (
+    "phone stand",
+    "camera stand",
+    "phone tripod",
+    "video camera",
+)
+_FILMING_EXEMPT_TOKENS = frozenset({"obscura", "thermal", "infrared"})
+_FILMING_TASK_WORDS = frozenset(
+    {
+        "film",
+        "filming",
+        "photograph",
+        "photography",
+        "videograph",
+        "videography",
+        "camerawork",
+    }
+)
+
+
+def _is_filming_gear_name(name: str) -> bool:
+    tokens = set(re.findall(r"[a-z]+", str(name or "").lower()))
+    if tokens & _FILMING_EXEMPT_TOKENS:
+        return False
+    if tokens & _FILMING_GEAR_TOKENS:
+        return True
+    lowered = _norm_key(name)
+    return any(phrase in lowered for phrase in _FILMING_GEAR_PHRASES)
+
+
+def _is_filming_task(data: dict) -> bool:
+    """True when the practical itself is filming/photography,
+    judged from its own task wording (title, sequence, step
+    titles/details) -- never from transcript meta-mentions."""
+    texts = [
+        str(data.get("practical_title") or data.get("title") or ""),
+        str(data.get("sequence") or ""),
+    ]
+    for step in data.get("procedure_steps") or []:
+        if isinstance(step, dict):
+            texts.append(str(step.get("title") or ""))
+            texts.append(str(step.get("detail") or ""))
+    tokens = set(re.findall(r"[a-z]+", " ".join(texts).lower()))
+    return bool(tokens & _FILMING_TASK_WORDS)
+
+
 def _normalise_apparatus(data: dict, warnings: list) -> tuple:
     """(apparatus list, materials list) for the template.
 
@@ -659,6 +769,21 @@ def _normalise_apparatus(data: dict, warnings: list) -> tuple:
                 or entry.get("notes")
                 or ""
             )
+            if _is_filming_gear_name(name) and not _is_filming_task(data):
+                # Filming gear records the video; it is not
+                # apparatus the practical uses (s54: a camera
+                # tripod carried as candle-making apparatus).
+                # The correction validator strips it when a
+                # correction names it; the builder is the last
+                # gate for analyse-side bleed and for reviews
+                # that never answered, so it strips it here
+                # too -- recorded, never silent.
+                warnings.append(
+                    f"'{name}' is filming equipment, not "
+                    "apparatus for this practical, so it was "
+                    "dropped."
+                )
+                continue
             if _is_material_name(name):
                 # A material named as apparatus: it is what the
                 # practical works on, not equipment.
@@ -1554,14 +1679,79 @@ _QUANTITY_WORDS = frozenset(
 )
 
 
+#: Unit spellings that label a count. A count is a legitimate
+#: unitless reading (organisms per quadrat, tallies): its
+#: "unit" is the count label itself, never a missing physical
+#: unit, and it is never a bare display number.
+_COUNT_UNITS = frozenset(
+    {
+        "count", "counts", "individual", "individuals",
+        "organism", "organisms", "tally", "tallies",
+    }
+)
+
+#: Words that give a reading name count context: a count label
+#: ("population", "tally") or a counted noun ("daisies",
+#: "flowers"). Checked against the RAW name words, because
+#: canonicalisation strips "count" / "number" as generic
+#: source words -- "count of flowers" must still read as the
+#: count it is, not as a bare display number.
+_COUNT_CONTEXT_WORDS = frozenset(
+    {
+        "count", "counts", "tally", "tallies", "population",
+        "daisy", "daisies", "flower", "flowers", "organism",
+        "organisms", "individual", "individuals", "plant",
+        "plants", "seed", "seeds", "seedling", "seedlings",
+        "colony", "colonies", "cell", "cells", "egg", "eggs",
+        "chick", "chicks", "snail", "snails", "worm", "worms",
+        "insect", "insects", "tree", "trees", "sprout",
+        "sprouts", "leaf", "leaves", "item", "items", "piece",
+        "pieces",
+    }
+)
+
+
+def _name_has_count_context(name: str) -> bool:
+    """True when a reading name carries count context: a count
+    label or a counted noun among its raw words ("count of
+    flowers", "Position (5,15) Population", "mean count of
+    daisies"). A display label ("sewing machine display left
+    value") and a bare number carry none."""
+    words = re.findall(r"[a-z]+", str(name or "").lower())
+    return any(word in _COUNT_CONTEXT_WORDS for word in words)
+
+
+def _is_count_reading(entry: dict) -> bool:
+    """True when a reading entry is a count: its kind is
+    ``"count"`` (transcript recovery), its unit is a count
+    label, or its name / source span carries count context.
+    A count is a legitimate unitless reading, labelled as a
+    count -- never dropped as a bare display number and never
+    flagged as a missing physical unit."""
+    if not isinstance(entry, dict):
+        return False
+    if str(entry.get("kind") or "").strip().lower() == "count":
+        return True
+    if _norm_unit(entry.get("unit")) in _COUNT_UNITS:
+        return True
+    if _name_has_count_context(str(entry.get("name") or "")):
+        return True
+    span = str(entry.get("span") or "")
+    return bool(span) and _name_has_count_context(span)
+
+
 def _reading_names_a_quantity(name: str) -> bool:
     """True when a reading name carries quantity meaning: a
     quantity word (or its plural) among its canonical tokens,
     a symbol / instrument name that expands to a quantity
-    ("i" -> angle of incidence, "voltmeter" -> voltage), or
-    a single-letter symbol ("V"). Anything else -- "sewing
+    ("i" -> angle of incidence, "voltmeter" -> voltage), a
+    single-letter symbol ("V"), or count context -- a count
+    label or counted noun ("count of flowers", "population")
+    names the count quantity. Anything else -- "sewing
     machine display left value", "display", a bare number --
     names no quantity."""
+    if _name_has_count_context(name):
+        return True
     tokens, symbolic = _canonical_quantity(name)
     if symbolic:
         return True
@@ -1585,8 +1775,12 @@ def _is_bare_display_reading(entry: dict) -> bool:
     no unit, and a name carrying no quantity meaning. A real
     reading WITH a unit stays whatever its name; a named
     quantity with a stated value but a missing unit stays,
-    flagged unitless -- only bare display numbers are dropped."""
+    flagged unitless; a count (kind / count unit / count
+    context) stays, labelled as a count -- only bare display
+    numbers are dropped."""
     if not isinstance(entry, dict):
+        return False
+    if _is_count_reading(entry):
         return False
     if str(entry.get("unit") or "").strip():
         return False
@@ -1797,6 +1991,12 @@ def _readings(data: dict) -> tuple:
         )
         if name and "value" in item:
             unit = _clean(item.get("unit", ""), 40)
+            if not unit and _name_has_count_context(name):
+                # A count reading that arrived without a unit
+                # label (a quadrat tally, organisms counted)
+                # is labelled as a count, never refused or
+                # left blank as if a unit were missing.
+                unit = "count"
             note_definition(name, unit)
             value = item.get("value")
             if not (_is_number(value) or isinstance(value, str)):
@@ -1970,6 +2170,14 @@ def _transcript_recovered_entries(data: dict) -> list:
             ),
             "span": _clean(item.get("span") or "", 200),
         }
+        if not entry["unit"] and (
+            _clean(item.get("kind") or "", 80).lower() == "count"
+            or _name_has_count_context(name)
+        ):
+            # A count recovered without a unit label is
+            # labelled as a count here, so its table column
+            # carries the count label instead of a blank unit.
+            entry["unit"] = "count"
         if range_pair is not None:
             entry["range"] = range_pair
         kind = _clean(item.get("kind") or "", 80)
@@ -2096,6 +2304,160 @@ def _recovered_hazards(data: dict) -> list:
     return found
 
 
+
+#: Apparatus words naming a measuring instrument. A plain
+#: reading with a physical unit, taken on an instrument the
+#: analysis itself lists, is a genuine seen reading (a spring
+#: balance series, a multimeter table) even when the
+#: narration never states its numbers.
+_INSTRUMENT_TOKENS = frozenset(
+    {
+        "balance",
+        "scale",
+        "meter",
+        "multimeter",
+        "ammeter",
+        "voltmeter",
+        "ohmmeter",
+        "thermometer",
+        "ruler",
+        "stopwatch",
+        "timer",
+        "clock",
+        "burette",
+        "pipette",
+        "cylinder",
+        "gauge",
+        "sensor",
+        "probe",
+        "clinometer",
+        "protractor",
+        "caliper",
+        "micrometer",
+        "joulemeter",
+        "wattmeter",
+        "dynamometer",
+        "manometer",
+        "hygrometer",
+        "barometer",
+    }
+)
+_COUNTING_WORDS = frozenset(
+    {"count", "counts", "counted", "counting", "tally", "tallies"}
+)
+
+
+def _stated_numbers(text: str) -> set:
+    """Numbers a text states: digits and simple word numbers.
+    Used only to SUPPORT a reading value the analysis already
+    carries -- a number stated nowhere supports nothing."""
+    numbers: set = set()
+    lowered = str(text or "").lower()
+    for match in re.findall(r"\d+(?:\.\d+)?", lowered):
+        try:
+            numbers.add(float(match))
+        except ValueError:
+            continue
+    ones = {
+        "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+        "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+        "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20,
+        "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+        "seventy": 70, "eighty": 80, "ninety": 90,
+        "hundred": 100, "half": 0.5, "quarter": 0.25,
+    }
+    for token in re.findall(r"[a-z]+", lowered):
+        if token in ones:
+            numbers.add(float(ones[token]))
+    return numbers
+
+
+def _reading_value_supported(entry: dict, support: dict) -> bool:
+    """True when a plain analysis reading's value is evidenced
+    by the video's own record: the number is stated (step
+    wording, quantities, or a transcript-recovered value);
+    the analysis declares the quantity measured; it is an
+    instrument reading (a measuring instrument in the
+    apparatus or named in the reading's own label, a
+    physical unit, and either a same-unit series or the
+    quantity named in the step/apparatus wording); the
+    steps measure that quantity; or it is a count in a
+    counting practical. A value evidenced nowhere -- a
+    shooting distance in feet with no number stated and no
+    instrument measuring it (s62) -- is not a reading; it
+    is dropped, named, never kept."""
+    value = entry.get("value")
+    if not _is_number(value):
+        return True
+    value = float(value)
+    for stated in support["numbers"]:
+        if abs(stated - value) <= 1e-9:
+            return True
+        if stated in (0.5, 0.25) and abs(stated - value) <= 0.005:
+            return True
+    if _is_count_reading(entry):
+        return bool(support["counting"])
+    entry_tokens, _sym = _canonical_quantity(
+        str(entry.get("name") or "")
+    )
+    # A declared measured quantity supports its readings
+    # only when the quantity itself is evidenced in the
+    # task wording: its head word (the last content word of
+    # its name) appears in the steps, apparatus, or title.
+    # The station declaring "shooting distance" while no
+    # step mentions distance and nothing measures it is
+    # the station evidencing itself (s62).
+    _name_words = [
+        w
+        for w in re.findall(
+            r"[a-z]+", str(entry.get("name") or "").lower()
+        )
+        if len(w) > 1
+    ]
+    _head = _name_words[-1] if _name_words else ""
+    if _head.endswith("s") and len(_head) > 3:
+        _head = _head[:-1]
+    _head_evidenced = bool(
+        _head and _head in support["wording_canonical"]
+    )
+    for measured_tokens in support["measured_tokens"]:
+        if entry_tokens and (
+            entry_tokens <= measured_tokens
+            or measured_tokens <= entry_tokens
+        ):
+            if _head_evidenced or support["instrument"]:
+                # The head word is in the task wording, or a
+                # measuring instrument in the apparatus
+                # evidences the declared quantity (a ruler
+                # for extension, a protractor for angles).
+                return True
+            break
+    unit = _norm_unit(entry.get("unit")) or support[
+        "unit_by_name"
+    ].get(_norm_key(str(entry.get("name") or "")), "")
+    name_tokens = set(
+        re.findall(r"[a-z]+", str(entry.get("name") or "").lower())
+    )
+    if name_tokens & _INSTRUMENT_TOKENS:
+        # The reading is named by its instrument ("voltmeter
+        # display", "joulemeter final"): the analysis saw
+        # that meter, and the value is its display.
+        return True
+    instrument = support["instrument"]
+    if unit and unit not in _COUNT_UNITS and instrument:
+        if support["unit_counts"].get(unit, 0) >= 2:
+            return True
+        if entry_tokens & support["wording_canonical"]:
+            return True
+        if name_tokens & support["wording_tokens"]:
+            return True
+    if support["measuring"] and (
+        entry_tokens & support["wording_canonical"]
+    ):
+        return True
+    return False
+
+
 def _observation(data: dict) -> tuple:
     """(observation_spec dict, recovered readings, columns).
 
@@ -2128,6 +2490,25 @@ def _observation(data: dict) -> tuple:
     carried_values = (
         reading_values + measured_values + quantity_values
     )
+    # A transcript count ("count of flowers" 6) is the value
+    # of the count quantity the analysis itself named
+    # ("population within quadrat", unit count) when exactly
+    # one such measured count quantity exists: its value
+    # lands in that column instead of opening a second,
+    # duplicate count column beside an empty one. The
+    # recovered reading keeps its own name and span; only
+    # the column mapping merges. With no single measured
+    # count quantity, counts keep their own columns.
+    measured_count_defs = [
+        definition
+        for definition in measured_defs + quantity_defs
+        if _norm_unit(definition["unit"]) in _COUNT_UNITS
+    ]
+    single_count_def = (
+        measured_count_defs[0]
+        if len(measured_count_defs) == 1
+        else None
+    )
     transcript_defs = [
         {
             "name": entry["name"],
@@ -2135,6 +2516,10 @@ def _observation(data: dict) -> tuple:
             "precision": None,
         }
         for entry in transcript_values
+        if not (
+            single_count_def is not None
+            and _is_count_reading(entry)
+        )
     ]
     kept_transcript: list = []
     for entry in transcript_values:
@@ -2229,6 +2614,23 @@ def _observation(data: dict) -> tuple:
                 out[key] = value
         return out
 
+    def _entry_key(entry: dict):
+        """The table column a recovered entry lands in: its
+        own column, or -- for a count, when the analysis
+        named exactly one measured count quantity -- that
+        quantity's column (see ``single_count_def``)."""
+        if single_count_def is not None and _is_count_reading(entry):
+            key = key_by_name.get(
+                _norm_key(single_count_def["name"])
+            )
+            if key is not None:
+                return key
+        key = key_by_name.get(_norm_key(entry["name"]))
+        if key is None:
+            tokens, _sym = _canonical_quantity(entry["name"])
+            key = key_by_canonical.get(tokens) if tokens else None
+        return key
+
     rows = [remap(row) for row in reading_rows]
     rows = [row for row in rows if row]
 
@@ -2250,10 +2652,7 @@ def _observation(data: dict) -> tuple:
         if seen_values:
             row = {}
             for entry in seen_values:
-                key = key_by_name.get(_norm_key(entry["name"]))
-                if key is None:
-                    tokens, _sym = _canonical_quantity(entry["name"])
-                    key = key_by_canonical.get(tokens) if tokens else None
+                key = _entry_key(entry)
                 if key is not None and key not in row:
                     row[key] = _reading_display_value(entry)
             if row:
@@ -2282,10 +2681,7 @@ def _observation(data: dict) -> tuple:
         }
         extra_row: dict = {}
         for entry in transcript_values:
-            key = key_by_name.get(_norm_key(entry["name"]))
-            if key is None:
-                tokens, _sym = _canonical_quantity(entry["name"])
-                key = key_by_canonical.get(tokens) if tokens else None
+            key = _entry_key(entry)
             if key is None or key in extra_row:
                 continue
             display = _reading_display_value(entry)
@@ -2344,6 +2740,155 @@ def _observation(data: dict) -> tuple:
         unique_recovered = [
             entry for entry in unique_recovered
             if entry not in dropped_bare
+        ]
+
+
+    # Plain readings whose values are evidenced nowhere in
+    # the video's own record leave the table and the
+    # recovered readings, named in the precision notes: the
+    # analyse station can state a value no frame, transcript
+    # number, quantity, or instrument supports (s62: "10 ft"
+    # shooting distances, no number stated, nothing measuring
+    # distance). Transcript-recovered entries carry their
+    # spans and are exempt; derived results are handled
+    # below. Genuine instrument series and stated numbers
+    # stay (see _reading_value_supported).
+    _step_texts = []
+    for _step in data.get("procedure_steps") or []:
+        if isinstance(_step, dict):
+            _step_texts.append(str(_step.get("title") or ""))
+            _step_texts.append(str(_step.get("detail") or ""))
+    _apparatus_names = []
+    for _item in data.get("apparatus") or []:
+        if isinstance(_item, dict):
+            _apparatus_names.append(str(_item.get("name") or ""))
+        elif isinstance(_item, str):
+            _apparatus_names.append(_item)
+    _support_numbers: set = set()
+    for _text in _step_texts:
+        _support_numbers |= _stated_numbers(_text)
+    for _entry in transcript_values:
+        if _is_number(_entry.get("value")):
+            _support_numbers.add(float(_entry["value"]))
+    for _entry in measured_values + quantity_values:
+        if _is_number(_entry.get("value")):
+            _support_numbers.add(float(_entry["value"]))
+    # Every transcript-recovered entry the analysis carried,
+    # including one deduplicated into a carried reading: its
+    # stated value supports that reading.
+    for _raw in data.get("recovered_readings") or []:
+        if isinstance(_raw, dict):
+            if _is_number(_raw.get("value")):
+                _support_numbers.add(float(_raw["value"]))
+            _support_numbers |= _stated_numbers(
+                str(_raw.get("span") or "")
+            )
+    _wording_tokens = set(
+        re.findall(
+            r"[a-z]+",
+            " ".join(_step_texts + _apparatus_names).lower(),
+        )
+    )
+    _wording_canonical: set = set()
+    for _token in _wording_tokens:
+        _wording_canonical.add(_token)
+        if _token.endswith("s") and len(_token) > 3:
+            _wording_canonical.add(_token[:-1])
+    for _name in _apparatus_names:
+        _tokens, _sym = _canonical_quantity(_name)
+        _wording_canonical |= set(_tokens)
+    _unit_counts: dict = {}
+    _unit_by_name: dict = {}
+    for _definition in definitions:
+        if _definition["unit"]:
+            _unit_by_name[_norm_key(_definition["name"])] = (
+                _norm_unit(_definition["unit"])
+            )
+    for _entry in unique_recovered:
+        _unit = _norm_unit(_entry.get("unit")) or _unit_by_name.get(
+            _norm_key(str(_entry.get("name") or "")), ""
+        )
+        if _unit:
+            _unit_counts[_unit] = _unit_counts.get(_unit, 0) + 1
+    _support = {
+        "numbers": _support_numbers,
+        "instrument": bool(_wording_tokens & _INSTRUMENT_TOKENS),
+        "unit_counts": _unit_counts,
+        "unit_by_name": _unit_by_name,
+        "wording_tokens": _wording_tokens,
+        "wording_canonical": _wording_canonical,
+        "measured_tokens": [
+            _canonical_quantity(d["name"])[0]
+            for d in measured_defs + quantity_defs
+        ],
+        "measuring": bool(
+            _wording_tokens
+            & {
+                "measure",
+                "measured",
+                "measuring",
+                "read",
+                "reading",
+                "record",
+                "recorded",
+                "note",
+                "observe",
+                "observed",
+            }
+        ),
+        "counting": bool(
+            _wording_tokens & _COUNTING_WORDS
+            or any(
+                _is_count_reading(_e)
+                for _e in transcript_values
+            )
+        ),
+    }
+    dropped_unsupported = [
+        entry
+        for entry in unique_recovered
+        if str(entry.get("source") or "") != "transcript"
+        and _derived_reading_kind(str(entry.get("name") or ""), data)
+        is None
+        and not _reading_value_supported(entry, _support)
+    ]
+    if dropped_unsupported:
+        _drop_tokens = {
+            _canonical_quantity(str(entry.get("name") or ""))[0]
+            for entry in dropped_unsupported
+        }
+        _kept_tokens = {
+            _canonical_quantity(str(entry.get("name") or ""))[0]
+            for entry in unique_recovered
+            if entry not in dropped_unsupported
+        }
+        _drop_keys = set()
+        for column in columns:
+            _tokens, _sym = _canonical_quantity(column["label"])
+            if (
+                _tokens
+                and _tokens in _drop_tokens
+                and _tokens not in _kept_tokens
+            ):
+                _drop_keys.add(column["key"])
+        if _drop_keys:
+            columns = [
+                c for c in columns if c["key"] not in _drop_keys
+            ]
+            rows = [
+                {
+                    k: v for k, v in row.items()
+                    if k not in _drop_keys
+                }
+                for row in rows
+            ]
+            rows = [row for row in rows if row]
+            if not rows:
+                row_source = ""
+        unique_recovered = [
+            entry
+            for entry in unique_recovered
+            if entry not in dropped_unsupported
         ]
 
     # Derived / worked results are not plain readings: they
@@ -2412,6 +2957,20 @@ def _observation(data: dict) -> tuple:
             "invented."
         )
 
+    if dropped_unsupported:
+        precision_notes += (
+            " Readings whose values are evidenced nowhere in "
+            "the video (no stated number, no instrument "
+            "measuring them) were dropped, not kept: "
+            + ", ".join(
+                f"{entry['name']} = "
+                f"{_reading_display_value(entry)}"
+                + (f" {entry['unit']}" if entry.get("unit") else "")
+                for entry in dropped_unsupported
+            )
+            + "."
+        )
+
     if derived_entries:
         precision_notes += (
             " Derived or worked results ("
@@ -2428,12 +2987,22 @@ def _observation(data: dict) -> tuple:
             for entry in transcript_values
             if str(entry.get("source") or "")
         })
+        spans = [
+            f"{entry['name']} = "
+            f"{_reading_display_value(entry)}"
+            + (f" {entry['unit']}" if entry.get("unit") else "")
+            + f" ({entry.get('source') or 'transcript'}: "
+            f"“{entry['span']}”)"
+            for entry in transcript_values
+            if str(entry.get("span") or "").strip()
+        ]
         precision_notes += (
             " Readings recovered from "
             + (", ".join(sources) if sources else "the transcript")
             + " are included with their source spans in the "
-            "recovered readings; a teacher confirms them "
-            "against the video."
+            "recovered readings"
+            + (": " + "; ".join(spans) + "." if spans else ".")
+            + " A teacher confirms them against the video."
         )
 
     spec = {
@@ -2947,6 +3516,13 @@ def _flag_recovered_readings(recovered: list, data: dict, warnings: list) -> dic
       (``seen_conclusion`` / ``derived/worked-result``): a
       result stated or computed in the video, not a
       measurement taken in it.
+    - A count (organisms per quadrat, a tally) is a
+      legitimate unitless reading: it gains a count note and
+      is listed under ``count_readings``, labelled as a
+      count -- never flagged as a missing physical unit and
+      never dropped as a bare display number. A mean count
+      is a derived result (flagged above), shown only as
+      derived.
     - A reading recovered without a unit gains a note and is
       listed: a unit must never slip through silently.
     - A bare unitless display number naming no quantity
@@ -2969,6 +3545,7 @@ def _flag_recovered_readings(recovered: list, data: dict, warnings: list) -> dic
     seen_conclusions: list = []
     derived_results: list = []
     unitless: list = []
+    counts: list = []
     for reading in recovered:
         if not isinstance(reading, dict):
             continue
@@ -3002,7 +3579,27 @@ def _flag_recovered_readings(recovered: list, data: dict, warnings: list) -> dic
                         "before use."
                     )
                     derived_results.append(name)
-        if not str(reading.get("unit") or "").strip():
+        if _is_count_reading(reading):
+            # A count is labelled as a count, with its source
+            # span when one was recovered: a legitimate
+            # unitless reading, not a missing unit. The unit
+            # shown is the count label itself.
+            counts.append(name)
+            if not str(reading.get("unit") or "").strip():
+                reading["unit"] = "count"
+            note = (
+                "Count recovered from the video — labelled as "
+                "a count (counts have no physical unit); a "
+                "teacher confirms it against the video."
+            )
+            span = str(reading.get("span") or "").strip()
+            if span:
+                note += f" Source: “{span}”."
+            if reading.get("note"):
+                reading["note"] = reading["note"] + " " + note
+            else:
+                reading["note"] = note
+        elif not str(reading.get("unit") or "").strip():
             unitless.append(name)
             note = (
                 "No unit was recovered for this reading — a "
@@ -3035,6 +3632,14 @@ def _flag_recovered_readings(recovered: list, data: dict, warnings: list) -> dic
             "readings, not measurements — a teacher must "
             "confirm them before use."
         )
+    if counts:
+        warnings.append(
+            "Count reading(s) "
+            + ", ".join(counts)
+            + " were recovered from the video and are labelled "
+            "as counts — a teacher must confirm them against "
+            "the video."
+        )
     if unitless:
         warnings.append(
             "Reading(s) "
@@ -3062,6 +3667,7 @@ def _flag_recovered_readings(recovered: list, data: dict, warnings: list) -> dic
         "seen_conclusions": seen_conclusions,
         "derived_results": derived_results,
         "unitless_readings": unitless,
+        "count_readings": counts,
         "dropped_bare_display_readings": dropped_bare,
     }
 
@@ -3417,6 +4023,60 @@ def _outcome_reading_text(reading: dict) -> str:
     return text
 
 
+def _refusal_result(
+    reasons,
+    *,
+    data=None,
+    transcript_text: str = "",
+    source_name: str = "",
+    confidence=None,
+    warnings=(),
+    answer_context=None,
+) -> GeneratedPracticalResult:
+    """A builder refusal as a structured cannot-identify
+    ANSWER: the specific missing items (frames unreadable,
+    no steps recovered, transcript degenerate, stations
+    exhausted) ride on the result, so no exit path returns a
+    bare failure with no answer."""
+    from .video_answer import identified_summary, specific_missing
+
+    data = data if isinstance(data, dict) else {}
+    context = answer_context if isinstance(answer_context, dict) else {}
+    readability = data.get("readability")
+    readability_reasons = []
+    if isinstance(readability, dict):
+        readability_reasons = _string_list(readability.get("reasons"))
+    worker_status = str(
+        context.get("worker_status") or data.get("status") or ""
+    )
+    if (
+        isinstance(readability, dict)
+        and readability.get("readable") is False
+        and not worker_status
+    ):
+        worker_status = "unreadable"
+    cannot = specific_missing(
+        worker_status=worker_status,
+        attempts=int(context.get("attempts") or 0)
+        if _is_number(context.get("attempts"))
+        else 0,
+        transcript_text=transcript_text or "",
+        analysis=data,
+        builder_reasons=tuple(reasons),
+        readability_reasons=readability_reasons,
+        stations_exhausted=tuple(context.get("stations_exhausted") or ()),
+    )
+    return GeneratedPracticalResult(
+        status="refused",
+        reasons=tuple(reasons),
+        warnings=tuple(warnings),
+        source_name=source_name,
+        confidence=confidence or {},
+        cannot_identify=tuple(cannot),
+        identified=identified_summary(data, transcript_text or ""),
+    )
+
+
 def build_generated_practical(
     analysis: Any,
     *,
@@ -3427,6 +4087,9 @@ def build_generated_practical(
     period_s: Any = None,
     motion: Any = None,
     correction: Any = None,
+    fit_proposals: Any = (),
+    approved_fit_ids: Any = (),
+    answer_context: Any = None,
 ) -> GeneratedPracticalResult:
     """Build template data for an unknown practical from its video
     analysis, or refuse plainly.
@@ -3434,9 +4097,17 @@ def build_generated_practical(
     ``analysis`` is a ``VideoAnalysis``, its dict, or a richer
     forward-compatible dict/object (see the module docstring).
     ``design`` is a ``PlatformDesign``, its dict, or None.
-    ``transcript_text`` is used only as a procedure fallback when
-    the analysis carries no steps, sequence, or actions; readings
-    are never parsed out of free transcript text by this builder.
+    ``transcript_text`` is used as a procedure fallback when
+    the analysis carries no steps, sequence, or actions, and
+    as the local recovery source for readings and hazards the
+    video states in plain words: they are recovered
+    deterministically by
+    :mod:`mimforge.transcript_recovery` (every item carrying
+    its source span) and merged with any recovered items the
+    analysis already carries -- a station that refused
+    unitless counts therefore cannot lose the counts the
+    narration states. Nothing is invented: a bare number
+    with no unit and no counted noun recovers nothing.
     ``withheld_library_keys`` records library keys deliberately
     withheld from matching (so this practical was treated as
     unknown); they are carried in the metadata and the generated id
@@ -3472,24 +4143,28 @@ def build_generated_practical(
     data = _as_dict(analysis, _ANALYSIS_FIELDS)
 
     if not data:
-        return GeneratedPracticalResult(
-            status="refused",
-            reasons=(
+        return _refusal_result(
+            (
                 "No video analysis was supplied, so we cannot tell "
                 "what practical this video shows. Nothing has been "
                 "built from it.",
             ),
+            data={},
+            transcript_text=transcript_text or "",
             source_name=source,
+            answer_context=answer_context,
         )
 
     confidence = _normalise_confidence(data.get("confidence"))
     refusal_reasons = _refusal_evidence(data)
     if refusal_reasons:
-        return GeneratedPracticalResult(
-            status="refused",
-            reasons=tuple(refusal_reasons),
+        return _refusal_result(
+            tuple(refusal_reasons),
+            data=data,
+            transcript_text=transcript_text or "",
             source_name=source,
             confidence=confidence,
+            answer_context=answer_context,
         )
 
     warnings: list = []
@@ -3497,6 +4172,63 @@ def build_generated_practical(
     actions = _normalise_actions(data)
     sequence = _clean(data.get("sequence") or "", 4000)
     transcript = _clean(transcript_text or "", 8000)
+
+    # Local transcript recovery, merged into the analysis:
+    # readings and hazards the narration states in plain
+    # words (a quadrat count, a stated temperature) are
+    # recovered here with their source spans, whether or not
+    # the caller attached them -- the video path hands this
+    # builder the station's analysis, which may carry no
+    # readings at all (the station refused unitless counts),
+    # and the numbers the video itself stated must not be
+    # lost for that. Items the analysis already carries are
+    # kept once; the recovery invents nothing.
+    if transcript:
+        from .transcript_recovery import recover_transcript_values
+
+        recovered_local = recover_transcript_values(transcript)
+        existing_readings = [
+            dict(item)
+            for item in (data.get("recovered_readings") or [])
+            if isinstance(item, dict)
+        ]
+
+        def _recovered_marker(item: dict) -> tuple:
+            range_values = item.get("range")
+            return (
+                str(item.get("kind") or ""),
+                _norm_key(
+                    str(item.get("label") or item.get("name") or "")
+                ),
+                item.get("value"),
+                _norm_unit(item.get("unit")),
+                tuple(range_values)
+                if isinstance(range_values, (list, tuple))
+                else None,
+            )
+
+        seen_markers = {
+            _recovered_marker(item) for item in existing_readings
+        }
+        for item in recovered_local["readings"]:
+            if _recovered_marker(item) not in seen_markers:
+                existing_readings.append(dict(item))
+        if existing_readings:
+            data["recovered_readings"] = existing_readings
+        existing_hazards = [
+            dict(item)
+            for item in (data.get("recovered_hazards") or [])
+            if isinstance(item, dict)
+        ]
+        seen_hazards = {
+            _norm_key(str(item.get("hazard") or ""))
+            for item in existing_hazards
+        }
+        for item in recovered_local["hazards"]:
+            if _norm_key(str(item.get("hazard") or "")) not in seen_hazards:
+                existing_hazards.append(dict(item))
+        if existing_hazards:
+            data["recovered_hazards"] = existing_hazards
 
     # Hazards the analysis carries with evidence (the
     # Worker's visible hazards, or the transcript recovery's
@@ -3586,27 +4318,31 @@ def build_generated_practical(
     # an explicit hands entry, labelled unconfirmed.
     if len(steps) < 2:
         if transcript_unusable:
-            return GeneratedPracticalResult(
-                status="refused",
-                reasons=(
+            return _refusal_result(
+                (
                     "Not enough usable transcript/steps to build "
                     "from: the video's transcript carries no usable "
                     "procedure wording, so no practical was built "
                     "from it.",
                 ),
-                warnings=tuple(warnings),
+                data=data,
+                transcript_text=transcript,
                 source_name=source,
                 confidence=confidence,
+                warnings=tuple(warnings),
+                answer_context=answer_context,
             )
-        return GeneratedPracticalResult(
-            status="refused",
-            reasons=(
+        return _refusal_result(
+            (
                 "Too little of the procedure could be seen in this "
                 "video to build a practical from it.",
             ),
-            warnings=tuple(warnings),
+            data=data,
+            transcript_text=transcript,
             source_name=source,
             confidence=confidence,
+            warnings=tuple(warnings),
+            answer_context=answer_context,
         )
     if not apparatus:
         tools = _tools_named_in_steps(steps)
@@ -3723,6 +4459,14 @@ def build_generated_practical(
             + " is a result stated in the video, not a measurement "
             "taken in it."
         )
+    if reading_flags.get("count_readings"):
+        spec["precision_notes"] += (
+            " "
+            + ", ".join(reading_flags["count_readings"])
+            + " are counts recovered from the video, labelled "
+            "as counts (counts have no physical unit); a "
+            "teacher confirms them against the video."
+        )
     if reading_flags["unitless_readings"]:
         spec["precision_notes"] += (
             " "
@@ -3740,12 +4484,234 @@ def build_generated_practical(
             "naming no quantity, not presented as readings."
         )
 
+    # Suggested fits and the distinct-tests completeness check
+    # (Prince, 2026-12-12: what cannot be identified is fitted
+    # only with the teacher's permission, and no signalled
+    # test is ever silently missing). Fits are validated
+    # against the draft with the same guards as corrections;
+    # only teacher-approved fits are applied, each labelled
+    # fitted -- never recovered. Completeness then counts the
+    # tests the evidence signals against the tests the steps
+    # (recovered plus approved fitted) account for, recovering
+    # a dropped test from the evidence when the evidence
+    # states it.
+    from .video_answer import completeness_check, validate_fit_proposals
+
+    validated_fits, dropped_fits = validate_fit_proposals(
+        fit_proposals, draft=data
+    )
+    if dropped_fits:
+        warnings.append(
+            f"{len(dropped_fits)} suggested fit(s) were dropped "
+            "as unsupported and were not offered: "
+            + "; ".join(
+                f"{entry['detail'] or entry['kind']} "
+                f"({entry['reason']})"
+                for entry in dropped_fits
+            )
+        )
+    approved_ids = {
+        str(fit_id) for fit_id in (approved_fit_ids or ())
+    }
+    input_status = {}
+    for raw_fit in fit_proposals or ():
+        if isinstance(raw_fit, dict) and raw_fit.get("id"):
+            input_status[str(raw_fit["id"])] = str(
+                raw_fit.get("status") or ""
+            ).lower()
+    for fit in validated_fits:
+        if fit["id"] in approved_ids or input_status.get(fit["id"]) == "approved":
+            fit["status"] = "approved"
+        elif input_status.get(fit["id"]) == "declined":
+            fit["status"] = "declined"
+        else:
+            fit["status"] = "pending"
+    fitted_items: list = []
+    fitted_readings: list = []
+    fitted_hazards: list = []
+    effect_fits: list = []
+    fitted_apparatus_names: set = set()
+    fitted_material_names: set = set()
+    for fit in validated_fits:
+        if fit["status"] != "approved":
+            continue
+        item = fit["item"]
+        fitted_items.append(dict(fit))
+        if fit["kind"] == "apparatus":
+            apparatus.append({
+                "name": item["name"],
+                "quantity": item.get("quantity") or 1,
+                "specification": (
+                    "FITTED — TEACHER APPROVED — not recovered "
+                    "from the video. Suggested fit rationale: "
+                    f"{fit['rationale']}"
+                ),
+                "consumable": False,
+                "fitted": True,
+            })
+            fitted_apparatus_names.add(_norm_key(item["name"]))
+        elif fit["kind"] == "material":
+            materials.append({
+                "name": item["name"],
+                "notes": (
+                    "FITTED — TEACHER APPROVED — not recovered "
+                    "from the video. Suggested fit rationale: "
+                    f"{fit['rationale']}"
+                ),
+            })
+            fitted_material_names.add(_norm_key(item["name"]))
+        elif fit["kind"] == "reading":
+            fitted_readings.append({
+                "name": item["label"],
+                "value": item["value"],
+                "unit": item["unit"],
+                "source": "fitted — teacher approved",
+                "kind": "fitted — not a measurement",
+                "note": (
+                    "Fitted value approved by the teacher; it "
+                    "was not recovered from the video and is "
+                    "not a measurement. Suggested fit "
+                    f"rationale: {fit['rationale']}"
+                ),
+            })
+        elif fit["kind"] == "hazard":
+            fitted_hazards.append({
+                "hazard": item["hazard"],
+                "evidence": "fitted — teacher approved",
+                "source": "fitted",
+            })
+        elif fit["kind"] == "effect":
+            effect_fits.append(fit)
+        elif fit["kind"] in ("step", "test"):
+            fitted_step = _make_step(
+                len(steps) + 1,
+                item["title"],
+                item["detail"],
+                _valid_primitives(item.get("action"))
+                or _primitives_for_text(
+                    f"{item['title']} {item['detail']}"
+                ),
+                _refs_mentioned(
+                    f"{item['title']} {item['detail']}", apparatus
+                ),
+                expected=(
+                    "FITTED — TEACHER APPROVED: "
+                    f"{item['effect']} (not recovered from the video)"
+                    if item.get("effect")
+                    else (
+                        "FITTED — TEACHER APPROVED step; teacher "
+                        "to confirm what should be observed."
+                    )
+                ),
+            )
+            fitted_step["fitted"] = True
+            fitted_step["fitted_fit_id"] = fit["id"]
+            fitted_step["fitted_effect"] = item.get("effect") or ""
+            steps.append(fitted_step)
+    if fitted_readings:
+        spec["fitted_readings"] = fitted_readings
+        spec["precision_notes"] += (
+            " Fitted readings approved by the teacher are "
+            "listed separately as fitted values; they were "
+            "not recovered from the video and are not "
+            "measurements."
+        )
+
+    correction_dict = correction if isinstance(correction, dict) else {}
+    dropped_changes = correction_dict.get("dropped_changes")
+    if not isinstance(dropped_changes, list):
+        dropped_changes = (
+            correction_dict.get("dropped")
+            if isinstance(correction_dict.get("dropped"), list)
+            else []
+        )
+    completeness = completeness_check(
+        steps=steps,
+        transcript_text=transcript,
+        sequence=sequence,
+        corrected_blueprint=correction_dict.get("corrected_blueprint"),
+        dropped_changes=dropped_changes,
+        apparatus_names=[a["name"] for a in apparatus],
+    )
+    for recovered_step in completeness["recovered_steps"]:
+        new_step = _make_step(
+            len(steps) + 1,
+            recovered_step["title"],
+            recovered_step["detail"],
+            _valid_primitives(recovered_step.get("action"))
+            or _primitives_for_text(
+                f"{recovered_step['title']} {recovered_step['detail']}"
+            ),
+            _refs_mentioned(
+                f"{recovered_step['title']} {recovered_step['detail']}",
+                apparatus,
+            ),
+            video_effect=recovered_step.get("effect") or "",
+        )
+        new_step["recovered_from_completeness"] = True
+        new_step["evidence_span"] = recovered_step.get("evidence_span") or ""
+        steps.append(new_step)
+        warnings.append(
+            "A test the evidence signals was missing from the "
+            "analysis steps and was recovered from the "
+            f"evidence: {recovered_step['title']} "
+            f"(evidence: {recovered_step.get('evidence_span') or ''})"
+        )
+
     # Every step carries its cause -> effect pair, in the
     # steps' own order (the video's sequence): the cause is
     # the step's own action wording, the effect is the visible
     # change the evidence states, a teacher-confirm inference,
     # or absent -- never invented.
     steps = _attach_cause_effect(steps, recovered)
+    # Approved fitted effects and fitted steps: their effects
+    # are fitted, never recovered, whatever the wording states.
+    for step in steps:
+        if step.get("fitted"):
+            pair = dict(step.get("cause_effect") or {})
+            fitted_effect = str(step.get("fitted_effect") or "").strip()
+            if fitted_effect:
+                pair = {
+                    "cause": pair.get("cause", ""),
+                    "effect": fitted_effect,
+                    "source": "fitted",
+                    "evidence": "fitted — teacher approved",
+                }
+            elif pair.get("source") == "recovered":
+                pair["source"] = "fitted"
+                pair["evidence"] = "fitted — teacher approved"
+            step["cause_effect"] = pair
+    for fit in effect_fits:
+        item = fit["item"]
+        target_step = None
+        step_title = _norm_key(item.get("step_title") or "")
+        if step_title:
+            for step in steps:
+                if _norm_key(step.get("title")) == step_title:
+                    target_step = step
+                    break
+        if target_step is None and _is_number(item.get("step_index")):
+            index = int(item["step_index"])
+            if 0 <= index < len(steps):
+                target_step = steps[index]
+        if target_step is None:
+            warnings.append(
+                "An approved fitted effect could not be placed "
+                f"on a step and was not applied: {fit['target']}"
+            )
+            continue
+        pair = dict(target_step.get("cause_effect") or {})
+        target_step["cause_effect"] = {
+            "cause": pair.get("cause", ""),
+            "effect": item["effect"],
+            "source": "fitted",
+            "evidence": "fitted — teacher approved",
+        }
+        target_step["expected_observation"] = (
+            "FITTED — TEACHER APPROVED: "
+            f"{item['effect']} (not recovered from the video)"
+        )
+        target_step["fitted_effect"] = item["effect"]
     cause_effects = [dict(s["cause_effect"]) for s in steps]
     ce_coverage = cause_effect_summary(cause_effects)
     alignment = _alignment_record(
@@ -4023,6 +4989,246 @@ def build_generated_practical(
             "verified, so it is not wired into the practical"
         )
 
+    # The cannot-identify half of the answer: every item the
+    # evidence could not identify, named individually in the
+    # plain "not identified — teacher to confirm" form. This
+    # list is rendered in every generated blueprint beside
+    # what WAS identified and fitted, including degraded
+    # answers built after a station was exhausted.
+    cannot_identify: list = []
+
+    def _cannot(item: str, detail: str = "") -> None:
+        entry = f"{item} — not identified — teacher to confirm"
+        if detail:
+            entry += f" ({detail})"
+        if entry not in cannot_identify:
+            cannot_identify.append(entry)
+
+    _cannot(
+        "worked result / derived constant",
+        "no formula has been verified for this generated practical",
+    )
+    _cannot("expected value and tolerance band")
+    _cannot(
+        "tracking colour and expected area",
+        "set tracking up from the actual footage",
+    )
+    _cannot("syllabus reference")
+    if subject_source == "not_recovered":
+        _cannot("subject")
+    if not columns:
+        _cannot(
+            "measured quantities",
+            "none recovered from the video",
+        )
+    elif not spec["rows"] and not fitted_readings:
+        _cannot("readings", "no readings were recovered from the video")
+    elif not spec["rows"] and fitted_readings:
+        _cannot(
+            "readings",
+            "no readings were recovered from the video; "
+            "fitted readings are teacher-approved suggestions, "
+            "not measurements",
+        )
+    for dropped_name in reading_flags["dropped_bare_display_readings"]:
+        _cannot(
+            f"reading {dropped_name}",
+            "bare unitless display number naming no quantity",
+        )
+    for unitless_name in reading_flags.get("unitless_readings") or []:
+        _cannot(f"unit for reading {unitless_name}")
+    if any(
+        "No apparatus was named" in warning for warning in warnings
+    ):
+        _cannot(
+            "apparatus",
+            "no apparatus was named in the video analysis; "
+            "the practical is built with the tools/hands the "
+            "procedure names",
+        )
+    if not recovered_hazards and not fitted_hazards:
+        _cannot(
+            "hazards",
+            "no hazards were established from the video",
+        )
+    # Per-step absent effects, named step by step. A step an
+    # unapproved effect fit targets is named by its fit item
+    # below instead of twice.
+    fit_effect_targets: set = set()
+    for fit in validated_fits:
+        if fit["kind"] == "effect" and fit["status"] != "approved":
+            item = fit["item"]
+            if _is_number(item.get("step_index")):
+                fit_effect_targets.add(int(item["step_index"]))
+            if item.get("step_title"):
+                fit_effect_targets.add(_norm_key(item["step_title"]))
+    for step in steps:
+        pair = step.get("cause_effect") or {}
+        if pair.get("source") != "absent":
+            continue
+        if (step["order"] - 1) in fit_effect_targets or (
+            _norm_key(step.get("title")) in fit_effect_targets
+        ):
+            continue
+        _cannot(
+            f"effect for step {step['order']} ({step['title']})",
+            "no observable change was recovered from the video "
+            "for this step",
+        )
+    for missing_label in completeness["missing"]:
+        _cannot(
+            missing_label,
+            "the evidence signals this test but its procedure "
+            "and outcome were not recovered",
+        )
+    if end_effector_source != "design":
+        _cannot(
+            "end effector",
+            "platform default used, not recovered from the video",
+        )
+    if not design_supplied:
+        _cannot(
+            "platform modules and dimensions",
+            "no design was supplied",
+        )
+    if unconfirmed_formula:
+        _cannot(
+            "derived formula",
+            "mentioned in the analysis but not verified",
+        )
+    # Stations exhausted on the way to this answer are named:
+    # a degraded answer states which step did not answer.
+    answer_ctx = answer_context if isinstance(answer_context, dict) else {}
+    if answer_ctx.get("worker_status") == "unreadable":
+        frame_reasons = [
+            _clean(reason, 300)
+            for reason in answer_ctx.get("readability_reasons") or ()
+            if _clean(reason, 300)
+        ]
+        _cannot(
+            "video frames",
+            "the frames could not be read clearly enough to "
+            "identify apparatus, readings or effects from the "
+            "pictures"
+            + (
+                " (" + "; ".join(frame_reasons) + ")"
+                if frame_reasons
+                else ""
+            )
+            + "; this answer is built from the recovered "
+            "narration evidence only",
+        )
+    for station in answer_ctx.get("stations_exhausted") or ():
+        if isinstance(station, dict):
+            station_name = _clean(station.get("station"), 40) or "online analysis"
+            station_attempts = station.get("attempts")
+            station_detail = _clean(station.get("detail"), 300)
+            _cannot(
+                station_name,
+                f"the {station_name} step did not answer after "
+                f"{station_attempts if _is_number(station_attempts) else 'its'} "
+                "attempts; this answer is built from the "
+                "recovered evidence"
+                + (f" ({station_detail})" if station_detail else ""),
+            )
+        elif station:
+            _cannot(
+                str(station),
+                "this step did not answer; this answer is "
+                "built from the recovered evidence",
+            )
+    # Unapproved fits: the gap stays not identified, with the
+    # suggested fit named as awaiting (or declined) approval.
+    recovered_completeness_text = " ".join(
+        f"{step.get('title') or ''} {step.get('evidence_span') or ''}"
+        for step in steps
+        if step.get("recovered_from_completeness")
+    ).lower()
+    for fit in validated_fits:
+        if fit["status"] == "approved":
+            continue
+        if fit["kind"] in ("step", "test") and recovered_completeness_text:
+            fit_item = fit.get("item") or {}
+            fit_text = " ".join(
+                str(part or "")
+                for part in (
+                    fit["target"],
+                    fit_item.get("title"),
+                    fit_item.get("detail"),
+                    fit_item.get("effect"),
+                )
+            ).lower()
+            target_families = [
+                family
+                for family in ("red", "yellow", "green", "blue", "purple", "pink")
+                if family in fit_text
+            ]
+            if any(
+                family in recovered_completeness_text
+                for family in target_families
+            ):
+                continue
+        if fit["status"] == "declined":
+            _cannot(
+                fit["target"],
+                "suggested fit declined by the teacher; "
+                f"suggested: {fit['display']}",
+            )
+        else:
+            _cannot(
+                fit["target"],
+                "a suggested fit awaits teacher approval; "
+                f"suggested: {fit['display']}",
+            )
+
+    # What WAS identified, for the answer's identified half.
+    # Fitted items are never listed here.
+    identified = {
+        "apparatus": [
+            a["name"] for a in apparatus if not a.get("fitted")
+        ],
+        "materials": [
+            m["name"]
+            for m in materials
+            if _norm_key(m.get("name")) not in fitted_material_names
+        ],
+        "steps": [
+            step["title"] for step in steps if not step.get("fitted")
+        ],
+        "readings": [
+            f"{r.get('name')} = {_reading_display_value(r)}"
+            + (f" {r.get('unit')}" if r.get("unit") else "")
+            for r in recovered
+            if isinstance(r, dict)
+        ],
+        "effects": [
+            f"{step['title']}: {(step.get('cause_effect') or {}).get('effect')}"
+            for step in steps
+            if (step.get("cause_effect") or {}).get("source") == "recovered"
+            and (step.get("cause_effect") or {}).get("effect")
+        ],
+        "hazards": [h["hazard"] for h in recovered_hazards],
+    }
+    fit_counts = {
+        "recovered": (
+            len(identified["apparatus"])
+            + len(identified["steps"])
+            + len(identified["readings"])
+            + len(identified["effects"])
+            + len(identified["hazards"])
+        ),
+        "fitted_approved": len(fitted_items),
+        "not_identified": len(cannot_identify),
+    }
+    alignment = dict(alignment)
+    alignment["fit_counts"] = fit_counts
+    alignment["overall"] = (
+        str(alignment.get("overall") or "")
+        + f" Recovered {fit_counts['recovered']} item(s), "
+        f"fitted (teacher approved) {fit_counts['fitted_approved']}, "
+        f"not identified {fit_counts['not_identified']}."
+    ).strip()
+
     provenance = normalise_provenance(
         _clean(data.get("provenance") or "", 120) or PROVENANCE
     )
@@ -4080,6 +5286,14 @@ def build_generated_practical(
         },
         "alignment": alignment,
         "not_recovered": not_recovered,
+        "cannot_identify": cannot_identify,
+        "identified": identified,
+        "fit_proposals": validated_fits,
+        "fitted_items": fitted_items,
+        "fitted_readings": fitted_readings,
+        "dropped_fits": dropped_fits,
+        "completeness": completeness,
+        "fit_counts": fit_counts,
         "variation_axes": variation_axes,
         "end_effector": end_effector,
         "end_effector_source": end_effector_source,
@@ -4157,19 +5371,39 @@ def build_generated_practical(
             " The tracked motion was periodic, but no period was "
             "recovered from it."
         )
+    if fitted_readings:
+        outcome_spec += (
+            " Fitted readings approved by the teacher (not "
+            "recovered from the video, not measurements): "
+            + "; ".join(
+                f"{r['name']} = {r['value']:g} {r['unit']}"
+                for r in fitted_readings[:8]
+            )
+            + "."
+        )
     outcome_spec += (
         " Verification: NOT VERIFIED — TEACHER TO CONFIRM."
     )
 
-    if recovered_hazards:
-        hazard_list = [h["hazard"] for h in recovered_hazards]
+    if recovered_hazards or fitted_hazards:
+        hazard_list = [h["hazard"] for h in recovered_hazards] + [
+            f"FITTED — TEACHER APPROVED: {h['hazard']} "
+            "(not recovered from the video)"
+            for h in fitted_hazards
+        ]
         hazard_notes = (
-            "These hazards were recovered from the video "
-            "analysis, with their evidence in the recovered "
-            "hazards of the metadata; a teacher must still "
+            "Hazards without a fitted label were recovered "
+            "from the video analysis, with their evidence in "
+            "the recovered hazards of the metadata. Fitted "
+            "hazards are teacher-approved suggestions, not "
+            "recovered from the video. A teacher must still "
             "assess the actual apparatus and materials before "
             "any run."
         )
+        if fitted_hazards:
+            metadata["fitted_hazards"] = [
+                dict(h) for h in fitted_hazards
+            ]
     else:
         hazard_list = [
             "Hazards not established from the video "
@@ -4239,4 +5473,9 @@ def build_generated_practical(
         verification_outcome=dict(verification_outcome),
         cause_effect=tuple(dict(c) for c in cause_effects),
         alignment_record=dict(alignment),
+        cannot_identify=tuple(cannot_identify),
+        identified=copy.deepcopy(identified),
+        fit_proposals=tuple(dict(f) for f in validated_fits),
+        fitted_items=tuple(dict(f) for f in fitted_items),
+        completeness=copy.deepcopy(completeness),
     )

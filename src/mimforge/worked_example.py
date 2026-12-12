@@ -28,7 +28,13 @@ values:
 - a generated practical (built from a video, teacher-confirm):
   only the columns and rows actually recovered, with a plain
   statement that no worked result was recovered -- never a
-  fitted constant, a formula, or a PASS.
+  fitted constant, a formula, or a PASS;
+- a library practical applied to a video (the template data
+  carries ``video_readings``): the readings recovered from
+  the video itself, rendered first as the readings of
+  record, beside the template's worked example labelled as
+  assumed template values -- the template's worked result
+  is template arithmetic, never video verification.
 
 A step whose data is missing or does not parse is left out,
 never invented: the table still renders, and the export never
@@ -547,6 +553,61 @@ def _generated_worked_example(template_data: dict) -> dict:
     }
 
 
+def _video_readings_block(template_data: dict) -> dict | None:
+    """The carried video readings as renderable data, or None
+    when the template was not applied to a video (no
+    ``video_readings`` block). Plain readings and derived
+    readings stay separate: a derived value (a mean) is
+    shown only as derived."""
+    block = template_data.get("video_readings")
+    if not isinstance(block, dict):
+        spec = template_data.get("observation_spec") or {}
+        block = spec.get("video_readings") if isinstance(spec, dict) else None
+    if not isinstance(block, dict):
+        return None
+
+    def rows(items) -> list[list[str]]:
+        out = []
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("label") or item.get("name") or "").strip()
+            value = item.get("value")
+            if not name or not isinstance(value, (int, float)):
+                continue
+            unit = str(item.get("unit") or "").strip()
+            source = str(item.get("source") or "").strip()
+            span = str(item.get("span") or "").strip()
+            shown_source = source
+            if span:
+                shown_source = (
+                    f"{source}: “{span}”" if source else f"“{span}”"
+                )
+            out.append([
+                name,
+                f"{_show(float(value))} {unit}".strip(),
+                shown_source,
+            ])
+        return out
+
+    plain_rows = rows(block.get("readings"))
+    derived_rows = rows(block.get("derived_readings"))
+    return {
+        "label": str(block.get("label") or "READINGS RECOVERED FROM THIS VIDEO"),
+        "headers": ["Reading", "Value", "Source"],
+        "rows": plain_rows,
+        "derived_rows": derived_rows,
+        "note": str(block.get("note") or "").strip(),
+        "template_values_label": str(
+            block.get("template_values_label") or ""
+        ).strip(),
+        "video_contributed_measurement": bool(
+            block.get("video_contributed_measurement")
+            or plain_rows or derived_rows
+        ),
+    }
+
+
 def build_worked_example(template_data: dict) -> dict | None:
     """The worked example for one template, as data: the
     readings ``table`` (headers + formatted rows) and the
@@ -570,9 +631,20 @@ def build_worked_example(template_data: dict) -> dict | None:
     if _is_generated(template_data):
         return _generated_worked_example(template_data)
     spec = template_data.get("observation_spec") or {}
+    video = _video_readings_block(template_data)
     table = _table(spec)
     if table is None:
-        return None
+        if video is None:
+            return None
+        # A library template with no worked table of its own
+        # still shows the video's readings of record.
+        return {
+            "table": {"headers": [], "rows": []},
+            "steps": [],
+            "notes": [video["note"]] if video["note"] else [],
+            "video_readings": video,
+            **_method_lists(template_data),
+        }
     rows = [
         dict(r) for r in (spec.get("rows") or [])
         if isinstance(r, dict)
@@ -607,9 +679,23 @@ def build_worked_example(template_data: dict) -> dict | None:
     precision_notes = spec.get("precision_notes")
     if isinstance(precision_notes, str) and precision_notes.strip():
         notes.append(precision_notes.strip())
-    return {
+    result = {
         "table": table,
         "steps": steps,
         "notes": notes,
         **_method_lists(template_data),
     }
+    if video is not None:
+        # The template working above is template arithmetic
+        # over assumed values: say so in the working itself,
+        # so its result is never read as video verification.
+        result["video_readings"] = video
+        result["steps"] = steps + [
+            "The working above is the template's own "
+            "arithmetic over its assumed worked-example "
+            "values. It is not verification of this video: "
+            "the readings of record for this video are the "
+            "readings recovered from the video, listed "
+            "separately."
+        ]
+    return result

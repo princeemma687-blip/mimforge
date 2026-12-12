@@ -377,6 +377,12 @@ def test_live_auth_and_sync_round_trip():
                 "projects", doc_id, {"title": "live round trip", "n": 1}
             )
         except SyncError as exc:
+            if "could not be reached" in str(exc):
+                pytest.skip(
+                    "the sync service is unreachable from here "
+                    "(network) — live proof pending a reachable "
+                    "network, not failed code"
+                )
             if "403" in str(exc) or "refused" in str(exc):
                 pytest.skip(
                     "Firestore refused the write (403) — the per-user "
@@ -393,3 +399,24 @@ def test_live_auth_and_sync_round_trip():
             client.delete_account()
         except AuthError:
             pass
+
+
+def test_dropped_response_is_network_error_not_raw_exception():
+    """A connection dropped mid-response (IncompleteRead) is
+    the honest NETWORK error, never a raw http.client
+    exception escaping to the caller (2026-12-12)."""
+    import http.client
+
+    from mimforge.firebase_sync import load_firebase_config
+
+    config = load_firebase_config()
+    if config is None:
+        pytest.skip("no Firebase settings on this machine")
+
+    def dropping_opener(request):
+        raise http.client.IncompleteRead(b"{}", 10)
+
+    client = FirebaseAuthClient(config, opener=dropping_opener)
+    with pytest.raises(AuthError) as caught:
+        client.sign_in("someone@example.org", "whatever-123")
+    assert caught.value.code == "NETWORK"
