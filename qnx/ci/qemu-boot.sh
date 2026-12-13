@@ -69,12 +69,16 @@ qemu_running() { pgrep -f "qemu-system" >/dev/null 2>&1; }
 
 echo "Starting QNX image ..."
 START_MODE=""
-if sudo -E env PATH="$PATH" mkqnximage --run=-h; then
+# Redirect the QEMU start away from the step's stdout: QEMU
+# inherits the tee pipe otherwise and holds it open after the
+# session ends, hanging the step (run 7: SESSION OK at ~13:37Z,
+# step still open at cancel 14:13Z).
+if sudo -E env PATH="$PATH" mkqnximage --run=-h > ../evidence/qemu-start.log 2>&1 < /dev/null; then
   sleep 5
   if qemu_running; then START_MODE="sudo"; else echo "sudo start returned 0 but no qemu process; trying user start ..."; fi
 fi
 if [ -z "$START_MODE" ]; then
-  if mkqnximage --run=-h; then
+  if mkqnximage --run=-h >> ../evidence/qemu-start.log 2>&1 < /dev/null; then
     sleep 5
     if qemu_running; then START_MODE="user"; fi
   fi
