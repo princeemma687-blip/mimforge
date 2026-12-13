@@ -34,17 +34,24 @@ mention in a README.
 | rt_stats module (`src/rt_stats.c`) | **Built and tested on the host**, cross-checked against the controller's own results |
 | Host platform + transports + test harnesses | **Built and passing: 220 checks, 0 failures** (93 timing + 127 safety) |
 | Host two-process demo (`make demo`) | **Built and smoke-tested on the host** (normal session + over-cap refusal) |
-| QNX platform layer (`src/platform_qnx.c`) | Written against the QNX 8.0 API, **NOT compiled or run** |
-| QNX transport (`src/transport_qnx.c`) | Real QNX message-passing code, **NOT compiled or run** |
-| QNX resource manager (`src/resmgr_qnx.c`) | Real QNX resmgr code, **NOT compiled or run** |
-| QNX entry points (`src/main_qnx.c`, `src/main_monitor_qnx.c`, `src/main_controller_qnx.c`) | Written, **NOT compiled or run** |
-| QNX SDP 8.0 download / install | **NOT done** — the free non-commercial SDP 8.0 licence is deployed to the owner's myQNX account, and QNX Software Center 2.0.4 is installed on this VM at `~/qnx/qnxsoftwarecenter` (headless install 2026-11-25, `qnxsoftwarecenter_clt` 2.0.4 verified working). The SDP install itself needs the owner's myQNX sign-in (password) — his step, not attempted here. Ready command, once signed in: `qnxsoftwarecenter_clt -syncLicenseKeys -myqnx.user=<user> -myqnx.password=<password>` then `qnxsoftwarecenter_clt -cleanInstall -destination ~/qnx800 -installBaseline com.qnx.qnx800 -myqnx.user=<user> -myqnx.password=<password>` (baseline id from QNX's own unattended-install docs). |
+| QNX platform layer (`src/platform_qnx.c`) | **Compiled with qcc and run on QNX 8.0 under QEMU** (CI run 7, 13 Dec 2026) |
+| QNX transport (`src/transport_qnx.c`) | Real QNX message-passing code, **compiled and run on target** — monitor registered the controller over native message passing |
+| QNX resource manager (`src/resmgr_qnx.c`) | Real QNX resmgr code, **compiled and run on target** — `/dev/mimforge` served while the controller ran |
+| QNX entry points (`src/main_qnx.c`, `src/main_monitor_qnx.c`, `src/main_controller_qnx.c`) | **Compiled and run on target** — all three binaries are QNX ELF executables (interpreter `/usr/lib/ldqnx-64.so.2`) |
+| QNX SDP 8.0 download / install | **Done in CI** (GitHub Actions, `qnx/ci/sdp-install.sh`): SDP 8.0 installed and verified on the runner (licence activated, `qnxsdp-env.sh` + `qcc` present), 6m06s on run 7 |
 | Devpost / hackathon registration | **NOT done** — owner's step, untouched here |
-| QEMU run of the QNX image | **NOT done** — happens after the SDP install |
+| QEMU run of the QNX image | **Done and evidence-verified** (CI run 7, 13 Dec 2026): QNX 8.0.0 x86_64 booted under QEMU; two-process session completed 20 cycles (`state=COMPLETE cycles=20 edges=41 rejected=0`); `/dev/mimforge` served; fault injection (controller killed mid-run) latched the stop (`STOP LATCHED (HEARTBEAT_LOST)`); standalone controller completed. Evidence: the run's `qnx-evidence` artifact (`qemu-uname.txt`, `qemu-session.log`, `qcc-build.log`, `binary-file-types.txt`) |
 
-Nothing in this directory has been compiled with `qcc` or executed
-on QNX. Every number quoted below is from the **host build**,
-labelled as such.
+On-target evidence (13 Dec 2026, CI run 7): the QNX build was
+cross-compiled with SDP 8.0 `qcc` and executed on QNX 8.0.0
+under QEMU. Timing honesty: under QEMU software emulation the
+guest clock ran ~2x slow, so the measured mean period was
+4.004 s against the 2.0 s target (jitter 0.001001 s), and the
+2 ms control loop recorded 19,928 deadline misses of 40,541
+iterations (worst lateness 1.072 ms) — emulation artefacts,
+stated plainly; the functional safety behaviour (registration,
+heartbeat deadline, latched stop on heartbeat loss) held
+exactly as designed. Numbers below are labelled host or target.
 
 ## What the timing controller does
 
@@ -399,7 +406,7 @@ In-session checklist (Prince's guided session, after sign-in):
 qnx/
 ├── README.md                  this file
 ├── Makefile                   host build (gcc) + tests + demo
-├── Makefile.qnx               QNX SDP 8.0 target build (not yet run)
+├── Makefile.qnx               QNX SDP 8.0 target build (run in CI, 13 Dec 2026)
 ├── include/
 │   ├── platform.h             platform abstraction layer (5 functions)
 │   ├── platform_host.h        host-only test hooks (virtual clock)

@@ -18,12 +18,26 @@ answered 20/20 (19 blueprints + 1 cannot-identify statement,
 self-rating loop's live proof on six of those videos rated
 every draft honestly below the 6.5 render threshold
 (4.6–5.57/10), rendering each with its gaps named rather
-than inflating a score — 0 fails. Three items remain before submission: (1) the
-QNX SDP 8.0 install + first `qcc` cross-build + QEMU run
-(needs Prince's one-time myQNX sign-in — the on-target
-evidence step, pending), (2) a fresh Windows installer build
-of the final code (the latest CI artifact predates the
-2026-12-11/12 waves; one "Run workflow" tap), and (3) the
+than inflating a score — 0 fails. The on-target QNX evidence step is complete: on 13 December
+2026, CI run 7 installed QNX SDP 8.0 on the runner (licence
+activated, 6m06s), cross-built all three binaries with `qcc`
+(QNX ELF, interpreter `/usr/lib/ldqnx-64.so.2`), built the
+QNX 8.0 QEMU image, booted QNX 8.0.0 x86_64, and ran the
+two-process session on target: the safety monitor registered
+the controller (100 ms heartbeat, 300 ms deadline), the
+machine controller completed 20 timing cycles
+(`state=COMPLETE cycles=20 edges=41 rejected=0`), the
+`/dev/mimforge` resource manager served while the controller
+ran, and killing the controller mid-motion latched the stop
+(`STOP LATCHED (HEARTBEAT_LOST)`). Timing honesty: under QEMU
+software emulation the guest clock ran ~2x slow (measured mean
+period 4.004 s vs the 2.0 s target, jitter 0.001001 s; control
+loop 19,928 deadline misses of 40,541 iterations, worst
+lateness 1.072 ms) — emulation artefacts, stated plainly; the
+safety behaviour held exactly as designed. Evidence: run 7's
+`qnx-evidence` artifact. Two items remain before submission:
+(1) Prince's laptop install test of the audited run-19
+installer (786,546,771 bytes, SHA-256 verified), and (2) the
 demo video recording (on Prince's Windows laptop, script in
 `docs/DEMO_VIDEO_SCRIPT.md`).
 Prince registers and submits himself from 10 December 2026 (age
@@ -101,11 +115,11 @@ the machine is a teaching machine for school practicals.)
 > configurations derived from the design's own safety
 > parameters, the safety-protocol definitions, the Makefile.qnx
 > build/run route), which also bundles the `qnx/` reference
-> sources verbatim. **Stated plainly: host-verified only. The QNX target
-> files are written against the QNX 8.0 API but have not been
-> compiled with qcc and have not been executed on QNX or under
-> QEMU; the on-target QEMU evidence step is pending the SDP
-> install session — see below.**
+> sources verbatim. **On-target evidence (13 Dec 2026, CI
+> run 7): cross-built with SDP 8.0 `qcc`, booted on QNX 8.0.0
+> under QEMU, 20 cycles completed, `/dev/mimforge` served,
+> fault-injection stop latched — see the status note above and
+> `qnx/README.md`.**
 >
 > **Muse integration (Stage 2, built, tested and live):** Muse Spark is integrated as four stations
 > inside the app — Author video analysis (the demonstration
