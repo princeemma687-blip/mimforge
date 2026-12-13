@@ -67,8 +67,10 @@ echo "Installing SDP 8.0 baseline (this downloads several GB) ..."
 # (support7.qnx.com:443) across both attempts; run 4 passed
 # the same step, so this is transient server weather, not
 # licence or account state. Eight attempts with growing backoff
-# (60s steps capped at 300s; run 6 exhausted 5 attempts over
-# 29 minutes of sustained timeouts) ride out a longer outage.
+# (120s steps capped at 1200s, Prince 13 Dec; run 6 exhausted
+# 5 attempts over 29 minutes of sustained timeouts) ride out a
+# longer outage. Worst case step 6 ~98 min, inside the 120-min
+# job timeout with ~15 min left for the remaining steps.
 # Wait for QNX's package server before mirroring (run 6, 13 Dec:
 # all 5 attempts timed out on support7.qnx.com while the final
 # connection test passed - the server was reachable but stalling).
@@ -96,8 +98,8 @@ for attempt in 1 2 3 4 5 6 7 8; do
     break
   fi
   if [ "$attempt" -lt 8 ]; then
-    backoff=$((attempt * 60))
-    if [ "$backoff" -gt 300 ]; then backoff=300; fi
+    backoff=$((attempt * 120))
+    if [ "$backoff" -gt 1200 ]; then backoff=1200; fi
     echo "Baseline mirror attempt $attempt failed; retrying in ${backoff}s ..."
     sleep "$backoff"
   fi
