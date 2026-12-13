@@ -1,0 +1,304 @@
+# QNX evidence run: real SDP 8.0 qcc cross-build + QEMU run of the
+# Mimforge machine-control components, executed on a GitHub-hosted
+# runner so the owner's metered connection and unreliable power are
+# not on the critical path.
+#
+# SDP installation follows the unattended pattern published by the
+# QNX ports project (qnx-ports/build-files): myQNX login via curl,
+# QNX Software Center install, licence sync, baseline install.
+#
+# Required repository secrets (owner adds them in GitHub Settings;
+# they are write-only there and never appear in logs):
+#   QNX_USER        myQNX account email
+#   QNX_PASSWORD    myQNX password
+#   QNX_LICENSE_KEY QNX SDP 8.0 licence key from myQNX License Manager
+#
+# Manual trigger only: each run downloads the SDP afresh, so runs
+# are deliberate, not per-push.
+
+name: QNX evidence (SDP 8.0 compile + QEMU run)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  qnx-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout Mimforge
+        uses: actions/checkout@v4
+
+      - name: Prepare evidence folder
+        run: mkdir -p evidence
+
+      - name: Install QEMU host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils bridge-utils net-tools libvirt-clients libvirt-daemon-system
+
+      - name: Free disk space for the SDP install
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h /
+
+      - name: Download and install QNX SDP 8.0
+        env:
+          QNX_USER: ${{ secrets.QNX_USER }}
+          QNX_PASSWORD: ${{ secrets.QNX_PASSWORD }}
+          QNX_LICENSE_KEY: ${{ secrets.QNX_LICENSE_KEY }}
+        run: |
+          set -o pipefail
+          {
+          if [ -z "$QNX_USER" ] || [ -z "$QNX_PASSWORD" ]; then
+            echo "QNX_USER and QNX_PASSWORD secrets must be set"
+            exit 1
+          fi
+          mkdir -p "$HOME/.qnx"
+          echo "Logging in to myQNX ..."
+          curl -fsS --retry 3 --retry-delay 5 --retry-all-errors --cookie-jar "$HOME/.qnx/myqnxcookies.auth" \
+            --form "userlogin=$QNX_USER" --form "password=$QNX_PASSWORD" \
+            -X POST https://www.qnx.com/account/login.html > login_response.html
+          echo "Downloading QNX Software Center ..."
+          curl -fSL --retry 5 --retry-delay 5 --retry-all-errors --cookie "$HOME/.qnx/myqnxcookies.auth" \
+            https://www.qnx.com/download/download/77351/qnx-setup-2.0.3-202408131717-linux.run \
+            -o qnx-setup-lin.run
+          size=$(stat -c%s qnx-setup-lin.run)
+          echo "Installer size: $size bytes"
+          if [ "$size" -lt 50000000 ]; then
+            echo "Installer download looks wrong (login may have failed)"
+            head -c 500 qnx-setup-lin.run
+            exit 1
+          fi
+          chmod a+x qnx-setup-lin.run
+          ./qnx-setup-lin.run force-override disable-auto-start agree-to-license-terms "$HOME/qnxinstall"
+          CLT="$HOME/qnxinstall/qnxsoftwarecenter/qnxsoftwarecenter_clt"
+          echo "Syncing licence keys ..."
+          "$CLT" -syncLicenseKeys -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD"
+          # Run 1 (13 Dec) proved the baseline install refuses synced but
+          # unactivated keys ("License key is not activated. Use
+          # -activateLicenseKey"), and -activateAll alone did not activate
+          # them. So activate every synced key explicitly via
+          # -addLicenseKey (which adds AND activates), masking each key in
+          # the log first. Keys stay on the runner; none is written to the
+          # evidence artifacts.
+          if [ -n "$QNX_LICENSE_KEY" ]; then
+            "$CLT" -addLicenseKey "$QNX_LICENSE_KEY" -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD" || true
+          fi
+          "$CLT" -listLicenseKeys -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD" > /tmp/qnx-license-keys.txt || true
+          grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}' /tmp/qnx-license-keys.txt | sort -u > /tmp/qnx-license-key-list.txt || true
+          while read -r key; do
+            [ -n "$key" ] || continue
+            echo "::add-mask::$key"
+            echo "Activating a synced licence key ..."
+            "$CLT" -addLicenseKey "$key" -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD" || true
+          done < /tmp/qnx-license-key-list.txt
+          "$CLT" -activateAll -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD" || true
+          echo "Licence keys after activation:"
+          "$CLT" -listLicenseKeys -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD" || true
+          echo "Installing SDP 8.0 baseline (this downloads several GB) ..."
+          mirror_ok=0
+          for attempt in 1 2; do
+            if "$CLT" -mirror -cleanInstall -destination "$HOME/qnx800" \
+              -installBaseline com.qnx.qnx800 \
+              -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD"; then
+              mirror_ok=1
+              break
+            fi
+            echo "Baseline mirror attempt $attempt failed; retrying in 20s ..."
+            sleep 20
+          done
+          if [ "$mirror_ok" -ne 1 ]; then
+            echo "Baseline mirror failed after 2 attempts"
+            exit 1
+          fi
+          echo "Installing QEMU support packages ..."
+          "$CLT" -installPackage com.qnx.qnx800.target.qemuvirt,com.qnx.qnx800.target.driver.virtio.devb \
+            -destination "$HOME/qnx800" \
+            -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD"
+          "$CLT" -listInstalled -destination "$HOME/qnx800" > evidence/sdp-installed-packages.txt || true
+          # Hard verification (run 2, 13 Dec: a masked download failure
+          # let this step pass with nothing installed). The SDP is only
+          # "installed" when its env script and qcc actually exist.
+          echo "Verifying SDP installation ..."
+          ls -la "$HOME/qnx800" || true
+          du -sh "$HOME/qnx800" || true
+          if [ ! -f "$HOME/qnx800/qnxsdp-env.sh" ]; then
+            echo "SDP VERIFICATION FAILED: $HOME/qnx800/qnxsdp-env.sh missing"
+            find "$HOME/qnx800" -maxdepth 3 -name 'qnxsdp-env.sh' 2>/dev/null || true
+            exit 1
+          fi
+          if [ ! -x "$HOME/qnx800/host/linux/x86_64/usr/bin/qcc" ]; then
+            echo "SDP VERIFICATION FAILED: qcc missing under $HOME/qnx800/host/linux/x86_64/usr/bin"
+            find "$HOME/qnx800/host" -maxdepth 5 -name 'qcc' 2>/dev/null || true
+            exit 1
+          fi
+          echo "SDP install finished and verified (qnxsdp-env.sh + qcc present)"
+          } 2>&1 | tee evidence/sdp-install.log
+
+      - name: Cross-build Mimforge QNX components with qcc
+        run: |
+          set -o pipefail
+          source "$HOME/qnx800/qnxsdp-env.sh"
+          {
+            echo "== qcc -V =="
+            qcc -V
+            echo "== which qcc mkqnximage =="
+            which qcc mkqnximage
+          } | tee evidence/qcc-version.txt
+          cd qnx
+          make -f Makefile.qnx 2>&1 | tee ../evidence/qcc-build.log
+          ls -l mimforge_controller_qnx mimforge_safety_monitor_qnx mimforge_machine_controller_qnx
+          file mimforge_controller_qnx mimforge_safety_monitor_qnx mimforge_machine_controller_qnx | tee ../evidence/binary-file-types.txt
+
+      - name: Run host test suite (sanity, same sources)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd qnx
+          make test 2>&1 | tee ../evidence/host-test-suite.log
+
+      - name: Build QNX 8.0 QEMU image
+        run: |
+          set -o pipefail
+          source "$HOME/qnx800/qnxsdp-env.sh"
+          mkdir -p qnximage
+          cd qnximage
+          rm -f "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_ed25519.pub"
+          ssh-keygen -q -t ed25519 -N '' -f "$HOME/.ssh/id_ed25519"
+          # Stock QNX 8.0 images can fail to start sshd because the
+          # OpenSSH session helpers are not where sshd looks for them
+          # (/usr/libexec). Add IFS symlinks so sshd finds them; the
+          # __BIN_PATH__ guard covers both the 8.0.0 (xbin) and
+          # 8.0.2+ (bin) layouts, per QNX's mkqnximage migration note.
+          mkdir -p local/snippets
+          cat > local/snippets/definitions.custom <<'EOF'
+          #ifndef __BIN_PATH__
+          #define __BIN_PATH__ xbin
+          #endif
+          EOF
+          cat > local/snippets/ifs_files.custom <<'EOF'
+          [type=link] /usr/libexec/sshd-session=/system/__BIN_PATH__/sshd-session
+          [type=link] /usr/libexec/sshd-auth=/system/__BIN_PATH__/sshd-auth
+          EOF
+          mkqnximage --ssh-ident="$HOME/.ssh/id_ed25519.pub" --ip=dhcp --build \
+            --type=qemu --hostname=qnx8 --data-size=1000 --sys-size=1000 \
+            2>&1 | tee ../evidence/mkqnximage-build.log
+          ls -lh
+
+      - name: Boot QNX under QEMU and run Mimforge session
+        run: |
+          set -o pipefail
+          source "$HOME/qnx800/qnxsdp-env.sh"
+          cd qnximage
+          echo "Starting libvirt default network (mkqnximage targets may expect it) ..."
+          sudo systemctl start libvirtd 2>/dev/null || true
+          sudo virsh net-start default 2>/dev/null || true
+          echo "Prestart to set up networking as non-root ..."
+          mkqnximage --run=-h || true
+          mkqnximage --stop || true
+          echo "Starting QNX image ..."
+          sudo -E env PATH="$PATH" mkqnximage --run=-h
+          QNX_IP=$(sudo -E env PATH="$PATH" mkqnximage --getip | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+          if [ -z "$QNX_IP" ]; then
+            echo "Could not determine the QNX image IP address"
+            exit 1
+          fi
+          echo "QNX_IP=$QNX_IP" | tee ../evidence/qemu-ip.txt
+          echo "Waiting for SSH ..."
+          for i in $(seq 1 40); do
+            if ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 "root@$QNX_IP" true 2>/dev/null; then
+              echo "SSH up after $i tries"
+              break
+            fi
+            sleep 5
+          done
+          if ! ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 "root@$QNX_IP" true 2>/dev/null; then
+            echo "SSH never came up on the QNX image - see qnximage logs in the evidence artifacts"
+            exit 1
+          fi
+          ssh -o StrictHostKeyChecking=no "root@$QNX_IP" 'uname -a; echo ---; pidin info' \
+            | tee ../evidence/qemu-uname.txt
+          scp -O -o StrictHostKeyChecking=no \
+            ../qnx/mimforge_controller_qnx \
+            ../qnx/mimforge_safety_monitor_qnx \
+            ../qnx/mimforge_machine_controller_qnx \
+            "root@$QNX_IP:/tmp/"
+          ssh -o StrictHostKeyChecking=no "root@$QNX_IP" 'sh -s' > ../evidence/qemu-session.log 2>&1 <<'EOS'
+          cd /tmp
+          chmod +x mimforge_controller_qnx mimforge_safety_monitor_qnx mimforge_machine_controller_qnx
+          echo "=== Normal two-process session ==="
+          ./mimforge_safety_monitor_qnx > monitor.log 2>&1 &
+          MONPID=$!
+          sleep 2
+          ./mimforge_machine_controller_qnx 2.0 > controller.log 2>&1 &
+          CONPID=$!
+          ( sleep 150; kill $CONPID 2>/dev/null ) &
+          WATCHDOG=$!
+          sleep 5
+          echo "--- /dev/mimforge (while controller is running) ---"
+          ls -l /dev/mimforge || echo "/dev/mimforge not present while controller running"
+          wait $CONPID
+          echo "controller exit: $?"
+          kill $WATCHDOG 2>/dev/null
+          echo "--- controller.log ---"
+          cat controller.log
+          echo "--- monitor.log ---"
+          cat monitor.log
+          kill $MONPID 2>/dev/null
+          sleep 1
+          echo "=== Fault injection: kill controller mid-run ==="
+          ./mimforge_safety_monitor_qnx > monitor2.log 2>&1 &
+          MONPID=$!
+          sleep 2
+          ./mimforge_machine_controller_qnx 2.0 > controller2.log 2>&1 &
+          CONPID=$!
+          sleep 9
+          kill -9 $CONPID
+          echo "controller killed (pid $CONPID)"
+          sleep 4
+          echo "--- controller2.log ---"
+          cat controller2.log
+          echo "--- monitor2.log (expect latched stop after heartbeat loss) ---"
+          cat monitor2.log
+          kill $MONPID 2>/dev/null
+          echo "=== Standalone controller demo ==="
+          ./mimforge_controller_qnx 2.0 &
+          CPID=$!
+          ( sleep 150; kill $CPID 2>/dev/null ) &
+          WATCHDOG=$!
+          wait $CPID
+          echo "standalone exit: $?"
+          kill $WATCHDOG 2>/dev/null
+          echo "=== Session sanity check ==="
+          if [ ! -s controller.log ]; then
+            echo "ERROR: controller.log is empty - the session did not really run"
+            exit 1
+          fi
+          if [ ! -s monitor.log ]; then
+            echo "ERROR: monitor.log is empty - the safety monitor did not really run"
+            exit 1
+          fi
+          echo "SESSION OK: controller and monitor both produced output"
+          EOS
+          cat ../evidence/qemu-session.log
+
+      - name: Collect QEMU boot logs
+        if: always()
+        run: |
+          cp -v qnximage/*.log evidence/ 2>/dev/null || echo "no qnximage logs found"
+          ls -lh evidence/
+
+      - name: Stop QEMU image
+        if: always()
+        run: |
+          source "$HOME/qnx800/qnxsdp-env.sh" || true
+          cd qnximage 2>/dev/null && mkqnximage --stop || true
+
+      - name: Upload QNX evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qnx-evidence
+          path: evidence/
+          if-no-files-found: warn
