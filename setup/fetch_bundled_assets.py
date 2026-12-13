@@ -62,20 +62,24 @@ SRC = REPO_ROOT / "src"
 
 # ------------------------------------------------------------- pins
 
-FFMPEG_RELEASE = "autobuild-2026-11-26-12-56"
+FFMPEG_RELEASE = "autobuild-2026-12-12-12-49"
 FFMPEG_BASE = (
     "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/"
     + FFMPEG_RELEASE
 )
 FFMPEG_ASSETS = {
-    "win64": "ffmpeg-N-129308-g17de9f8597-win64-lgpl-shared.zip",
-    "linux64": "ffmpeg-N-129308-g17de9f8597-linux64-lgpl-shared.tar.xz",
+    "win64": "ffmpeg-N-129927-g09108af8f4-win64-lgpl-shared.zip",
+    "linux64": "ffmpeg-N-129927-g09108af8f4-linux64-lgpl-shared.tar.xz",
 }
 # SHA-256 of the release archives, recorded when the pin was made
-# (2026-11-26) and verified on every fetch.
+# (2026-12-13; re-pinned after FFmpeg-Builds pruned the 2026-11-26
+# autobuild, which broke CI staging with a 404) and verified on
+# every fetch. Autobuild releases are pruned after a few weeks:
+# if a future fetch 404s, re-pin to the newest autobuild the same
+# way (download both archives, record their SHA-256 here).
 FFMPEG_SHA256 = {
-    "win64": "7c7627690848a4de59f342012d973f00107df6595a7ae2bfc559a764a4a1ed8c",
-    "linux64": "b818772f340f8467d2e0a240be3388e93a1746f2b1c6553423dfc5186c2acd63",
+    "win64": "f3e75caac6b91590ff4345e840414d0d3b3bbd19644954df9e241ed2f642dcaf",
+    "linux64": "a7047dfbfdf01c961b16a510c5d1e2547b5ac53b18cf6b968f60ed02ea399041",
 }
 
 WHISPER_REPO = "Systran/faster-whisper-base"
