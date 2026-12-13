@@ -66,25 +66,44 @@ echo "Installing SDP 8.0 baseline (this downloads several GB) ..."
 # Run 5 (13 Dec) died here on a QNX-side connect timeout
 # (support7.qnx.com:443) across both attempts; run 4 passed
 # the same step, so this is transient server weather, not
-# licence or account state. Five attempts with growing backoff
-# (45/90/135/180s; Prince 13 Dec: waits beyond 90s, two minutes
-# plus) ride out a longer outage window.
+# licence or account state. Eight attempts with growing backoff
+# (60s steps capped at 300s; run 6 exhausted 5 attempts over
+# 29 minutes of sustained timeouts) ride out a longer outage.
+# Wait for QNX's package server before mirroring (run 6, 13 Dec:
+# all 5 attempts timed out on support7.qnx.com while the final
+# connection test passed - the server was reachable but stalling).
+# Poll the connection test for up to ~10 minutes first.
+echo "Waiting for QNX package server (connection test) ..."
+conn_ok=0
+for poll in 1 2 3 4 5 6 7 8 9 10 11; do
+  if "$CLT" -testConnections -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD" 2>&1 | tee -a evidence/sdp-conn-test.log | grep -q "Connection Test: Pass"; then
+    conn_ok=1
+    echo "QNX package server reachable (poll $poll)."
+    break
+  fi
+  echo "Connection test poll $poll not passing yet; waiting 60s ..."
+  sleep 60
+done
+if [ "$conn_ok" -ne 1 ]; then
+  echo "Connection test never passed; attempting mirror anyway."
+fi
 mirror_ok=0
-for attempt in 1 2 3 4 5; do
+for attempt in 1 2 3 4 5 6 7 8; do
   if "$CLT" -mirror -cleanInstall -destination "$HOME/qnx800" \
     -installBaseline com.qnx.qnx800 \
     -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD"; then
     mirror_ok=1
     break
   fi
-  if [ "$attempt" -lt 5 ]; then
-    backoff=$((attempt * 45))
+  if [ "$attempt" -lt 8 ]; then
+    backoff=$((attempt * 60))
+    if [ "$backoff" -gt 300 ]; then backoff=300; fi
     echo "Baseline mirror attempt $attempt failed; retrying in ${backoff}s ..."
     sleep "$backoff"
   fi
 done
 if [ "$mirror_ok" -ne 1 ]; then
-  echo "Baseline mirror failed after 5 attempts; connection test follows"
+  echo "Baseline mirror failed after 8 attempts; connection test follows"
   "$CLT" -testConnections -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD" || true
   exit 1
 fi
