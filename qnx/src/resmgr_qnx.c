@@ -24,6 +24,7 @@
 #include <sys/iofunc.h>
 #include <sys/neutrino.h>
 #include <sys/resmgr.h>
+#include <sys/stat.h>
 
 #include "mimforge_devctl.h"
 #include "resmgr.h"

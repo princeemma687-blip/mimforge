@@ -27,7 +27,7 @@
 
 QCC      ?= qcc
 TARGET   ?= gcc_ntox86_64
-CFLAGS   ?= -V$(TARGET) -Wall -Wextra -O2 -std=c99 -Iinclude
+CFLAGS   ?= -V$(TARGET) -Wall -Wextra -O2 -std=gnu99 -Iinclude
 
 CORE     := src/timing_controller.c src/platform_qnx.c
 SAFETY   := src/safety_protocol.c src/safety_monitor.c \

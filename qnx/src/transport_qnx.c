@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/dispatch.h>
+#include <time.h>
 #include <sys/neutrino.h>
 #include <unistd.h>
 

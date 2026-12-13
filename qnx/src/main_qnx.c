@@ -107,7 +107,7 @@ int main(int argc, char **argv) {
     sp.sched_priority = 50; /* real-time priority for the timing loop */
     pthread_attr_setschedparam(&attr, &sp);
     pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
-    pthread_create(&ctl_thr, NULL, control_thread, NULL);
+    pthread_create(&ctl_thr, &attr, control_thread, NULL);
     pthread_attr_destroy(&attr);
 
     tc_release(&g_tc);
