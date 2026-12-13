@@ -40,7 +40,7 @@ mention in a README.
 | QNX entry points (`src/main_qnx.c`, `src/main_monitor_qnx.c`, `src/main_controller_qnx.c`) | **Compiled and run on target** — all three binaries are QNX ELF executables (interpreter `/usr/lib/ldqnx-64.so.2`) |
 | QNX SDP 8.0 download / install | **Done in CI** (GitHub Actions, `qnx/ci/sdp-install.sh`): SDP 8.0 installed and verified on the runner (licence activated, `qnxsdp-env.sh` + `qcc` present), 6m06s on run 7 |
 | Devpost / hackathon registration | **NOT done** — owner's step, untouched here |
-| QEMU run of the QNX image | **Done and evidence-verified** (CI run 7, 13 Dec 2026): QNX 8.0.0 x86_64 booted under QEMU; two-process session completed 20 cycles (`state=COMPLETE cycles=20 edges=41 rejected=0`); `/dev/mimforge` served; fault injection (controller killed mid-run) latched the stop (`STOP LATCHED (HEARTBEAT_LOST)`); standalone controller completed. Evidence: the run's `qnx-evidence` artifact (`qemu-uname.txt`, `qemu-session.log`, `qcc-build.log`, `binary-file-types.txt`) |
+| QEMU run of the QNX image | **Done and evidence-verified** (CI runs 7 and 8, 13 Dec 2026; run 8 completed green end-to-end in 10m39s, boot+session 5m02s): QNX 8.0.0 x86_64 booted under QEMU; two-process session completed 20 cycles (`state=COMPLETE cycles=20 edges=41 rejected=0`); `/dev/mimforge` served; fault injection (controller killed mid-run) latched the stop (`STOP LATCHED (HEARTBEAT_LOST)`); standalone controller completed. Evidence: the run's `qnx-evidence` artifact (`qemu-uname.txt`, `qemu-session.log`, `qcc-build.log`, `binary-file-types.txt`) |
 
 On-target evidence (13 Dec 2026, CI run 7): the QNX build was
 cross-compiled with SDP 8.0 `qcc` and executed on QNX 8.0.0

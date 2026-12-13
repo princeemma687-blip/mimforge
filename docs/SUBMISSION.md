@@ -23,7 +23,7 @@ than inflating a score — 0 fails. The on-target QNX evidence step is complete:
 activated, 6m06s), cross-built all three binaries with `qcc`
 (QNX ELF, interpreter `/usr/lib/ldqnx-64.so.2`), built the
 QNX 8.0 QEMU image, booted QNX 8.0.0 x86_64, and ran the
-two-process session on target: the safety monitor registered
+two-process session on target (CI run 8 completed the full workflow green end-to-end on 13 Dec 2026 and its evidence was verified the same way): the safety monitor registered
 the controller (100 ms heartbeat, 300 ms deadline), the
 machine controller completed 20 timing cycles
 (`state=COMPLETE cycles=20 edges=41 rejected=0`), the
