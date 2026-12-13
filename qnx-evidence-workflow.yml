@@ -98,12 +98,15 @@ jobs:
           done < /tmp/qnx-license-key-list.txt
           # Hard gate: at least one key must now be registered locally,
           # or the baseline install will refuse exactly as in runs 1+3.
+          # Gate on the key-pattern count, not the warning text: local
+          # CLT 2.0.4 prints no warning for an empty licence store
+          # (verified 13 Dec), while runner CLT 2.0.3 printed one.
           "$CLT" -listLicenseKeys -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD" > /tmp/qnx-license-keys-after.txt || true
-          if grep -q "No registered license keys" /tmp/qnx-license-keys-after.txt; then
+          key_count=$(grep -coE '[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}' /tmp/qnx-license-keys-after.txt || true)
+          if [ "${key_count:-0}" -lt 1 ]; then
             echo "LICENCE GATE FAILED: no licence key registered after activation"
             exit 1
           fi
-          key_count=$(grep -coE '[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}' /tmp/qnx-license-keys-after.txt || true)
           echo "Licence gate passed: $key_count registered key line(s) after activation"
           echo "Installing SDP 8.0 baseline (this downloads several GB) ..."
           mirror_ok=0
