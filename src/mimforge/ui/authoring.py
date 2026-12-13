@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -182,6 +183,31 @@ class AuthoringPanel(QWidget):
         self.muse_analysis_note_label.setWordWrap(True)
         muse_row.addWidget(self.muse_analysis_note_label, stretch=1)
         layout.addLayout(muse_row)
+
+        # Staged build progress: the bar fills from completed
+        # stages only (analysing, robotics, material prices,
+        # blueprint checking rounds, rendering) -- never from
+        # a timer. Charcoal plate, one electric accent, mono
+        # label, per the design rule.
+        self.progress_label = QLabel("")
+        self.progress_label.setFont(mono_font(9, bold=True))
+        self.progress_label.setStyleSheet(f"color: {ACCENT};")
+        self.progress_label.setWordWrap(True)
+        layout.addWidget(self.progress_label)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
+        self.progress_bar.setFont(mono_font(9, bold=True))
+        self.progress_bar.setStyleSheet(
+            f"QProgressBar {{ background: #17191D; "
+            f"border: 1px solid #343A42; color: {ACCENT}; "
+            f"text-align: center; min-height: 16px; }}"
+            f"QProgressBar::chunk {{ background: {ACCENT}; }}"
+        )
+        layout.addWidget(self.progress_bar)
+        self.progress_label.setVisible(False)
+        self.progress_bar.setVisible(False)
 
         # Suggested fits: items the video evidence could not
         # identify, offered for teacher approval. Nothing here
@@ -380,6 +406,32 @@ class AuthoringPanel(QWidget):
 
     def show_import_status(self, text: str) -> None:
         self.import_status_label.setText(text)
+
+    def show_progress(self, percent: int, text: str) -> None:
+        """Show one staged-progress update: the percentage of
+        completed stages and the plain stage label."""
+        self.progress_bar.setValue(max(0, min(100, int(percent))))
+        self.progress_label.setText(text)
+        self.progress_label.setVisible(True)
+        self.progress_bar.setVisible(True)
+
+    def finish_progress(self) -> None:
+        """The build finished: the bar stands complete, then
+        hides so the import status carries the result."""
+        self.progress_bar.setValue(100)
+        self.progress_label.setVisible(False)
+        self.progress_bar.setVisible(False)
+
+    def progress_state(self) -> tuple:
+        """(percent, label, visible) -- the progress readout
+        as shown, for tests and the shell. Visibility is the
+        widget's own hidden flag, so a headless panel that was
+        never shown still reports its progress state."""
+        return (
+            self.progress_bar.value(),
+            self.progress_label.text(),
+            not self.progress_bar.isHidden(),
+        )
 
     def set_fit_proposals_visible(self, visible: bool) -> None:
         for widget in (

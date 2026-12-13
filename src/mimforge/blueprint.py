@@ -2073,6 +2073,128 @@ def _video_answer_html(template_data) -> str:
     return "\n".join(out)
 
 
+def _design_configuration_html(template_data) -> str:
+    """The design-configuration block: which platform
+    configuration this machine is, the motions the task
+    requires with whether the configuration supports each,
+    the physical limitations stated plainly, and the fitted
+    alternatives offered for teacher approval.
+
+    Rendered from the generated metadata (falling back to
+    the machine design hint). A library template, or a
+    generated template carrying no configuration record,
+    renders nothing. Limitations and alternatives are
+    stated in plain words -- a speed limit that prevents
+    true-speed execution is named as such, never softened,
+    and fitted alternatives are labelled fitted, never
+    recovered."""
+    if not isinstance(template_data, dict):
+        return ""
+    metadata = template_data.get("generated_practical")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    hint = template_data.get("machine_design_hint")
+    if not isinstance(hint, dict):
+        hint = {}
+    configuration = str(
+        metadata.get("design_configuration")
+        or hint.get("design_configuration")
+        or ""
+    ).strip()
+    if not configuration:
+        return ""
+    name = str(
+        metadata.get("design_configuration_name")
+        or hint.get("design_configuration_name")
+        or configuration.replace("_", " ")
+    ).strip()
+    manifest = metadata.get("capability_manifest")
+    if not isinstance(manifest, list) or not manifest:
+        manifest = hint.get("capability_manifest")
+    if not isinstance(manifest, list):
+        manifest = []
+    limitations = metadata.get("physical_limitations")
+    if not isinstance(limitations, list):
+        limitations = hint.get("physical_limitations")
+    if not isinstance(limitations, list):
+        limitations = []
+    alternatives = metadata.get("fitted_alternatives")
+    if not isinstance(alternatives, list):
+        alternatives = hint.get("fitted_alternatives")
+    if not isinstance(alternatives, list):
+        alternatives = []
+
+    out = ["<h3>DESIGN CONFIGURATION</h3>"]
+    out.append(
+        "<p>This machine is built as a "
+        f"<b>{_esc(name)}</b> ({_esc(configuration)}), "
+        "shaped to the task in the video. The table lists "
+        "every motion the task requires and whether this "
+        "configuration supports it.</p>"
+    )
+    rows = []
+    for entry in manifest:
+        if not isinstance(entry, dict):
+            continue
+        label = str(
+            entry.get("label") or entry.get("motion") or ""
+        ).strip()
+        if not label:
+            continue
+        supported = entry.get("supported")
+        verdict = (
+            "SUPPORTED" if supported else "NOT SUPPORTED"
+        )
+        note = str(entry.get("note") or "").strip()
+        rows.append(
+            f"<tr><td>{_esc(label)}</td>"
+            f"<td>{verdict}</td>"
+            f"<td>{_esc(note)}</td></tr>"
+        )
+    if rows:
+        out.append(
+            "<table><thead><tr><th>REQUIRED MOTION</th>"
+            "<th>THIS CONFIGURATION</th><th>NOTE</th></tr>"
+            f"</thead><tbody>{''.join(rows)}</tbody></table>"
+        )
+    out.append("<h4>PHYSICAL LIMITATIONS</h4>")
+    limitation_items = [
+        str(item).strip() for item in limitations if str(item).strip()
+    ]
+    if limitation_items:
+        items = "".join(
+            f"<li>{_esc(item)}</li>" for item in limitation_items
+        )
+        out.append(f"<ul>{items}</ul>")
+    else:
+        out.append(
+            "<p>No physical limitation is recorded for this "
+            "configuration on this task: every required "
+            "motion is supported within the platform limits.</p>"
+        )
+    out.append("<h4>FITTED ALTERNATIVES — TEACHER APPROVAL REQUIRED</h4>")
+    alternative_items = [
+        str(item).strip() for item in alternatives if str(item).strip()
+    ]
+    if alternative_items:
+        items = "".join(
+            f"<li>{_esc(item)}</li>" for item in alternative_items
+        )
+        out.append(
+            f"<ul>{items}</ul>"
+            "<p>Fitted alternatives are suggestions for the "
+            "teacher to approve or decline. They were not "
+            "recovered from the video and are never "
+            "presented as recovered.</p>"
+        )
+    else:
+        out.append(
+            "<p>No fitted alternative is offered: the "
+            "configuration supports the task as shown.</p>"
+        )
+    return "\n".join(out)
+
+
 def _worked_example_html(template_data: dict) -> str:
     """The worked example for the verification section: the
     template's readings table and the working that follows from
@@ -2965,6 +3087,7 @@ at this tier: {_money(plan.total_ngn)}.{assembly_total_note}</p>
 </section>
 <section class="frame">
 <h2><span class="secno">08</span>CAPABILITY MANIFEST &amp; TASK PLANS</h2>
+{_design_configuration_html(template_data)}
 {manifest_html}
 <h3>TASK PLANS</h3>
 {plans_html}

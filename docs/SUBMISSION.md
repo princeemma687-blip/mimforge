@@ -4,14 +4,21 @@
 
 **Status: DRAFT — do not submit yet.** The app build and the full
 QNX control system are complete and host-verified (220 host
-checks, 0 failures; full app suite 1,563 passed, 0 failed,
+checks, 0 failures; full app suite 1,615 passed, 0 failed,
 2026-12-12, re-gated from a clean state). The `mimforge-ai`
 Worker is deployed and live (health check 200; secret set by
-Prince himself, 2026-12-05; correction-loop and
-permission-fitted-items build deployed 2026-12-12), and the
+Prince himself, 2026-12-05; correction-loop,
+permission-fitted-items and self-rating builds deployed
+2026-12-12), and the
 Muse stations have been exercised live against it: the final
 live verification answered 12/12 videos with 0 fails and 0
-bare errors. Three items remain before submission: (1) the
+bare errors, a blind random-20 check the same evening
+answered 20/20 (19 blueprints + 1 cannot-identify statement,
+0 fails; mean build time 124.6 s per video), and the
+self-rating loop's live proof on six of those videos rated
+every draft honestly below the 6.5 render threshold
+(4.6–5.57/10), rendering each with its gaps named rather
+than inflating a score — 0 fails. Three items remain before submission: (1) the
 QNX SDP 8.0 install + first `qcc` cross-build + QEMU run
 (needs Prince's one-time myQNX sign-in — the on-target
 evidence step, pending), (2) a fresh Windows installer build
@@ -158,7 +165,33 @@ the machine is a teaching machine for school practicals.)
 > (2026-12-12): 12/12 videos answered, 0 fails, 0 bare
 > errors; fits were offered and approved-labelled on four of
 > them, and a presentation-only video correctly answered
-> cannot-identify with no fits invented.
+> cannot-identify with no fits invented. A blind random-20
+> check later that day (20 fresh task videos, selection
+> recorded before running) answered 20/20 — 19 blueprints
+> and one cannot-identify statement — with a mean build
+> time of about two minutes per video.
+>
+> **The blueprint checks itself before it renders:** after
+> correction, a rating station scores the draft 0–10 on a
+> fixed rubric (step fidelity, cause-effect coverage,
+> readings, apparatus, hazards, design fit, completeness),
+> with deterministic evidence ceilings the score can never
+> exceed — a draft cannot rate above what its recovered
+> evidence supports, and teacher-approved fitted items earn
+> partial credit only. Below 6.5/10 the loop corrects the
+> weakest dimensions and re-rates, up to three rounds; the
+> best-scoring draft is kept, and if the threshold is never
+> reached the best draft still renders with its final
+> rating and gaps recorded honestly. The rating was
+> calibrated against the random-20 evidence (strong videos
+> score high, weak ones low), and its live proof on six
+> videos rated 4.6–5.57/10 — every one rendered below
+> threshold with named gaps, none inflated, 0 fails. The
+> from-video pipeline shows staged progress throughout
+> ("Mimforge is analyzing your video", "Mimforge is
+> creating robotics", "Mimforge is analyzing prices of
+> materials", "Mimforge is checking the blueprint",
+> "Mimforge is rendering your blueprint").
 >
 > **What QNX is for, honestly:** Mimforge Studio designs the
 > machine; QNX runs it. The desktop app is the design studio
@@ -267,8 +300,10 @@ yet proven on target.
 | Recovered constant, video extraction | 9.796 (−0.14% vs 9.81) | `experiments/pendulum_proof/` |
 | Recovered constant, MuJoCo gantry sim | 9.796 (−0.14%), slope 4.030 | Phase 4, test T4.2 |
 | Real-footage tracker coverage | 100% (600/600 frames, 0 gaps) | `experiments/real_footage_track.py` |
-| Test suite | 1,563 passed, 0 failed (full suite, chunked, clean state, 2026-12-12); Worker suite 81/81; frozen self-test + anti-pendulum scan green | `pytest` |
+| Test suite | 1,615 passed, 0 failed (full suite, chunked, clean state, 2026-12-12); Worker suite 99/99; frozen self-test + anti-pendulum scan green | `pytest` |
+| Self-rating loop, live | 6 random-20 videos re-run live: ratings 4.6–5.57/10 after up to 3 rounds, all rendered below the 6.5 threshold with gaps named, 0 fails; calibration on saved random-20 records tracks human grading (strong 7.6–7.8, weak 4.1–4.4) | self-rating loop report, 2026-12-12 |
 | Every-video answer, live | 12/12 videos answered, 0 fails, 0 bare errors (final live verification, 2026-12-12); 4 videos still exhaust the review budget on transport drops and return blueprints from recovered evidence with the exhausted station named | live run report, 2026-12-12 |
+| Random-20 blind check, live | 20/20 answered (19 blueprints + 1 cannot-identify), 0 fails; build times mean 124.6 s, median 123.9 s, range 47.8–207.1 s; review station exhausted on transport drops for 12/20 (blueprints returned unreviewed, station named) | random-20 report, 2026-12-12 |
 | Permission-fitted items, live | fits offered on 4 videos (s03, s32, s61, s75), approved-labelled "FITTED — TEACHER APPROVED"; a presentation-only video (s06) answered cannot-identify with no fits invented | live run report, 2026-12-12 |
 | Any-video live re-run (44 videos) | 0 perfect / 39 works-with-gaps / 5 fails before the final wave; zero nonsense blueprints; all 37 blueprints then regenerated with validated catalogue designs (37/37 design ok) | live re-run report, 2026-12-12 |
 | Muse-integration stations | 4 (Author video analysis, Design generation, Simulate vary-the-conditions, Playback robot Q&A) | `src/mimforge/muse_stations.py`, Stage 2 |

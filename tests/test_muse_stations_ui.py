@@ -1167,9 +1167,22 @@ def test_suggested_fit_waits_for_teacher_approval(app, tmp_path):
     window = _window_with_suggested_fit(tmp_path)
     assert window.current_template_name.startswith("generated:")
     panel = window.author_panel
-    assert panel.fit_list.count() == 1
-    assert "SUGGESTED FIT — APPROVE TO INCLUDE" in (
-        panel.fit_list.item(0).text()
+    # Local gap fits (hazards for this flame task) are now
+    # offered alongside the review's second-flame-test fit;
+    # every one waits for teacher approval.
+    assert panel.fit_list.count() >= 1
+    fit_rows = [
+        panel.fit_list.item(i).text()
+        for i in range(panel.fit_list.count())
+    ]
+    assert all(
+        "SUGGESTED FIT — APPROVE TO INCLUDE" in text
+        for text in fit_rows
+    )
+    flame_row = next(
+        i for i, text in enumerate(fit_rows)
+        if "second flame test" in text.lower()
+        or "Heat further sample" in text
     )
     record = window.current_project.get_record(
         "demonstration", "current"
@@ -1189,10 +1202,10 @@ def test_suggested_fit_waits_for_teacher_approval(app, tmp_path):
         "demonstration", "current"
     )
     fitted = record["generated_practical"]["fitted_items"]
-    assert len(fitted) == 1
-    assert fitted[0]["status"] == "approved"
+    assert len(fitted) == panel.fit_list.count()
+    assert all(f["status"] == "approved" for f in fitted)
     assert "FITTED — TEACHER APPROVED" in panel.fit_list.item(
-        0
+        flame_row
     ).text()
     assert not any(
         "second flame test" in item
@@ -1208,7 +1221,12 @@ def test_declined_fit_stays_not_identified(app, tmp_path):
     identified and builds nothing fitted."""
     window = _window_with_suggested_fit(tmp_path)
     panel = window.author_panel
-    panel.fit_list.setCurrentRow(0)
+    flame_row = next(
+        i for i in range(panel.fit_list.count())
+        if "second flame test" in panel.fit_list.item(i).text().lower()
+        or "Heat further sample" in panel.fit_list.item(i).text()
+    )
+    panel.fit_list.setCurrentRow(flame_row)
     panel.fit_decline_button.click()
     record = window.current_project.get_record(
         "demonstration", "current"
@@ -1220,7 +1238,7 @@ def test_declined_fit_stays_not_identified(app, tmp_path):
             "cannot_identify"
         ]
     )
-    assert "stays not identified" in panel.fit_list.item(0).text()
+    assert "stays not identified" in panel.fit_list.item(flame_row).text()
     window.close()
 
 

@@ -138,6 +138,128 @@ def test_stated_number_reading_kept():
     )
 
 
+def test_presented_size_series_kept():
+    """r11 (random-20): legible fan-packaging size data the
+    analysis transcribed -- a 52-inch fan size and a three-row
+    room-size table -- was dropped because no physical
+    instrument measured it. A step presenting size
+    information plus a three-value same-unit series whose
+    head word the steps name is a transcribed table."""
+    data = _analysis(
+        practical_title="Removing the old fan mounting bracket",
+        apparatus=[
+            {"name": "screwdriver", "quantity": 1},
+            {"name": "ceiling fan mounting bracket", "quantity": 1},
+        ],
+        procedure_steps=[
+            {
+                "title": "Unscrew old mounting bracket",
+                "detail": "Position screwdriver on bracket "
+                "screws and rotate to loosen",
+                "action": "rotate",
+            },
+            {
+                "title": "Detach bracket from ceiling",
+                "detail": "Pull loosened bracket down away from "
+                "ceiling electrical box to expose wires",
+                "action": "translate",
+            },
+            {
+                "title": "Present replacement fan packaging",
+                "detail": "Show new fan box and indicate size "
+                "information",
+                "action": "read",
+            },
+        ],
+        readings=[
+            {"label": "52 inch fan size", "value": 52.0,
+             "unit": "inch", "source": "seen"},
+            {"label": "400 sq ft room size", "value": 400.0,
+             "unit": "sq ft", "source": "seen"},
+            {"label": "225 sq ft room size", "value": 225.0,
+             "unit": "sq ft", "source": "seen"},
+            {"label": "100 sq ft room size", "value": 100.0,
+             "unit": "sq ft", "source": "seen"},
+        ],
+    )
+    result = build_generated_practical(
+        data, transcript_text="", source_name="fan.mp4"
+    )
+    assert result.status == "ok"
+    values = {(r["name"], r["value"]) for r in result.recovered_readings}
+    assert ("52 inch fan size", 52.0) in values
+    assert ("400 sq ft room size", 400.0) in values
+    assert ("225 sq ft room size", 225.0) in values
+    assert ("100 sq ft room size", 100.0) in values
+
+
+def test_stitch_count_kept_when_counted_noun_in_steps():
+    """r13 (random-20): review recovered the 74-stitch target
+    and the builder dropped it because no step used a count
+    verb. A count-labelled reading whose counted noun the
+    steps name stands."""
+    data = _analysis(
+        practical_title="Crocheting",
+        apparatus=[{"name": "crochet hook", "quantity": 1}],
+        procedure_steps=[
+            {
+                "title": "Crochet stitches",
+                "detail": "Manipulate yarn with crochet hook "
+                "to pull loops through and extend crocheted "
+                "chain",
+                "action": "rotate",
+            },
+            {
+                "title": "Continue crocheting",
+                "detail": "Resume manipulating hook and yarn "
+                "to add further stitches to strip",
+                "action": "rotate",
+            },
+        ],
+        readings=[
+            {"label": "stitch count", "value": 74.0,
+             "unit": "count", "source": "heard"},
+        ],
+    )
+    result = build_generated_practical(
+        data, transcript_text="", source_name="crochet.mp4"
+    )
+    assert result.status == "ok"
+    assert any(
+        r["value"] == 74.0 for r in result.recovered_readings
+    )
+
+
+def test_invented_count_of_unmentioned_things_dropped():
+    data = _analysis(
+        practical_title="Crocheting",
+        apparatus=[{"name": "crochet hook", "quantity": 1}],
+        procedure_steps=[
+            {
+                "title": "Crochet stitches",
+                "detail": "Manipulate yarn with crochet hook "
+                "to pull loops through",
+                "action": "rotate",
+            },
+            {
+                "title": "Continue crocheting",
+                "detail": "Resume manipulating hook and yarn "
+                "to add further stitches to strip",
+                "action": "rotate",
+            },
+        ],
+        readings=[
+            {"label": "button count", "value": 12.0,
+             "unit": "count", "source": "seen"},
+        ],
+    )
+    result = build_generated_practical(
+        data, transcript_text="", source_name="crochet.mp4"
+    )
+    assert result.status == "ok"
+    assert result.recovered_readings == ()
+
+
 def test_filming_gear_dropped_at_build_measurement_camera_kept():
     data = _analysis(
         practical_title="Making candles",

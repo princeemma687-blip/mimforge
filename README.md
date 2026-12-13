@@ -291,10 +291,34 @@ APPROVED" everywhere it appears, and is never presented as
 recovered; every generated blueprint lists what was
 recovered, what was fitted with approval, and what could
 not be identified. Final live verification: 12/12 videos
-answered, 0 fails, 0 bare errors; full suite 1,563 passed,
-0 failed; Worker suite 81/81; QNX host suite 220/220. The
+answered, 0 fails, 0 bare errors, and a blind random-20
+check the same evening answered 20/20 (19 blueprints + 1
+cannot-identify; mean build time 124.6 s); full suite
+1,615 passed, 0 failed; Worker suite 99/99; QNX host
+suite 220/220. The
 `mimforge-ai` Worker build carrying the correction loop and
 fit proposals is deployed and live.
+
+**Self-rating verify loop (2026-12-12, done).** Before a
+from-video blueprint renders, a rating station scores the
+draft 0–10 on a fixed rubric (step fidelity, cause-effect
+coverage, readings, apparatus, hazards, design fit,
+completeness) under deterministic evidence ceilings; below
+6.5/10 the weakest dimensions are corrected and re-rated
+(up to three rounds, best draft kept), and a draft that
+never reaches the threshold still renders with its honest
+final rating and gaps recorded. Transcript-stated causes
+and effects now merge as recovered evidence, spoken
+readings (e.g. "two pounds" of wax) are recovered with
+source spans, designs are task-shaped (bench gantry,
+mobile base, overhead frame, floor station, projectile
+enclosure) with capability manifests and plainly stated
+physical limitations plus fitted alternatives, and the
+pipeline shows staged progress ("Mimforge is creating
+robotics", "Mimforge is analyzing prices of materials",
+"Mimforge is checking the blueprint (round N of 3)", …).
+Live proof on six random-20 videos: ratings 4.6–5.57/10,
+all rendered below threshold with named gaps, 0 fails.
 
 Next: Phase 5 unblocks on Prince's sign-in (SDP install → `qcc`
 compile → QEMU run → timing log), then a fresh Windows

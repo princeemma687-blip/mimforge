@@ -69,8 +69,22 @@ Honesty rules (binding, mirroring the stations' own rules):
   record states sequence, apparatus and measured-behaviour
   coverage as fractions of what was recovered, with unrecovered
   items listed -- never a bare "100%".
-- The machine is the standard ``bench_gantry`` platform. The end
-  effector is the design's own only when it is in the catalogue
+- The machine is a task-shaped configuration of the platform
+  (``bench_gantry``, ``mobile_base``, ``overhead_frame``,
+  ``floor_station`` or ``projectile_enclosure`` -- see
+  :data:`mimforge.design.DESIGN_CONFIGURATIONS`), selected
+  deterministically from the task evidence or named by the
+  design station when its catalogue configuration supports
+  the task at least as well. The metadata exposes the
+  configuration, the capability manifest (motions the task
+  requires, each with whether the configuration supports
+  it), the physical limitations, and the fitted
+  alternatives. Where the 250 mm/s platform speed limit
+  makes a task impossible at true speed (a projectile
+  launch), the limitation is stated plainly and a fitted
+  demonstration mode is offered for teacher approval; the
+  limit is never raised. The end effector is the design's
+  own only when it is in the catalogue
   (:data:`mimforge.muse_stations.END_EFFECTORS`); an unknown
   effector is dropped and counted as a warning, and the platform
   default is used only as a labelled platform default -- never
@@ -108,7 +122,16 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .assisted_analysis import ACTION_VOCABULARY, PROVENANCE, normalise_provenance
-from .identification import cause_effect_for_step, cause_effect_summary
+from .design import (
+    catalogue_configuration,
+    catalogue_motion,
+    design_configuration_record,
+)
+from .identification import (
+    cause_effect_for_step,
+    cause_effect_summary,
+    transcript_effect_match,
+)
 from .muse_stations import END_EFFECTORS, PLATFORM_MODULES
 
 __all__ = [
@@ -329,6 +352,20 @@ class GeneratedPracticalResult:
     #: The distinct-tests completeness record (signalled vs
     #: accounted, recovered tests, missing tests).
     completeness: dict = field(default_factory=dict)
+    #: The task-shaped design configuration id (catalogue:
+    #: bench_gantry / mobile_base / overhead_frame /
+    #: floor_station / projectile_enclosure).
+    design_configuration: str = ""
+    #: Motions the task requires, each with whether the
+    #: chosen configuration supports it.
+    capability_manifest: tuple = ()
+    #: Plain statements of what the configuration cannot do
+    #: for this task (including the 250 mm/s speed limit
+    #: where it prevents true-speed execution).
+    physical_limitations: tuple = ()
+    #: Fitted alternatives offered for teacher approval
+    #: where the configuration cannot do the task as shown.
+    fitted_alternatives: tuple = ()
 
     @property
     def ok(self) -> bool:
@@ -399,6 +436,12 @@ class GeneratedPracticalResult:
             "fit_proposals": [dict(f) for f in self.fit_proposals],
             "fitted_items": [dict(f) for f in self.fitted_items],
             "completeness": copy.deepcopy(self.completeness),
+            "design_configuration": self.design_configuration,
+            "capability_manifest": [
+                dict(entry) for entry in self.capability_manifest
+            ],
+            "physical_limitations": list(self.physical_limitations),
+            "fitted_alternatives": list(self.fitted_alternatives),
         }
 
 
@@ -452,6 +495,7 @@ _ANALYSIS_FIELDS = (
 _DESIGN_FIELDS = (
     "modules", "end_effector", "dimensions_mm", "script_steps",
     "notes", "parameters", "provenance",
+    "configuration", "required_motions", "capability_manifest",
 )
 
 
@@ -1851,7 +1895,7 @@ def _quantity_definitions(data: dict) -> list:
     definitions: list = []
     values: list = []
 
-    def add(name, unit, precision, value):
+    def add(name, unit, precision, value, span=""):
         name = _clean(name, 120)
         if not name:
             return
@@ -1866,19 +1910,28 @@ def _quantity_definitions(data: dict) -> list:
                 ),
             })
         if _is_number(value):
-            values.append({
+            entry = {
                 "name": name,
                 "value": value,
                 "unit": _clean(unit, 40),
                 "source": "measured_quantities",
-            })
+            }
+            # A legible reading's own evidence span (the
+            # words or figures the analysis read it from) is
+            # kept with the value: it is what lets a genuine
+            # seen reading survive the evidence gates below.
+            cleaned_span = _clean(span, 200)
+            if cleaned_span:
+                entry["span"] = cleaned_span
+            values.append(entry)
 
     raw = data.get("measured_quantities")
     if isinstance(raw, dict):
         for name, spec in raw.items():
             if isinstance(spec, dict):
                 add(name, spec.get("unit", ""), spec.get("precision"),
-                    spec.get("value"))
+                    spec.get("value"),
+                    spec.get("span") or spec.get("evidence") or "")
             elif _is_number(spec):
                 add(name, "", None, spec)
             else:
@@ -1894,6 +1947,7 @@ def _quantity_definitions(data: dict) -> list:
                     item.get("unit", ""),
                     item.get("precision"),
                     item.get("value"),
+                    item.get("span") or item.get("evidence") or "",
                 )
     return definitions, values
 
@@ -1928,12 +1982,20 @@ def _quantities_values(data: dict) -> tuple:
             ),
         })
         if _is_number(value):
-            values.append({
+            entry = {
                 "name": clean_name,
                 "value": value,
                 "unit": unit,
                 "source": "quantities",
-            })
+            }
+            if isinstance(spec, dict):
+                cleaned_span = _clean(
+                    spec.get("span") or spec.get("evidence") or "",
+                    200,
+                )
+                if cleaned_span:
+                    entry["span"] = cleaned_span
+            values.append(entry)
     return definitions, values
 
 
@@ -2032,10 +2094,21 @@ def _readings(data: dict) -> tuple:
                 entry_order.append(group)
             entry_rows[group][name] = value
             if _is_number(value):
-                values.append({
+                entry = {
                     "name": name, "value": value, "unit": unit,
                     "source": "readings",
-                })
+                }
+                # Keep the legible evidence the analysis read
+                # this value from (its span / evidence text):
+                # a reading whose own span states its value
+                # is evidenced and survives the gates below.
+                cleaned_span = _clean(
+                    item.get("span") or item.get("evidence") or "",
+                    200,
+                )
+                if cleaned_span:
+                    entry["span"] = cleaned_span
+                values.append(entry)
             continue
         # A row dict: {quantity: value, ...}. Keys that are
         # bookkeeping, not quantities, are skipped.
@@ -2410,7 +2483,39 @@ def _reading_value_supported(entry: dict, support: dict) -> bool:
         if stated in (0.5, 0.25) and abs(stated - value) <= 0.005:
             return True
     if _is_count_reading(entry):
-        return bool(support["counting"])
+        if support["counting"]:
+            return True
+        # A count whose name carries a count label ("stitch
+        # count", "count of flowers") and whose counted noun
+        # the steps themselves name is a counting practical
+        # for that quantity, even when no step uses a count
+        # verb: the crochet steps say "add further stitches",
+        # so the evidenced 74-stitch target stands. A count
+        # of things the steps never mention stays dropped.
+        _raw_words = re.findall(
+            r"[a-z]+", str(entry.get("name") or "").lower()
+        )
+        if set(_raw_words) & {
+            "count", "counts", "tally", "tallies", "number",
+            "total",
+        }:
+            _nouns = set()
+            for _word in _raw_words:
+                if _word in {
+                    "count", "counts", "tally", "tallies",
+                    "number", "total", "of", "mean", "the",
+                }:
+                    continue
+                _nouns.add(_word)
+                _nouns.add(_word + "s")
+                _nouns.add(_word + "es")
+                if _word.endswith("s") and len(_word) > 3:
+                    _nouns.add(_word[:-1])
+                if _word.endswith("es") and len(_word) > 4:
+                    _nouns.add(_word[:-2])
+            if _nouns & support["wording_canonical"]:
+                return True
+        return False
     entry_tokens, _sym = _canonical_quantity(
         str(entry.get("name") or "")
     )
@@ -2469,7 +2574,45 @@ def _reading_value_supported(entry: dict, support: dict) -> bool:
         entry_tokens & support["wording_canonical"]
     ):
         return True
+    # Presented information: a step shows printed size data
+    # (fan packaging: "indicate size information") and the
+    # analysis transcribed it. A same-unit series of three
+    # or more distinct values whose quantity head word the
+    # steps name is a transcribed table, not an invented
+    # pair (s62's low/high feet pair has two values and a
+    # head word -- distance -- no step names, so it stays
+    # dropped). A single presented value stands when two
+    # or more of its quantity words are named in the steps
+    # ("52 inch fan size": fan + size); one shared word
+    # ("shooting distance": shooting only) does not.
+    if _head_evidenced and len(
+        support["unit_values"].get(unit, ())
+    ) >= 3:
+        return True
+    if len(entry_tokens & support["wording_canonical"]) >= 2:
+        return True
     return False
+
+
+def _entry_span_supports(entry: dict) -> bool:
+    """True when a reading entry's own evidence span states
+    its value: a legible reading the analysis read from the
+    video (a meter face, an on-screen table, a spoken value)
+    carries the words or figures it was read from, and a
+    span stating the value is evidence for it. A span that
+    states some other number supports nothing, and an entry
+    with no span is unsupported here -- spans are required,
+    never assumed."""
+    value = entry.get("value")
+    if not _is_number(value):
+        return False
+    span = str(entry.get("span") or "")
+    if not span.strip():
+        return False
+    return any(
+        abs(stated - float(value)) <= 1e-9
+        for stated in _stated_numbers(span)
+    )
 
 
 def _observation(data: dict) -> tuple:
@@ -2764,9 +2907,11 @@ def _observation(data: dict) -> tuple:
     # number, quantity, or instrument supports (s62: "10 ft"
     # shooting distances, no number stated, nothing measuring
     # distance). Transcript-recovered entries carry their
-    # spans and are exempt; derived results are handled
-    # below. Genuine instrument series and stated numbers
-    # stay (see _reading_value_supported).
+    # spans and are exempt, as is any analysis-carried
+    # legible reading whose own evidence span states its
+    # value (see _entry_span_supports); derived results are
+    # handled below. Genuine instrument series and stated
+    # numbers stay (see _reading_value_supported).
     _step_texts = []
     for _step in data.get("procedure_steps") or []:
         if isinstance(_step, dict):
@@ -2812,6 +2957,7 @@ def _observation(data: dict) -> tuple:
         _tokens, _sym = _canonical_quantity(_name)
         _wording_canonical |= set(_tokens)
     _unit_counts: dict = {}
+    _unit_values: dict = {}
     _unit_by_name: dict = {}
     for _definition in definitions:
         if _definition["unit"]:
@@ -2824,10 +2970,15 @@ def _observation(data: dict) -> tuple:
         )
         if _unit:
             _unit_counts[_unit] = _unit_counts.get(_unit, 0) + 1
+            if _is_number(_entry.get("value")):
+                _unit_values.setdefault(_unit, set()).add(
+                    float(_entry["value"])
+                )
     _support = {
         "numbers": _support_numbers,
         "instrument": bool(_wording_tokens & _INSTRUMENT_TOKENS),
         "unit_counts": _unit_counts,
+        "unit_values": _unit_values,
         "unit_by_name": _unit_by_name,
         "wording_tokens": _wording_tokens,
         "wording_canonical": _wording_canonical,
@@ -2864,6 +3015,7 @@ def _observation(data: dict) -> tuple:
         if str(entry.get("source") or "") != "transcript"
         and _derived_reading_kind(str(entry.get("name") or ""), data)
         is None
+        and not _entry_span_supports(entry)
         and not _reading_value_supported(entry, _support)
     ]
     if dropped_unsupported:
@@ -3180,12 +3332,19 @@ def _variation_axes(data: dict, design: Optional[dict]) -> list:
 
 
 def _normalise_design(design: Any, warnings: list) -> tuple:
-    """(end_effector, source, modules, dimensions, script_steps).
+    """(end_effector, source, modules, dimensions, script_steps,
+    parameters, configuration_inputs).
 
     The effector is the design's only when it is in the platform
     catalogue; anything else is dropped with a warning and the
     platform default is used, labelled as a default. Modules are
-    likewise catalogue-only."""
+    likewise catalogue-only. ``configuration_inputs`` carries
+    the design's named configuration and required motions,
+    catalogue-validated: an unknown configuration is dropped
+    with a warning (the builder then selects deterministically
+    from the task evidence), and unknown motions are dropped.
+    The design's own capability claims are never carried --
+    the manifest is rebuilt from the catalogue."""
     data = _as_dict(design, _DESIGN_FIELDS)
     if not data:
         return (
@@ -3195,6 +3354,7 @@ def _normalise_design(design: Any, warnings: list) -> tuple:
             {},
             [],
             {},
+            {"configuration": "", "required_motions": []},
         )
 
     raw_effector = data.get("end_effector")
@@ -3261,6 +3421,35 @@ def _normalise_design(design: Any, warnings: list) -> tuple:
                 })
 
     parameters = data.get("parameters")
+
+    configuration = ""
+    raw_configuration = data.get("configuration")
+    if isinstance(raw_configuration, str) and raw_configuration.strip():
+        resolved = catalogue_configuration(raw_configuration)
+        if resolved is not None:
+            configuration = resolved
+        else:
+            warnings.append(
+                f"The design named configuration "
+                f"'{raw_configuration.strip()}', which is not in "
+                "the platform catalogue; it was dropped and the "
+                "configuration was selected from the task "
+                "evidence instead."
+            )
+    required_motions: list = []
+    raw_motions = data.get("required_motions")
+    if isinstance(raw_motions, (list, tuple)):
+        for raw in raw_motions:
+            resolved_motion = catalogue_motion(raw)
+            if resolved_motion is not None:
+                if resolved_motion not in required_motions:
+                    required_motions.append(resolved_motion)
+            elif isinstance(raw, str) and raw.strip():
+                warnings.append(
+                    f"The design named required motion "
+                    f"'{raw.strip()}', which is not in the "
+                    "platform catalogue; it was dropped."
+                )
     return (
         effector,
         source,
@@ -3268,6 +3457,10 @@ def _normalise_design(design: Any, warnings: list) -> tuple:
         dimensions,
         script_steps,
         parameters if isinstance(parameters, dict) else {},
+        {
+            "configuration": configuration,
+            "required_motions": required_motions,
+        },
     )
 
 
@@ -3689,7 +3882,9 @@ def _flag_recovered_readings(recovered: list, data: dict, warnings: list) -> dic
 # ------------------------------------------------- cause-effect / alignment
 
 
-def _attach_cause_effect(steps: list, recovered: list) -> list:
+def _attach_cause_effect(
+    steps: list, recovered: list, transcript_effects=()
+) -> list:
     """Attach the cause -> effect pair to every generated step,
     in the steps' own order. The pair is derived from the step
     wording plus the recovered readings (see
@@ -3697,48 +3892,112 @@ def _attach_cause_effect(steps: list, recovered: list) -> list:
     step with no observable change in the evidence carries an
     absent effect, never an invented one.
 
-    A step carrying the video analysis's own visible effect
-    (``video_effect``, the Worker's step effect) uses it as
-    the recovered effect -- evidence "video analysis" -- with
-    one exception: a stated outcome the step itself carries
-    (its expected observation, or a change clause its wording
-    states) is never overwritten. A generic inferred effect
-    never wins over the Worker-supplied one: the inference
-    only fires when the step states no outcome of its own,
-    and the video's own seen result outranks it.
+    Precedence, highest first:
 
-    The exception to the exception: a step the REVIEW
-    corrected (``corrected_effect`` set by the correction
-    loop, only for a validated change whose reason cites
-    specific frame or transcript evidence and which is listed
-    in the review's ``changes`` -- shown to the teacher --
-    and only on a generated practical, which is labelled for
-    teacher confirmation before it is used). A validated
-    corrected video_effect outranks a wording-stated clause:
-    that is the s12 flame-order reversal and the s27 garbled
-    effect -- the wording states the wrong outcome, and the
-    correction is the fix. If any of those conditions fails
-    the flag is never set, the stated outcome stands, and the
-    correction is dropped with an honest record by the
-    validator. An uncorrected effect never outranks a stated
-    outcome: the rule for non-corrected effects is unchanged.
+    1. a REVIEW-corrected effect (``corrected_effect`` set by
+       the correction loop, only for a validated change whose
+       reason cites specific frame or transcript evidence and
+       which is listed in the review's ``changes`` -- shown
+       to the teacher -- and only on a generated practical,
+       which is labelled for teacher confirmation before it
+       is used). A validated corrected video_effect outranks
+       everything, including a wording-stated clause: that is
+       the s12 flame-order reversal and the s27 garbled
+       effect -- the wording states the wrong outcome, and
+       the correction is the fix. If any of those conditions
+       fails the flag is never set, the stated outcome
+       stands, and the correction is dropped with an honest
+       record by the validator. Nothing below ever
+       overwrites a corrected effect.
+    2. a stated outcome the step itself carries (its
+       expected observation, or a change clause its wording
+       states) -- never overwritten.
+    3. a cause -> effect the NARRATION states ("when you
+       release the bob, it swings"), step-matched with its
+       verbatim span as evidence (see
+       :func:`mimforge.identification.transcript_effect_for_step`):
+       recovered, because the video states it in words. It
+       outranks the frame-only video effect and the generic
+       inference -- a stated outcome is stronger evidence
+       than either -- and each stated pair attaches to at
+       most one step.
+    4. the video analysis's own visible effect
+       (``video_effect``) -- recovered, evidence "video
+       analysis".
+    5. the wording/reading/inference pair from
+       ``cause_effect_for_step`` (a recovered reading link,
+       a teacher-confirm inference, or absent).
     """
+    entries = [
+        entry
+        for entry in (transcript_effects or ())
+        if isinstance(entry, dict)
+    ]
+    # First pass: each step's own pair and precedence flags.
+    prepared: list = []
     for step in steps:
         pair = cause_effect_for_step(step, tuple(recovered))
-        video_effect = str(step.get("video_effect") or "").strip()
-        if video_effect:
-            evidence = str(pair.get("evidence") or "")
-            stated = evidence.startswith(
+        evidence = str(pair.get("evidence") or "")
+        prepared.append({
+            "step": step,
+            "pair": pair,
+            "video_effect": str(
+                step.get("video_effect") or ""
+            ).strip(),
+            "stated": evidence.startswith(
                 "template expected observation"
-            ) or evidence.startswith("wording states")
-            corrected = bool(step.get("corrected_effect"))
-            if corrected or not stated:
-                pair = {
-                    "cause": pair.get("cause", ""),
-                    "effect": video_effect,
-                    "source": "recovered",
-                    "evidence": "video analysis",
-                }
+            ) or evidence.startswith("wording states"),
+            "corrected": bool(step.get("corrected_effect")),
+        })
+    # Transcript assignment is global: every eligible step's
+    # best stated pair is scored, and pairs are assigned to
+    # their best step first -- a statement about cooling
+    # belongs to the cooling step even when an earlier
+    # pouring step also mentions the mould. Each stated pair
+    # attaches to at most one step.
+    candidates: list = []
+    for index, item in enumerate(prepared):
+        if item["corrected"] or item["stated"] or not entries:
+            continue
+        match = transcript_effect_match(
+            item["step"], tuple(entries)
+        )
+        if match is not None:
+            pair, score, span = match
+            candidates.append((score, index, span, pair))
+    candidates.sort(key=lambda c: (c[0], -c[1]), reverse=True)
+    assigned: dict = {}
+    used_spans: set = set()
+    for score, index, span, pair in candidates:
+        if index in assigned or span in used_spans:
+            continue
+        assigned[index] = pair
+        used_spans.add(span)
+    for index, item in enumerate(prepared):
+        step = item["step"]
+        pair = item["pair"]
+        video_effect = item["video_effect"]
+        if item["corrected"] and video_effect:
+            pair = {
+                "cause": pair.get("cause", ""),
+                "effect": video_effect,
+                "source": "recovered",
+                "evidence": "video analysis",
+            }
+        elif item["stated"]:
+            pass
+        elif index in assigned:
+            transcript_pair = assigned[index]
+            if not transcript_pair.get("cause"):
+                transcript_pair["cause"] = pair.get("cause", "")
+            pair = transcript_pair
+        elif video_effect:
+            pair = {
+                "cause": pair.get("cause", ""),
+                "effect": video_effect,
+                "source": "recovered",
+                "evidence": "video analysis",
+            }
         step["cause_effect"] = pair
     return steps
 
@@ -4005,6 +4264,499 @@ def _alignment_record(
     }
 
 
+# ------------------------------------------------------- local fit proposals
+#
+# When the review station is unavailable or returns no fits,
+# the builder generates fit proposals locally for the gaps
+# the evidence actually has -- a missing effect, a hazard
+# with a referent in the task, a dropped spoken reading, a
+# speed-limit impossibility, a signalled-but-missing test --
+# so every gapped video offers its teacher something to
+# approve or decline instead of a bare gap. Local fits are
+# proposals like any other: they pass through the same
+# validation guards, stay pending until the teacher
+# approves, and enter the practical only labelled fitted.
+# A gap with no plausible guarded fit gets none: the gap
+# stays in the cannot-identify list, named.
+
+#: Local effect-fit rules: (trigger words, referent words,
+#: blocked words, effect template). The referent must be
+#: named in the step's wording or apparatus refs; a blocked
+#: word vetoes the rule (a solid poured never gains a
+#: liquid-level effect). ``{ref}`` is the matched referent.
+_LOCAL_EFFECT_RULES: tuple = (
+    (
+        ("stir", "mix", "whisk", "blend", "shake", "swirl"),
+        ("mixture", "solution", "batter", "dough", "liquid",
+         "ingredients", "contents"),
+        (),
+        "The {ref} becomes evenly mixed",
+    ),
+    (
+        ("heat", "warm", "melt", "boil"),
+        ("wax", "butter", "chocolate", "ice", "cheese",
+         "oil", "water", "mixture", "liquid"),
+        (),
+        "The {ref} changes state as it warms",
+    ),
+    (
+        ("cool", "chill", "refrigerate", "freeze", "set"),
+        ("wax", "jelly", "mixture", "liquid", "chocolate",
+         "dough", "solution"),
+        (),
+        "The {ref} sets as it cools",
+    ),
+    (
+        ("pour", "add", "fill", "decant"),
+        ("water", "oil", "liquid", "solution", "milk",
+         "juice", "acid", "tea", "melted"),
+        ("sand", "powder", "flour", "soil", "clay",
+         "granules", "pellets", "sugar", "salt", "rice"),
+        "The liquid level rises in the receiving vessel",
+    ),
+    (
+        ("release", "let go", "drop"),
+        ("bob", "pendulum"),
+        (),
+        "The {ref} swings freely after release",
+    ),
+    (
+        ("release", "let go", "drop"),
+        ("ball", "mass", "block", "weight"),
+        (),
+        "The {ref} moves freely after release",
+    ),
+    (
+        ("throw", "launch", "shoot", "kick", "hit", "strike"),
+        ("ball", "projectile", "stone", "disc"),
+        (),
+        "The {ref} travels through the air",
+    ),
+    (
+        ("connect", "switch on", "close", "complete"),
+        ("circuit", "battery", "cell", "wire", "meter",
+         "ammeter", "voltmeter", "bulb", "lamp"),
+        (),
+        "Current flows and the circuit responds",
+    ),
+    (
+        ("hang", "attach", "add", "load", "place"),
+        ("spring", "elastic", "rubber band"),
+        (),
+        "The {ref} extends under the load",
+    ),
+    (
+        ("weigh", "place", "put"),
+        ("balance", "scale", "scales"),
+        (),
+        "The {ref} shows the weight",
+    ),
+    (
+        ("focus", "adjust", "look"),
+        ("microscope", "lens", "telescope"),
+        (),
+        "A sharp image forms",
+    ),
+    (
+        ("knead", "roll", "shape", "mould", "mold", "press"),
+        ("dough", "clay", "plasticine", "mixture"),
+        (),
+        "The {ref} changes shape under the hands",
+    ),
+    (
+        ("cut", "slice", "chop", "trim"),
+        ("dough", "clay", "paper", "card", "fabric", "wood",
+         "vegetable", "fruit", "yam", "block"),
+        (),
+        "The {ref} is separated into pieces",
+    ),
+    (
+        ("stretch", "pull"),
+        ("elastic", "spring", "rubber band", "muscle",
+         "body"),
+        (),
+        "The {ref} extends under the pull",
+    ),
+)
+
+#: Local hazard-fit rules: (referent words, hazard). A
+#: hazard is suggested only when the task's own apparatus,
+#: materials, steps or narration name its referent -- the
+#: same plausibility guard the fit validator applies.
+_LOCAL_HAZARD_RULES: tuple = (
+    (
+        ("burner", "bunsen", "flame", "candle", "gas hob",
+         "lighter", "match"),
+        "open flame — burns",
+    ),
+    (
+        ("knife", "blade", "scissors", "scalpel", "saw"),
+        "sharp blade — cuts",
+    ),
+    (
+        ("boil", "steam", "kettle", "hot oil", "hot wax",
+         "oven", "saucepan", "frying pan"),
+        "hot liquid or surface — scalds and burns",
+    ),
+    (
+        ("chemical", "acid", "alkali", "reagent", "dye",
+         "bleach"),
+        "chemicals — skin and eye irritation",
+    ),
+    (
+        ("mains", "plug", "live wire", "electric heater"),
+        "mains electricity — shock risk",
+    ),
+    (
+        ("drill", "power tool"),
+        "power drill — rotating bit injury",
+    ),
+    (
+        ("car jack", "jack up", "jacked up"),
+        "vehicle on a jack — falling risk",
+    ),
+    (
+        ("lithium", "li-ion"),
+        "lithium-ion battery — fire risk if damaged",
+    ),
+    (
+        ("glass", "beaker", "flask", "test tube", "burette"),
+        "glassware — breakage cuts",
+    ),
+)
+
+
+def _word_in_text(word: str, haystack: str) -> bool:
+    """Whole-word match, plural-tolerant, and compound-
+    tolerant at a word's end ("ball" matches "basketball",
+    the referent the step actually names)."""
+    return re.search(
+        rf"(?:\b|(?<=[a-z])){re.escape(word)}s?\b", haystack
+    ) is not None
+
+
+def _local_effect_fit(step: dict) -> Optional[dict]:
+    """A guarded local effect fit for a step whose effect
+    could not be identified, or None. The effect is a
+    standard consequence of the step's action on a referent
+    the step itself names; blocked words veto (a solid
+    poured gains no liquid-level effect). Offered as a fit
+    -- permission-gated, labelled fitted -- never as a
+    recovered effect."""
+    text = " ".join(
+        str(step.get(field) or "")
+        for field in ("title", "narration", "detail", "description")
+    )
+    refs = step.get("apparatus_refs") or step.get("apparatus") or ()
+    if isinstance(refs, str):
+        refs = (refs,)
+    haystack = f" {text.lower()} {' '.join(str(r) for r in refs).lower()} "
+    for triggers, referents, blocked, template in _LOCAL_EFFECT_RULES:
+        if not any(_word_in_text(t, haystack) for t in triggers):
+            continue
+        if any(_word_in_text(b, haystack) for b in blocked):
+            continue
+        referent = next(
+            (r for r in referents if _word_in_text(r, haystack)),
+            None,
+        )
+        if referent is None:
+            continue
+        effect = template.format(ref=referent)
+        title = str(step.get("title") or "")
+        return {
+            "id": f"fit-local-effect-{_slug(title)}",
+            "kind": "effect",
+            "target": f"effect for step {step.get('order')} ({title})",
+            "item": {
+                "effect": effect,
+                "step_index": int(step.get("order") or 1) - 1,
+                "step_title": title,
+            },
+            "rationale": (
+                "No observable change was recovered for this "
+                "step. This is the standard consequence of "
+                f"the step's action on the {referent} it "
+                "names, offered as a fitted suggestion for "
+                "the teacher to approve or decline -- it was "
+                "not recovered from the video."
+            ),
+            "confidence": 0.4,
+        }
+    return None
+
+
+def _local_hazard_fits(task_text: str) -> list:
+    """Hazard fits for hazards whose referent the task
+    names but which no evidence recorded. At most three,
+    in rule order."""
+    haystack = f" {str(task_text or '').lower()} "
+    fits: list = []
+    for referents, hazard in _LOCAL_HAZARD_RULES:
+        referent = next(
+            (r for r in referents if _word_in_text(r, haystack)),
+            None,
+        )
+        if referent is None:
+            continue
+        fits.append({
+            "id": f"fit-local-hazard-{_slug(hazard)}",
+            "kind": "hazard",
+            "target": f"hazard: {hazard}",
+            "item": {"hazard": hazard},
+            "rationale": (
+                f"The task names {referent}, but no hazard "
+                "was recovered from the video. Suggested as "
+                "a fitted hazard for the teacher to approve "
+                "or decline -- not recovered from the video."
+            ),
+            "confidence": 0.5,
+        })
+        if len(fits) >= 3:
+            break
+    return fits
+
+
+def _local_reading_fits(
+    data: dict, recovered: list, transcript: str
+) -> list:
+    """Reading fits for analysis-carried readings the
+    builder dropped whose value the narration states: the
+    spoken sentence is the fit's basis (its span), and the
+    value enters only as a teacher-approved fitted reading
+    -- the narration states the number, but the builder
+    could not recover it as a structured reading, so it is
+    offered, never silently kept or silently lost."""
+    if not transcript:
+        return []
+    carried = _carried_numeric_readings(data)
+    if not carried:
+        return []
+    recovered_markers = {
+        (
+            _canonical_quantity(str(r.get("name") or ""))[0],
+            float(r["value"]),
+            _norm_unit(str(r.get("unit") or "")),
+        )
+        for r in recovered
+        if isinstance(r, dict) and _is_number(r.get("value"))
+    }
+    sentences = [
+        s.strip()
+        for s in re.split(r"(?<=[.!?])\s+", " ".join(transcript.split()))
+        if s.strip()
+    ]
+    fits: list = []
+    for name, value, unit in carried:
+        marker = (
+            _canonical_quantity(name)[0],
+            float(value),
+            _norm_unit(unit),
+        )
+        if marker in recovered_markers:
+            continue
+        span = ""
+        for sentence in sentences:
+            if any(
+                abs(stated - float(value)) <= 1e-9
+                for stated in _stated_numbers(sentence)
+            ):
+                span = sentence
+                break
+        if not span:
+            continue
+        clean_unit = _clean(unit, 40)
+        if not clean_unit and not _name_has_count_context(name):
+            continue
+        fits.append({
+            "id": f"fit-local-reading-{_slug(name)}",
+            "kind": "reading",
+            "target": name,
+            "item": {
+                "label": name,
+                "value": float(value),
+                "unit": clean_unit or "count",
+            },
+            "rationale": (
+                "The analysis carried this value and the "
+                f"narration states it (\"{span}\"), but it "
+                "could not be recovered as a structured "
+                "reading. Offered as a fitted reading for "
+                "the teacher to approve against the video "
+                "-- not a measurement."
+            ),
+            "confidence": 0.5,
+        })
+        if len(fits) >= 4:
+            break
+    return fits
+
+
+def _local_test_fits(completeness: dict) -> list:
+    """Test fits for tests the evidence signals but neither
+    the steps nor the evidence itself account for."""
+    fits: list = []
+    for label in (completeness or {}).get("missing") or []:
+        label_text = _clean(label, 120)
+        if not label_text:
+            continue
+        fits.append({
+            "id": f"fit-local-test-{_slug(label_text)}",
+            "kind": "test",
+            "target": label_text,
+            "item": {
+                "title": label_text.capitalize(),
+                "detail": (
+                    f"Carry out the {label_text} the "
+                    "narration signals. Teacher to confirm "
+                    "the procedure and the expected outcome "
+                    "against the video."
+                ),
+                "action": "read",
+                "effect": "",
+            },
+            "rationale": (
+                "The evidence signals this test but its "
+                "procedure and outcome were not recovered. "
+                "Offered as a fitted test for the teacher "
+                "to approve and complete -- not recovered "
+                "from the video."
+            ),
+            "confidence": 0.4,
+        })
+        if len(fits) >= 4:
+            break
+    return fits
+
+
+def _demonstration_mode_fit(design_record: dict) -> Optional[dict]:
+    """The fitted demonstration-mode fit for a projectile
+    task the 250 mm/s platform speed limit makes impossible
+    at true speed: a step fit offering the scaled, enclosed
+    demonstration. The limit is never raised; the
+    demonstration enters only with teacher approval,
+    labelled fitted."""
+    if "launch_projectile" not in (
+        design_record.get("required_motions") or []
+    ):
+        return None
+    return {
+        "id": "fit-local-demonstration-mode",
+        "kind": "step",
+        "target": "demonstration mode for the projectile launch",
+        "item": {
+            "title": "Demonstration mode — scaled launch",
+            "detail": (
+                "Launch the projectile inside the enclosure "
+                "at or below the 250 mm/s platform speed "
+                "limit to show the trajectory shape at "
+                "reduced, scaled speed. The speed limit "
+                "prevents true-speed execution and is not "
+                "raised."
+            ),
+            "action": "release",
+            "effect": (
+                "The projectile follows a reduced-speed "
+                "trajectory inside the enclosure"
+            ),
+        },
+        "rationale": (
+            "The platform speed limit is 250 mm/s, so the "
+            "launch cannot be reproduced at true speed. "
+            "This fitted demonstration mode shows the "
+            "trajectory shape at scaled speed, for the "
+            "teacher to approve or decline -- it is not "
+            "true-speed execution and was not recovered "
+            "from the video."
+        ),
+        "confidence": 0.6,
+    }
+
+
+def _fit_signature(fit: dict) -> tuple:
+    """A dedupe signature for a raw fit proposal: its kind
+    plus the item it would fit, so a local fit never
+    duplicates a fit the review already offered (approved,
+    pending or declined -- a declined gap stays declined)."""
+    item = fit.get("item") if isinstance(fit.get("item"), dict) else {}
+    kind = _norm_key(str(fit.get("kind") or ""))
+    if kind == "effect":
+        detail = _norm_key(
+            str(item.get("step_title") or fit.get("target") or "")
+        )
+    elif kind == "hazard":
+        detail = _norm_key(str(item.get("hazard") or ""))
+    elif kind == "reading":
+        detail = _norm_key(
+            str(item.get("label") or item.get("name") or "")
+        )
+    elif kind in ("step", "test"):
+        detail = _norm_key(
+            str(item.get("title") or fit.get("target") or "")
+        )
+    else:
+        detail = _norm_key(str(item.get("name") or ""))
+    return (kind, detail)
+
+
+def _local_fit_proposals(
+    *,
+    steps: list,
+    recovered: list,
+    recovered_hazards: list,
+    data: dict,
+    transcript: str,
+    task_text: str,
+    design_record: dict,
+    completeness: dict,
+    incoming_fits,
+) -> list:
+    """Locally generated fit proposals for the gaps this
+    build actually has, deduped against the fits already
+    offered. Generated whether or not the review answered:
+    a review that offered a fit for a gap wins that gap,
+    and the local generator fills only the gaps left."""
+    incoming_signatures = {
+        _fit_signature(fit)
+        for fit in (incoming_fits or ())
+        if isinstance(fit, dict)
+    }
+    incoming_targets = {
+        _norm_key(str(fit.get("target") or ""))
+        for fit in (incoming_fits or ())
+        if isinstance(fit, dict)
+    }
+    local: list = []
+
+    def offer(fit) -> None:
+        if not isinstance(fit, dict):
+            return
+        if _fit_signature(fit) in incoming_signatures:
+            return
+        if _norm_key(str(fit.get("target") or "")) in incoming_targets:
+            return
+        if any(
+            _fit_signature(existing) == _fit_signature(fit)
+            for existing in local
+        ):
+            return
+        local.append(fit)
+
+    for step in steps:
+        pair = step.get("cause_effect") or {}
+        if pair.get("source") == "absent" and not step.get("fitted"):
+            offer(_local_effect_fit(step))
+    if not recovered_hazards:
+        for fit in _local_hazard_fits(task_text):
+            offer(fit)
+    for fit in _local_reading_fits(data, recovered, transcript):
+        offer(fit)
+    for fit in _local_test_fits(completeness):
+        offer(fit)
+    offer(_demonstration_mode_fit(design_record))
+    return local
+
+
 # ------------------------------------------------------------------ build
 
 
@@ -4197,9 +4949,23 @@ def build_generated_practical(
     # and the numbers the video itself stated must not be
     # lost for that. Items the analysis already carries are
     # kept once; the recovery invents nothing.
+    # Cause -> effect pairs the narration states in plain
+    # words ("when you release the bob, it swings"): recovered
+    # deterministically with their verbatim spans and merged
+    # into the steps' cause-effect pairs later -- a stated
+    # outcome is recovered evidence, never ignored because a
+    # frame-only effect exists, and never overwriting a
+    # review-corrected effect.
+    transcript_effects: list = []
     if transcript:
-        from .transcript_recovery import recover_transcript_values
+        from .transcript_recovery import (
+            recover_transcript_cause_effects,
+            recover_transcript_values,
+        )
 
+        transcript_effects = recover_transcript_cause_effects(
+            transcript
+        )
         recovered_local = recover_transcript_values(transcript)
         existing_readings = [
             dict(item)
@@ -4409,10 +5175,50 @@ def build_generated_practical(
         dimensions,
         script_steps,
         design_parameters,
+        design_configuration_inputs,
     ) = _normalise_design(design, warnings)
     design_supplied = design is not None and _as_dict(
         design, _DESIGN_FIELDS
     ) is not None
+
+    # The task-shaped design configuration: the catalogue
+    # configuration for THIS task (a projectile task gets
+    # the enclosure, overhead work the overhead frame, floor
+    # work the floor station or mobile base -- never a bench
+    # gantry forced onto a task it cannot reach), the
+    # motions the task requires with whether the
+    # configuration supports each, the physical limitations
+    # (the 250 mm/s speed limit where it prevents true-speed
+    # execution), and the fitted alternatives offered for
+    # teacher approval. A design-station configuration is
+    # used only when it is in the catalogue and supports the
+    # task at least as well as the deterministic selection.
+    task_text = " ".join(
+        part
+        for part in (
+            title,
+            subject,
+            sequence,
+            transcript,
+            " ".join(
+                f"{step.get('title') or ''} "
+                f"{step.get('narration') or ''}"
+                for step in steps
+            ),
+            " ".join(a["name"] for a in apparatus),
+            " ".join(m["name"] for m in materials),
+        )
+        if part
+    )
+    design_record = design_configuration_record(
+        task_text,
+        design_configuration=design_configuration_inputs.get(
+            "configuration"
+        ),
+        design_required_motions=design_configuration_inputs.get(
+            "required_motions"
+        ),
+    )
 
     spec, recovered, columns, row_source = _observation(data)
     variation_axes = _variation_axes(
@@ -4511,8 +5317,52 @@ def build_generated_practical(
     # states it.
     from .video_answer import completeness_check, validate_fit_proposals
 
+    correction_dict = correction if isinstance(correction, dict) else {}
+    dropped_changes = correction_dict.get("dropped_changes")
+    if not isinstance(dropped_changes, list):
+        dropped_changes = (
+            correction_dict.get("dropped")
+            if isinstance(correction_dict.get("dropped"), list)
+            else []
+        )
+
+    # Local fit proposals for the gaps this build actually
+    # has, generated whether or not the review answered (a
+    # review fit for a gap wins that gap; the local
+    # generator fills only the gaps left): a preliminary
+    # cause-effect attach finds the steps with no recovered
+    # effect, and a preliminary completeness pass finds the
+    # signalled tests nothing accounts for. The final
+    # attach and completeness pass below recompute both
+    # after approved fits are applied.
+    steps = _attach_cause_effect(
+        steps, recovered, transcript_effects
+    )
+    preliminary_completeness = completeness_check(
+        steps=steps,
+        transcript_text=transcript,
+        sequence=sequence,
+        corrected_blueprint=correction_dict.get("corrected_blueprint"),
+        dropped_changes=dropped_changes,
+        apparatus_names=[a["name"] for a in apparatus],
+    )
+    local_fits = _local_fit_proposals(
+        steps=steps,
+        recovered=recovered,
+        recovered_hazards=recovered_hazards,
+        data=data,
+        transcript=transcript,
+        task_text=task_text,
+        design_record=design_record,
+        completeness=preliminary_completeness,
+        incoming_fits=fit_proposals,
+    )
+    raw_fits = [
+        fit for fit in (fit_proposals or ()) if isinstance(fit, dict)
+    ] + local_fits
+
     validated_fits, dropped_fits = validate_fit_proposals(
-        fit_proposals, draft=data
+        raw_fits, draft=data
     )
     if dropped_fits:
         warnings.append(
@@ -4528,7 +5378,7 @@ def build_generated_practical(
         str(fit_id) for fit_id in (approved_fit_ids or ())
     }
     input_status = {}
-    for raw_fit in fit_proposals or ():
+    for raw_fit in raw_fits:
         if isinstance(raw_fit, dict) and raw_fit.get("id"):
             input_status[str(raw_fit["id"])] = str(
                 raw_fit.get("status") or ""
@@ -4631,14 +5481,6 @@ def build_generated_practical(
             "measurements."
         )
 
-    correction_dict = correction if isinstance(correction, dict) else {}
-    dropped_changes = correction_dict.get("dropped_changes")
-    if not isinstance(dropped_changes, list):
-        dropped_changes = (
-            correction_dict.get("dropped")
-            if isinstance(correction_dict.get("dropped"), list)
-            else []
-        )
     completeness = completeness_check(
         steps=steps,
         transcript_text=transcript,
@@ -4675,9 +5517,12 @@ def build_generated_practical(
     # Every step carries its cause -> effect pair, in the
     # steps' own order (the video's sequence): the cause is
     # the step's own action wording, the effect is the visible
-    # change the evidence states, a teacher-confirm inference,
-    # or absent -- never invented.
-    steps = _attach_cause_effect(steps, recovered)
+    # change the evidence states (wording, narration, video
+    # analysis, or a recovered reading), a teacher-confirm
+    # inference, or absent -- never invented.
+    steps = _attach_cause_effect(
+        steps, recovered, transcript_effects
+    )
     # Approved fitted effects and fitted steps: their effects
     # are fitted, never recovered, whatever the wording states.
     for step in steps:
@@ -4809,15 +5654,31 @@ def build_generated_practical(
         ),
     }[end_effector_source]
 
+    configuration_name = design_record["configuration_name"]
     machine_hint = {
         "platform_id": _PLATFORM_ID,
         "description": (
-            "Standard bench gantry configured for a generated "
-            "practical built from this video. The carriage moves "
-            "over the bench apparatus and works through the "
-            "generated steps; a teacher must confirm reach, grip, "
-            "and safety for this apparatus before the machine "
-            f"runs. {effector_note}"
+            f"{configuration_name} configuration for a "
+            "generated practical built from this video. "
+            f"{design_record['configuration_description']} "
+            "It works through the generated steps; a teacher "
+            "must confirm reach, grip, and safety for this "
+            "apparatus before the machine runs. "
+            f"{effector_note}"
+        ),
+        "design_configuration": design_record["configuration"],
+        "design_configuration_name": configuration_name,
+        "design_selection_source": design_record["selection_source"],
+        "required_motions": list(design_record["required_motions"]),
+        "capability_manifest": [
+            dict(entry)
+            for entry in design_record["capability_manifest"]
+        ],
+        "physical_limitations": list(
+            design_record["physical_limitations"]
+        ),
+        "fitted_alternatives": list(
+            design_record["fitted_alternatives"]
         ),
         "end_effector": end_effector,
         "end_effector_source": end_effector_source,
@@ -4832,17 +5693,19 @@ def build_generated_practical(
             {
                 "tier": "prototype",
                 "description": (
-                    "Plywood/MDF bench frame and gantry carrying "
-                    "the listed apparatus, phone/webcam overhead, "
-                    "Arduino-class controller or direct PC control. "
+                    f"Plywood/MDF {configuration_name.lower()} "
+                    "frame carrying the listed apparatus, "
+                    "phone/webcam overhead, Arduino-class "
+                    "controller or direct PC control. "
                     "Apparatus as listed; teacher to confirm."
                 ),
             },
             {
                 "tier": "professional",
                 "description": (
-                    "2020/2040 aluminium extrusion bench gantry "
-                    "with motorised carriage carrying the listed "
+                    "2020/2040 aluminium extrusion "
+                    f"{configuration_name.lower()} with "
+                    "motorised carriage carrying the listed "
                     "apparatus, overhead camera, dedicated "
                     "microcontroller, enclosed E-stop panel. "
                     "Apparatus as listed; teacher to confirm."
@@ -4851,11 +5714,12 @@ def build_generated_practical(
             {
                 "tier": "industrial",
                 "description": (
-                    "Anodised extrusion gantry with encoded "
-                    "carriage, redundant position sensing, safety "
-                    "relay for the monitored stop, calibration "
-                    "certificate workflow in-app. Apparatus as "
-                    "listed; teacher to confirm."
+                    f"Anodised extrusion {configuration_name.lower()} "
+                    "with encoded carriage, redundant position "
+                    "sensing, safety relay for the monitored "
+                    "stop, calibration certificate workflow "
+                    "in-app. Apparatus as listed; teacher to "
+                    "confirm."
                 ),
             },
         ],
@@ -4939,22 +5803,69 @@ def build_generated_practical(
         },
     ]
 
-    not_recovered: list = [
-        "worked result / derived constant — not recovered; no "
-        "formula has been verified for this generated practical",
-        "expected value and tolerance band — not recovered",
-        "tracking colour and expected area — not recovered and "
-        "not invented; set tracking up from the actual footage",
-        *(
-            []
-            if recovered_hazards
-            else [
-                "hazards — not established from the video; "
-                "teacher review required",
-            ]
-        ),
-        "syllabus reference — not recovered",
-    ]
+    # Which standard gaps genuinely apply to THIS video's
+    # evidence. A worked result and a tolerance band are
+    # gaps only when the video recovered readings a result
+    # could be worked from (or stated a formula/result);
+    # tracking is a gap only when the video's motion is
+    # tracked or its steps move apparatus under observation;
+    # a syllabus reference is a gap only when the evidence
+    # ties the task to a syllabus or exam. Template filler
+    # that this video's evidence does not call for is not
+    # listed -- the cannot-identify list names this task's
+    # actual gaps.
+    unconfirmed_formula = _string_list(
+        data.get("derived_quantities") or data.get("formula")
+    )
+    worked_result_applicable = bool(
+        recovered
+        or unconfirmed_formula
+        or spec.get("derived_quantities")
+        or reading_flags.get("seen_conclusions")
+        or reading_flags.get("derived_results")
+    )
+    tolerance_applicable = bool(recovered)
+    tracking_applicable = bool(
+        motion_label
+        or (period_value is not None and period_value > 0)
+        or any(
+            str(primitive.get("type") or "")
+            not in ("", "hold", "read")
+            for step in steps
+            for primitive in (step.get("motion_primitives") or [])
+            if isinstance(primitive, dict)
+        )
+    )
+    syllabus_applicable = bool(
+        re.search(
+            r"\b(syllabus|curriculum|exam\s+board|gcse|"
+            r"a[\s\-]?level|waec|neco|jamb|exam\s+paper)\b",
+            task_text.lower(),
+        )
+    )
+
+    not_recovered: list = []
+    if worked_result_applicable:
+        not_recovered.append(
+            "worked result / derived constant — not recovered; no "
+            "formula has been verified for this generated practical"
+        )
+    if tolerance_applicable:
+        not_recovered.append(
+            "expected value and tolerance band — not recovered"
+        )
+    if tracking_applicable:
+        not_recovered.append(
+            "tracking colour and expected area — not recovered and "
+            "not invented; set tracking up from the actual footage"
+        )
+    if not recovered_hazards:
+        not_recovered.append(
+            "hazards — not established from the video; "
+            "teacher review required"
+        )
+    if syllabus_applicable:
+        not_recovered.append("syllabus reference — not recovered")
     if subject_source == "not_recovered":
         not_recovered.append("subject — not recovered")
     if not columns:
@@ -4978,10 +5889,6 @@ def build_generated_practical(
         not_recovered.append(
             "end effector — not recovered; platform default used"
         )
-    if not design_supplied:
-        not_recovered.append(
-            "platform modules and dimensions — no design was supplied"
-        )
     if ce_coverage["absent"]:
         not_recovered.append(
             f"cause-effect for {ce_coverage['absent']} step(s) — "
@@ -4994,9 +5901,6 @@ def build_generated_practical(
             "were recovered from it by this builder; a teacher "
             "must confirm any readings heard in the video"
         )
-    unconfirmed_formula = _string_list(
-        data.get("derived_quantities") or data.get("formula")
-    )
     if unconfirmed_formula:
         not_recovered.append(
             "derived formula — mentioned in the analysis but not "
@@ -5018,18 +5922,65 @@ def build_generated_practical(
         if entry not in cannot_identify:
             cannot_identify.append(entry)
 
-    _cannot(
-        "worked result / derived constant",
-        "no formula has been verified for this generated practical",
-    )
-    _cannot("expected value and tolerance band")
-    _cannot(
-        "tracking colour and expected area",
-        "set tracking up from the actual footage",
-    )
-    _cannot("syllabus reference")
+    # Task-specific gaps only (see the applicability record
+    # above): the standard items appear when this video's
+    # evidence genuinely calls for them, never as template
+    # filler.
+    if worked_result_applicable:
+        _cannot(
+            "worked result / derived constant",
+            "no formula has been verified for this generated practical",
+        )
+    if tolerance_applicable:
+        _cannot("expected value and tolerance band")
+    if tracking_applicable:
+        _cannot(
+            "tracking colour and expected area",
+            "set tracking up from the actual footage",
+        )
+    if syllabus_applicable:
+        _cannot("syllabus reference")
     if subject_source == "not_recovered":
         _cannot("subject")
+    # Apparatus the analysis named that the build could not
+    # carry, named one by one.
+    for unmatched_name in (
+        alignment.get("apparatus_match") or {}
+    ).get("unmatched") or []:
+        _cannot(
+            f"apparatus {unmatched_name}",
+            "named in the video analysis but not carried "
+            "into this practical",
+        )
+    # Readings the analysis carried whose values the build
+    # could not recover, named with their values.
+    for unmatched_reading in (
+        alignment.get("measured_behaviour_match") or {}
+    ).get("unmatched") or []:
+        _cannot(
+            f"reading {unmatched_reading}",
+            "carried by the video analysis but not "
+            "recovered as a reading",
+        )
+    # Design limitations: required motions the chosen
+    # configuration cannot perform, and true-speed
+    # execution where the 250 mm/s platform speed limit
+    # prevents it.
+    for entry in design_record["capability_manifest"]:
+        if not entry.get("supported"):
+            _cannot(
+                f"machine motion: {entry.get('label')}",
+                f"the {configuration_name} does not support "
+                "this motion the task requires; a fitted "
+                "alternative is offered for teacher approval",
+            )
+    if "launch_projectile" in design_record["required_motions"]:
+        _cannot(
+            "true-speed execution of the projectile launch",
+            "the 250 mm/s platform speed limit prevents "
+            "it; a fitted demonstration mode at scaled "
+            "speed is offered for teacher approval",
+        )
     if not columns:
         _cannot(
             "measured quantities",
@@ -5099,11 +6050,6 @@ def build_generated_practical(
         _cannot(
             "end effector",
             "platform default used, not recovered from the video",
-        )
-    if not design_supplied:
-        _cannot(
-            "platform modules and dimensions",
-            "no design was supplied",
         )
     if unconfirmed_formula:
         _cannot(
@@ -5309,6 +6255,21 @@ def build_generated_practical(
         "completeness": completeness,
         "fit_counts": fit_counts,
         "variation_axes": variation_axes,
+        "design_configuration": design_record["configuration"],
+        "design_configuration_name": configuration_name,
+        "design_selection_source": design_record["selection_source"],
+        "required_motions": list(design_record["required_motions"]),
+        "capability_manifest": [
+            dict(entry)
+            for entry in design_record["capability_manifest"]
+        ],
+        "physical_limitations": list(
+            design_record["physical_limitations"]
+        ),
+        "fitted_alternatives": list(
+            design_record["fitted_alternatives"]
+        ),
+        "speed_cap_mm_s": design_record["speed_cap_mm_s"],
         "end_effector": end_effector,
         "end_effector_source": end_effector_source,
         "scene_props_are_schematic": True,
@@ -5492,4 +6453,15 @@ def build_generated_practical(
         fit_proposals=tuple(dict(f) for f in validated_fits),
         fitted_items=tuple(dict(f) for f in fitted_items),
         completeness=copy.deepcopy(completeness),
+        design_configuration=design_record["configuration"],
+        capability_manifest=tuple(
+            dict(entry)
+            for entry in design_record["capability_manifest"]
+        ),
+        physical_limitations=tuple(
+            design_record["physical_limitations"]
+        ),
+        fitted_alternatives=tuple(
+            design_record["fitted_alternatives"]
+        ),
     )

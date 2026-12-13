@@ -14,10 +14,19 @@ Z = up from the bench surface.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 PLATFORM_ID = "bench_gantry"
+
+#: The platform tool-speed limit, in mm/s. It is a safety
+#: limit of the machine and is never raised by a design, a
+#: fit, or a configuration: a task whose true execution
+#: needs more than this speed is stated plainly as beyond
+#: true-speed execution, with a fitted demonstration mode
+#: offered for teacher approval instead.
+SPEED_CAP_MM_S = 250.0
 
 
 @dataclass(frozen=True)
@@ -518,3 +527,432 @@ def read_step_dimensions(path: str | Path) -> GantryMeasurements:
         upright_height_mm=0.0,  # not recoverable from a bare STEP file
         suspension_range_mm=(0.0, 0.0),
     )
+
+
+# --------------------------------------------- design configurations
+#
+# A generated practical's machine is a CONFIGURATION of the
+# platform, shaped to the task the video shows -- not always
+# a bench gantry. The catalogue below is the whole set: the
+# design station may name one of these ids, and an id outside
+# the catalogue is dropped in favour of the deterministic
+# selection from the task evidence. Each configuration states
+# the motions it supports; the capability manifest for a task
+# lists every motion the task requires and whether the chosen
+# configuration supports it. A required motion no
+# configuration supports at true speed (a projectile launch
+# above the 250 mm/s platform speed limit) is stated plainly
+# as a physical limitation, with a fitted demonstration mode
+# offered for teacher approval -- the limit itself never
+# moves.
+
+#: Motion keys a task may require, with their plain-words
+#: form for the manifest and the blueprint.
+MOTION_LABELS: dict[str, str] = {
+    "traverse_x": "move side to side across the work area",
+    "traverse_y": "move front to back across the work area",
+    "lift_z": "raise and lower the tool or load",
+    "rotate": "rotate the tool or load",
+    "grip": "grip and hold an object",
+    "release": "release an object or load",
+    "pour": "pour or dispense a liquid",
+    "stir": "stir or mix",
+    "press": "press down with controlled force",
+    "cut": "cut or slice",
+    "measure": "take or present a measurement",
+    "hold_steady": "hold position steady during observation",
+    "travel_floor": "travel across the floor to the work",
+    "work_at_floor": "work at floor level",
+    "reach_overhead": "work overhead, above bench height",
+    "launch_projectile": "launch a projectile",
+}
+
+#: The configuration catalogue. ``motions`` is the set of
+#: motion keys the configuration supports; ``workspace`` is
+#: where the work happens, in plain words.
+DESIGN_CONFIGURATIONS: dict[str, dict] = {
+    "bench_gantry": {
+        "name": "Bench gantry",
+        "description": (
+            "Two uprights and a top beam over a bench, with a "
+            "travelling carriage working on the bench "
+            "apparatus below it."
+        ),
+        "workspace": "bench",
+        "motions": frozenset({
+            "traverse_x", "traverse_y", "lift_z", "rotate",
+            "grip", "release", "pour", "stir", "press", "cut",
+            "measure", "hold_steady",
+        }),
+    },
+    "mobile_base": {
+        "name": "Mobile base",
+        "description": (
+            "A wheeled base that travels across the floor to "
+            "the work, carrying a mast and arm that grip, "
+            "lift and place at floor and low-shelf height."
+        ),
+        "workspace": "floor, travelling",
+        "motions": frozenset({
+            "traverse_x", "traverse_y", "lift_z", "rotate",
+            "grip", "release", "press", "measure",
+            "hold_steady", "travel_floor", "work_at_floor",
+        }),
+    },
+    "overhead_frame": {
+        "name": "Overhead frame",
+        "description": (
+            "A tall frame whose carriage works overhead, "
+            "reaching ceiling fittings and high work from "
+            "below with the operator clear of the drop zone."
+        ),
+        "workspace": "overhead",
+        "motions": frozenset({
+            "traverse_x", "traverse_y", "lift_z", "rotate",
+            "grip", "release", "press", "measure",
+            "hold_steady", "reach_overhead",
+        }),
+    },
+    "floor_station": {
+        "name": "Floor station",
+        "description": (
+            "A low, fixed station at floor level: a wide "
+            "stable base and short mast working on floor-level "
+            "and body-scale tasks where a bench is the wrong "
+            "height."
+        ),
+        "workspace": "floor level",
+        "motions": frozenset({
+            "traverse_x", "traverse_y", "lift_z", "rotate",
+            "grip", "release", "pour", "stir", "press", "cut",
+            "measure", "hold_steady", "work_at_floor",
+        }),
+    },
+    "projectile_enclosure": {
+        "name": "Projectile enclosure",
+        "description": (
+            "A launch frame inside a closed safety enclosure: "
+            "the projectile is loaded, launched and caught "
+            "inside the enclosure, and nothing leaves it "
+            "during a run."
+        ),
+        "workspace": "enclosed launch bay",
+        "motions": frozenset({
+            "traverse_x", "traverse_y", "lift_z", "rotate",
+            "grip", "release", "measure", "hold_steady",
+            "launch_projectile",
+        }),
+    },
+}
+
+#: Keyword evidence for each required motion: (motion,
+#: pattern). Matched on the task's own wording (title, steps,
+#: apparatus, narration). A motion is required only when the
+#: wording states it -- never assumed from the task family.
+_MOTION_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("launch_projectile",
+     r"\b(?:projectile|catapult|launch(?:es|ed|ing)?|"
+     r"throw(?:s|n|ing)?|thrown|shoot(?:s|ing)?|shot|"
+     r"free\s+throw|basketball|ball\s+flight|trajectory)\b"),
+    ("reach_overhead",
+     r"\b(?:ceiling|overhead|above\s+(?:the\s+)?head|roof|"
+     r"light\s+fitting|high\s+shelf|top\s+shelf|"
+     r"hang(?:s|ing)?\s+from\s+above)\b"),
+    ("travel_floor",
+     r"\b(?:warehouse|aisle|pallet|forklift|across\s+the\s+"
+     r"floor|around\s+the\s+room|deliver(?:s|y|ing)?\s+to|"
+     r"carton|trolley|wheel(?:s|ed|ing)?\s+(?:the|a|to))\b"),
+    ("work_at_floor",
+     r"\b(?:floor|ground|body|patient|exercise|"
+     r"stretch(?:es|ing)?|cartwheel|push[\s\-]?up|"
+     r"squat(?:s|ting)?|kneel(?:s|ing)?|lying|seated|"
+     r"footwork|shoe|mat|carpet|tile|mop|broom|"
+     r"sweep(?:s|ing)?)\b"),
+    ("pour",
+     r"\b(?:pour(?:s|ed|ing)?|pipette|burette|dispens\w*|"
+     r"decant\w*|fill(?:s|ed|ing)?\s+(?:the|a))\b"),
+    ("stir",
+     r"\b(?:stir(?:s|red|ring)?|mix(?:es|ed|ing)?|"
+     r"whisk(?:s|ed|ing)?|blend(?:s|ed|ing)?)\b"),
+    ("cut",
+     r"\b(?:cut(?:s|ting)?|slice(?:s|d)?|slicing|"
+     r"chop(?:s|ped|ping)?|trim(?:s|med|ming)?|"
+     r"scissors|knife|blade)\b"),
+    ("press",
+     r"\b(?:press(?:es|ed|ing)?|compress\w*|squeeze\w*|"
+     r"push(?:es|ed|ing)?\s+down|stamp(?:s|ed|ing)?)\b"),
+    ("rotate",
+     r"\b(?:rotat\w*|spin(?:s|ning)?|turn(?:s|ed|ing)?\s+"
+     r"(?:the|it|round|around)|twist\w*|screw(?:s|ed|ing)?)\b"),
+    ("release",
+     r"\b(?:release(?:s|d)?|releasing|let\s+go|"
+     r"drop(?:s|ped|ping)?|discharge\w*)\b"),
+    ("measure",
+     r"\b(?:measure(?:s|d|ment)?|measuring|read(?:s|ing)?\s+"
+     r"(?:the|a|off)|record(?:s|ed|ing)?|weigh(?:s|ed|ing)?|"
+     r"meter|gauge|scale|thermometer|stopwatch|ruler|"
+     r"protractor|clinometer)\b"),
+    ("grip",
+     r"\b(?:grip(?:s|ped|ping)?|grasp\w*|hold(?:s|ing)?|"
+     r"pick(?:s|ed|ing)?\s+up|lift(?:s|ed|ing)?|"
+     r"carry|carries|carrying|place(?:s|d)?|placing|"
+     r"move(?:s|d)?|moving)\b"),
+    ("lift_z",
+     r"\b(?:lift(?:s|ed|ing)?|raise(?:s|d)?|raising|"
+     r"lower(?:s|ed|ing)?|hang(?:s|ing)?|suspend\w*)\b"),
+    ("hold_steady",
+     r"\b(?:observe(?:s|d)?|observing|watch(?:es|ed|ing)?|"
+     r"steady|hold\s+still|keep\s+still)\b"),
+)
+
+#: Motions every task needs the platform to perform at all:
+#: reaching the work and presenting the outcome. They are
+#: required by construction, and every catalogue
+#: configuration supports them.
+_BASE_MOTIONS = ("traverse_x", "traverse_y")
+
+
+def catalogue_configuration(value: object) -> str | None:
+    """``value`` as a catalogue configuration id, or None
+    when it names no catalogue configuration ("mobile base"
+    and "mobile_base" both resolve; "flying gantry" does
+    not)."""
+    if not isinstance(value, str):
+        return None
+    key = "_".join(
+        value.strip().lower().replace("-", " ").split()
+    )
+    return key if key in DESIGN_CONFIGURATIONS else None
+
+
+def catalogue_motion(value: object) -> str | None:
+    """``value`` as a catalogue motion key, or None."""
+    if not isinstance(value, str):
+        return None
+    key = "_".join(
+        value.strip().lower().replace("-", " ").split()
+    )
+    return key if key in MOTION_LABELS else None
+
+
+def required_motions_for_text(text: object) -> list:
+    """The motions a task's own wording requires, in
+    catalogue order: the base motions plus every motion the
+    wording states. Deterministic keyword evidence only --
+    a motion the wording never states is not required."""
+    haystack = str(text or "").lower()
+    required = set(_BASE_MOTIONS)
+    for motion, pattern in _MOTION_KEYWORDS:
+        if re.search(pattern, haystack):
+            required.add(motion)
+    return [motion for motion in MOTION_LABELS if motion in required]
+
+
+def select_design_configuration(
+    text: object, required_motions=None
+) -> str:
+    """The deterministic configuration for a task, from its
+    required motions: a projectile task gets the enclosure,
+    overhead work the overhead frame, floor-travelling work
+    the mobile base, floor-level and body work the floor
+    station, and everything else the bench gantry."""
+    motions = (
+        list(required_motions)
+        if required_motions is not None
+        else required_motions_for_text(text)
+    )
+    motion_set = set(motions)
+    if "launch_projectile" in motion_set:
+        return "projectile_enclosure"
+    if "reach_overhead" in motion_set:
+        return "overhead_frame"
+    if "travel_floor" in motion_set:
+        return "mobile_base"
+    if "work_at_floor" in motion_set:
+        return "floor_station"
+    return "bench_gantry"
+
+
+def capability_manifest(
+    configuration: str, required_motions
+) -> list:
+    """The capability manifest for a task on a configuration:
+    one entry per required motion, stating whether the
+    configuration supports it. The manifest lists the motions
+    the TASK requires -- a required motion is never silently
+    dropped because the platform lacks it; it is listed as
+    not supported, with the reason in plain words."""
+    config = DESIGN_CONFIGURATIONS.get(configuration) or {}
+    supported_motions = config.get("motions") or frozenset()
+    name = config.get("name") or configuration
+    manifest: list = []
+    for motion in required_motions or ():
+        if motion not in MOTION_LABELS:
+            continue
+        supported = motion in supported_motions
+        entry = {
+            "motion": motion,
+            "label": MOTION_LABELS[motion],
+            "required": True,
+            "supported": supported,
+        }
+        if motion == "launch_projectile" and supported:
+            entry["note"] = (
+                "Supported inside the enclosure at or below "
+                f"the {SPEED_CAP_MM_S:g} mm/s platform speed "
+                "limit; true-speed launch is beyond the "
+                "limit (see physical limitations)."
+            )
+        elif not supported:
+            entry["note"] = (
+                f"The {name} does not support this motion; "
+                "the task step that needs it cannot be run "
+                "as shown and needs a teacher-approved "
+                "alternative."
+            )
+        manifest.append(entry)
+    return manifest
+
+
+def physical_limitations_for(
+    configuration: str, required_motions
+) -> list:
+    """Plain statements of what the chosen configuration
+    physically cannot do for this task: required motions it
+    does not support, and -- for a projectile task -- the
+    250 mm/s platform speed limit, which prevents true-speed
+    execution of any real launch. The limit is stated, never
+    raised."""
+    limitations: list = []
+    config = DESIGN_CONFIGURATIONS.get(configuration) or {}
+    supported_motions = config.get("motions") or frozenset()
+    name = config.get("name") or configuration
+    for motion in required_motions or ():
+        if motion not in MOTION_LABELS:
+            continue
+        if motion not in supported_motions:
+            limitations.append(
+                f"The {name} cannot {MOTION_LABELS[motion]}: "
+                "this required motion is not supported by "
+                "the chosen configuration."
+            )
+    if "launch_projectile" in set(required_motions or ()):
+        limitations.append(
+            f"The platform speed limit is {SPEED_CAP_MM_S:g} "
+            "mm/s. A true projectile launch needs release "
+            "speeds far above that limit, so this machine "
+            "cannot reproduce the launch at true speed. The "
+            "speed limit is a safety limit and is not "
+            "raised."
+        )
+    return limitations
+
+
+def fitted_alternatives_for(
+    configuration: str, required_motions
+) -> list:
+    """Fitted alternatives offered for teacher approval where
+    the configuration cannot do the task as shown. Every
+    alternative is labelled fitted: it enters the practical
+    only with the teacher's permission and is never
+    presented as recovered from the video."""
+    alternatives: list = []
+    config = DESIGN_CONFIGURATIONS.get(configuration) or {}
+    supported_motions = config.get("motions") or frozenset()
+    for motion in required_motions or ():
+        if motion not in MOTION_LABELS:
+            continue
+        if motion not in supported_motions:
+            alternatives.append(
+                "Fitted alternative (teacher approval "
+                f"required): demonstrate the step that must "
+                f"{MOTION_LABELS[motion]} by hand, or "
+                "re-stage it inside this configuration's "
+                "workspace, labelled fitted -- not recovered "
+                "from the video."
+            )
+    if "launch_projectile" in set(required_motions or ()):
+        alternatives.append(
+            "Fitted demonstration mode (teacher approval "
+            "required): launch the projectile inside the "
+            f"enclosure at or below {SPEED_CAP_MM_S:g} mm/s "
+            "to show the trajectory shape at reduced, "
+            "scaled speed. This is a fitted demonstration, "
+            "not true-speed execution, and is not recovered "
+            "from the video."
+        )
+    return alternatives
+
+
+def design_configuration_record(
+    text: object,
+    *,
+    design_configuration: object = None,
+    design_required_motions=None,
+) -> dict:
+    """The full design-configuration record for a task:
+    configuration id, required motions, capability
+    manifest, physical limitations and fitted alternatives.
+
+    ``design_configuration`` is the design station's named
+    configuration: it is used only when it is in the
+    catalogue AND it supports the task's required motions at
+    least as well as the deterministic selection -- a station
+    reply naming a bench gantry for a projectile task does
+    not force the gantry onto it. An unknown configuration
+    is dropped to the deterministic selection.
+    ``design_required_motions`` are motions the station
+    named: catalogue motions among them join the required
+    set (the station may see a motion the wording missed);
+    unknown motions are dropped."""
+    required = set(required_motions_for_text(text))
+    for motion in design_required_motions or ():
+        resolved = catalogue_motion(motion)
+        if resolved:
+            required.add(resolved)
+    required_motions = [
+        motion for motion in MOTION_LABELS if motion in required
+    ]
+    deterministic = select_design_configuration(
+        text, required_motions
+    )
+    named = catalogue_configuration(design_configuration)
+    configuration = deterministic
+    selection_source = "deterministic_from_task_evidence"
+    if named is not None:
+        named_supported = DESIGN_CONFIGURATIONS[named]["motions"]
+        deterministic_supported = DESIGN_CONFIGURATIONS[
+            deterministic
+        ]["motions"]
+        named_missing = [
+            motion for motion in required_motions
+            if motion not in named_supported
+        ]
+        deterministic_missing = [
+            motion for motion in required_motions
+            if motion not in deterministic_supported
+        ]
+        if len(named_missing) <= len(deterministic_missing):
+            configuration = named
+            selection_source = "design_station_catalogue"
+    return {
+        "configuration": configuration,
+        "configuration_name": DESIGN_CONFIGURATIONS[
+            configuration
+        ]["name"],
+        "configuration_description": DESIGN_CONFIGURATIONS[
+            configuration
+        ]["description"],
+        "selection_source": selection_source,
+        "required_motions": required_motions,
+        "capability_manifest": capability_manifest(
+            configuration, required_motions
+        ),
+        "physical_limitations": physical_limitations_for(
+            configuration, required_motions
+        ),
+        "fitted_alternatives": fitted_alternatives_for(
+            configuration, required_motions
+        ),
+        "speed_cap_mm_s": SPEED_CAP_MM_S,
+    }

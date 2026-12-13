@@ -691,6 +691,18 @@ class PlatformDesign:
     empty when the design was configured without parameters;
     :meth:`to_dict` always includes it, because ``/ai/vary``
     reads it.
+
+    ``configuration`` is the catalogue configuration id the
+    reply named (see
+    :data:`mimforge.design.DESIGN_CONFIGURATIONS`): empty
+    when the reply named none, or named one outside the
+    catalogue (dropped, never passed through -- the builder
+    then selects deterministically from the task evidence).
+    ``required_motions`` are the catalogue motions the reply
+    stated the task requires. ``capability_manifest`` is
+    rebuilt from the catalogue for the named configuration
+    -- the reply's own supported claims are never trusted --
+    and is empty when no catalogue configuration was named.
     """
 
     modules: tuple = ()
@@ -700,6 +712,9 @@ class PlatformDesign:
     notes: tuple = ()
     parameters: dict = field(default_factory=dict)
     provenance: str = PROVENANCE
+    configuration: str = ""
+    required_motions: tuple = ()
+    capability_manifest: tuple = ()
 
     def to_dict(self) -> dict:
         return {
@@ -710,6 +725,11 @@ class PlatformDesign:
             "notes": list(self.notes),
             "parameters": dict(self.parameters),
             "provenance": self.provenance,
+            "configuration": self.configuration,
+            "required_motions": list(self.required_motions),
+            "capability_manifest": [
+                dict(entry) for entry in self.capability_manifest
+            ],
         }
 
 
@@ -1325,6 +1345,55 @@ def validate_design_payload(
     elif raw_notes is not None:
         dropped["notes"] += 1
 
+    # The task-shaped configuration: a catalogue id only.
+    # An unknown configuration is dropped and counted (the
+    # builder selects deterministically from the task
+    # evidence instead); required motions keep catalogue
+    # motions only. The capability manifest is rebuilt from
+    # the catalogue -- a reply claiming support the
+    # configuration does not have is never passed through.
+    from .design import (
+        capability_manifest as _catalogue_manifest,
+    )
+    from .design import catalogue_configuration, catalogue_motion
+
+    configuration = ""
+    raw_configuration = payload.get("configuration")
+    if isinstance(raw_configuration, str) and raw_configuration.strip():
+        resolved = catalogue_configuration(raw_configuration)
+        if resolved is not None:
+            configuration = resolved
+        else:
+            dropped["configuration"] = (
+                dropped.get("configuration", 0) + 1
+            )
+    elif raw_configuration is not None:
+        dropped["configuration"] = (
+            dropped.get("configuration", 0) + 1
+        )
+
+    required_motions: list[str] = []
+    raw_motions = payload.get("required_motions")
+    if isinstance(raw_motions, list):
+        for raw in raw_motions:
+            resolved_motion = catalogue_motion(raw)
+            if resolved_motion is None:
+                dropped["required_motions"] = (
+                    dropped.get("required_motions", 0) + 1
+                )
+            elif resolved_motion not in required_motions:
+                required_motions.append(resolved_motion)
+    elif raw_motions is not None:
+        dropped["required_motions"] = (
+            dropped.get("required_motions", 0) + 1
+        )
+
+    manifest: tuple = ()
+    if configuration and required_motions:
+        manifest = tuple(
+            _catalogue_manifest(configuration, required_motions)
+        )
+
     if not modules:
         return None, dropped
     return (
@@ -1334,6 +1403,9 @@ def validate_design_payload(
             dimensions_mm=dimensions,
             script_steps=tuple(steps),
             notes=tuple(notes),
+            configuration=configuration,
+            required_motions=tuple(required_motions),
+            capability_manifest=manifest,
         ),
         dropped,
     )

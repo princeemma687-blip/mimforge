@@ -2593,6 +2593,206 @@ def cause_effect_for_step(step: dict, readings: tuple = ()) -> dict:
     ).to_dict()
 
 
+#: Solid materials a liquid-level effect must never be
+#: attached to: a stated "level rises" is about a liquid,
+#: and a step working on a solid (sand poured into a tray)
+#: does not gain a liquid effect from the narration.
+_SOLID_MATERIAL_WORDS = (
+    "sand", "powder", "flour", "soil", "clay", "granules",
+    "pellets", "crystals", "sugar", "salt", "rice", "gravel",
+    "cement", "plaster", "dough",
+)
+_LIQUID_WORDS = (
+    "water", "oil", "liquid", "solution", "acid", "milk",
+    "juice", "tea", "soup", "dye", "paint", "ink", "fuel",
+    "alcohol", "vinegar", "syrup", "cream", "broth", "sauce",
+    "ethanol", "glycerol",
+)
+
+
+def _match_stems(word: str) -> set:
+    """Stems for transcript step matching: plural plus verb
+    endings, so "heated" / "heating" / "heats" all meet
+    "heat" and "melts" meets "melt". An -ing/-ed stem also
+    carries its e-restored form ("making" -> "mak" and
+    "make"). Applied identically on both sides of a match."""
+    word = str(word or "").lower()
+    stem = _stem(word)
+    stems = {stem}
+    base = stem
+    if len(base) > 4 and base.endswith("ing"):
+        base = base[:-3]
+    elif len(base) > 3 and base.endswith("ed"):
+        base = base[:-2]
+    if base != stem:
+        if (
+            len(base) >= 3
+            and base[-1] == base[-2]
+            and base[-1] not in "aeiou"
+        ):
+            base = base[:-1]
+        stems.add(base)
+        stems.add(base + "e")
+    return stems
+
+
+def _content_tokens(text: str) -> set:
+    tokens: set = set()
+    for word in _TOKEN.findall(str(text or "").lower()):
+        if len(word) >= 3 and word not in _STOPWORDS:
+            tokens |= _match_stems(word)
+    return tokens
+
+
+#: Action synonym groups for transcript step matching: a
+#: step that "shoots" and a narration that says "release"
+#: state the same action. Matching expands the step's
+#: tokens with the group of any action word it carries.
+_ACTION_SYNONYMS: tuple[frozenset, ...] = (
+    frozenset({"shoot", "throw", "launch", "release", "toss"}),
+    frozenset({"grasp", "hold", "grip", "pick", "grab"}),
+    frozenset({"pour", "fill", "dispense", "decant"}),
+    frozenset({"stir", "mix", "whisk", "blend"}),
+    frozenset({"heat", "warm", "boil", "melt"}),
+    frozenset({"cool", "chill", "freeze"}),
+    frozenset({"cut", "slice", "chop", "trim"}),
+    frozenset({"lift", "raise", "lower", "hang"}),
+    frozenset({"read", "measure", "record", "observe",
+               "watch", "see", "note"}),
+    frozenset({"place", "put", "set", "position"}),
+    frozenset({"move", "slide", "push", "pull", "carry"}),
+    frozenset({"turn", "rotate", "spin", "twist"}),
+    frozenset({"press", "squeeze", "compress", "push"}),
+    frozenset({"add", "insert", "drop"}),
+    frozenset({"open", "close", "switch"}),
+)
+
+
+def _expanded_step_tokens(step_tokens: set) -> set:
+    expanded = set(step_tokens)
+    for group in _ACTION_SYNONYMS:
+        stems: set = set()
+        for word in group:
+            stems |= _match_stems(word)
+        if step_tokens & stems:
+            expanded |= stems
+    return expanded
+
+
+def transcript_effect_match(step: dict, transcript_effects):
+    """The best transcript-stated cause -> effect match for
+    one step as ``(pair, score, span)``, or None. ``score``
+    is the (primary, span) overlap the caller uses to assign
+    each stated pair to its best step across the whole
+    procedure. See :func:`transcript_effect_for_step`."""
+    if not isinstance(step, dict):
+        return None
+    step_text = " ".join(
+        str(step.get(field) or "")
+        for field in ("title", "narration", "detail", "description")
+    )
+    refs = step.get("apparatus_refs") or step.get("apparatus") or ()
+    if isinstance(refs, str):
+        refs = (refs,)
+    refs_text = " ".join(str(ref) for ref in refs)
+    step_tokens = _expanded_step_tokens(
+        _content_tokens(f"{step_text} {refs_text}")
+    )
+    if not step_tokens:
+        return None
+    best: dict | None = None
+    best_score: tuple = (0, 0)
+    tied = False
+    for entry in transcript_effects or ():
+        if not isinstance(entry, dict):
+            continue
+        effect = str(entry.get("effect") or "").strip()
+        span = str(entry.get("span") or "").strip()
+        if not effect or not span:
+            continue
+        lowered_effect = effect.lower()
+        if "level" in lowered_effect and (
+            "rises" in lowered_effect or "falls" in lowered_effect
+        ):
+            haystack = f" {step_text.lower()} {refs_text.lower()} "
+            if any(
+                _word_in(word, haystack)
+                for word in _SOLID_MATERIAL_WORDS
+            ) and not any(
+                _word_in(word, haystack) for word in _LIQUID_WORDS
+            ):
+                continue
+        # Primary score: the statement's own cause clause
+        # (unless borrowed from the previous sentence) plus
+        # its effect clause. Secondary: the whole span. A
+        # borrowed cause must not let an outcome statement
+        # outscore the statement that actually names this
+        # step's action. Scores count matched WORDS, not
+        # stems: one word's stem variants are one match.
+        def _matched_words(text: str) -> int:
+            words = {
+                word
+                for word in _TOKEN.findall(text.lower())
+                if len(word) >= 3 and word not in _STOPWORDS
+            }
+            return sum(
+                1
+                for word in words
+                if _match_stems(word) & step_tokens
+            )
+
+        primary_text = effect
+        if not entry.get("cause_from_previous"):
+            primary_text = (
+                f"{entry.get('cause') or ''} {effect}"
+            )
+        primary = _matched_words(primary_text)
+        span_score = _matched_words(span)
+        score = (primary, span_score)
+        if score > best_score:
+            best, best_score, tied = entry, score, False
+        elif score == best_score and score != (0, 0):
+            tied = True
+    if best is None or tied:
+        return None
+    primary, span_score = best_score
+    if primary < 2 and not (primary >= 1 and span_score >= 3):
+        return None
+    cause = _ce_clean(
+        str(step.get("title") or ""), 120
+    ) or _ce_clean(str(best.get("cause") or ""), 120)
+    pair = {
+        "cause": cause,
+        "effect": _ce_clean(str(best.get("effect") or ""), 160),
+        "source": "recovered",
+        "evidence": f"transcript states: {best.get('span')}",
+    }
+    return pair, best_score, str(best.get("span") or "")
+
+
+def transcript_effect_for_step(step: dict, transcript_effects) -> dict | None:
+    """The transcript-stated cause -> effect pair for one
+    step, or None.
+
+    A narration statement ("when you release the bob, it
+    swings") is recovered evidence for the step whose own
+    wording it matches: the match is the UNIQUE best overlap
+    of content tokens between the step (title, wording,
+    apparatus refs, action synonyms) and the statement's
+    own cause and effect clauses -- a tie or a one-word
+    overlap matches nothing, because attaching a stated
+    effect to the wrong step would invent evidence. The
+    liquid-level guard applies as it does to inference: a
+    level effect is never attached to a step working on a
+    solid with no liquid named. The returned pair is
+    recovered, evidenced by the statement's verbatim span;
+    precedence against corrected and wording-stated effects
+    is the caller's (a corrected effect is never
+    overwritten by this)."""
+    match = transcript_effect_match(step, transcript_effects)
+    return match[0] if match is not None else None
+
+
 def cause_effect_summary(items) -> dict:
     """Coverage counts over cause -> effect pairs: how many
     steps have a recovered effect, how many a teacher-confirm

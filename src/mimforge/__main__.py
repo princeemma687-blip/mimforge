@@ -69,6 +69,7 @@ SELF_TEST_MODULES = [
     "mimforge.robot_model",
     "mimforge.safety",
     "mimforge.sam_tracker",
+    "mimforge.self_rating",
     "mimforge.selftest_flows",
     "mimforge.signing",
     "mimforge.simulation",

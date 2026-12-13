@@ -589,6 +589,18 @@ class MainWindow(QMainWindow):
         # the same Worker address, so the fallback path has a
         # service to call.
         self.fallback_service = self._init_fallback()
+        # The blueprint self-check (rating) service: built
+        # lazily over the same Worker address on first use.
+        # Tests substitute a fake at this attribute; when it
+        # stays None the real service is built on demand, and
+        # an unconfigured shell simply records the blueprint
+        # as not rated -- the blueprint still renders.
+        self.rating_service = None
+        # Staged progress of the running from-video build
+        # (completed-stage arithmetic, never a timer), and
+        # its event history for the record.
+        self._video_progress = None
+        self._progress_events: list = []
         self._last_import_path: Path | None = None
         self.setWindowTitle("MIMFORGE — TEACHING MACHINE STUDIO  ·  v0.0.1")
         self.setWindowIcon(app_icon())
@@ -1508,29 +1520,355 @@ class MainWindow(QMainWindow):
             )
         return draft, " · ".join(p for p in (segment, status) if p)
 
-    def _apply_generated_template(
-        self, analysis_dict, design_dict, demo, transcript, segment="",
+    # ------------------------------------------ staged progress
+
+    def _video_progress_start(self):
+        """Begin the staged progress of one from-video build:
+        the bar fills from completed stages only."""
+        from ..self_rating import StageProgress
+
+        self._video_progress = StageProgress()
+        self._progress_events = []
+        self._video_progress_begin("analysing")
+
+    def _video_progress_show(self):
+        progress = getattr(self, "_video_progress", None)
+        if progress is None:
+            return
+        percent = progress.percent()
+        label = progress.label()
+        self._progress_events.append(
+            (progress.current_stage, label, percent)
+        )
+        panel = getattr(self, "author_panel", None)
+        if panel is not None and hasattr(panel, "show_progress"):
+            try:
+                panel.show_progress(percent, label)
+            except Exception:
+                pass
+        try:
+            QApplication.processEvents()
+        except Exception:
+            pass
+
+    def _video_progress_begin(self, stage, round_no=None):
+        progress = getattr(self, "_video_progress", None)
+        if progress is None:
+            return
+        progress.begin(stage, round_no=round_no)
+        self._video_progress_show()
+
+    def _video_progress_complete(self, stage):
+        progress = getattr(self, "_video_progress", None)
+        if progress is None:
+            return
+        progress.complete(stage)
+        self._video_progress_show()
+
+    def _video_progress_round_done(self, round_no):
+        progress = getattr(self, "_video_progress", None)
+        if progress is None:
+            return
+        progress.checking_round_done(round_no)
+        self._video_progress_show()
+
+    def _video_progress_finish(self):
+        progress = getattr(self, "_video_progress", None)
+        if progress is None:
+            return
+        progress.finish()
+        self._progress_events.append(
+            ("rendering", progress.label(), progress.percent())
+        )
+        panel = getattr(self, "author_panel", None)
+        if panel is not None and hasattr(panel, "finish_progress"):
+            try:
+                panel.finish_progress()
+            except Exception:
+                pass
+        self._video_progress = None
+
+    # ------------------------------------------ blueprint check
+
+    def _rating_service(self):
+        """The blueprint-check service: the injected seam when
+        tests set one, else built over the checker service's
+        Worker address with the shared token provider."""
+        service = getattr(self, "rating_service", None)
+        if service is not None:
+            return service
+        from ..self_rating import RatingService
+
+        try:
+            service = RatingService(
+                getattr(self, "checker_service", None),
+                token_provider=self._worker_token,
+            )
+        except Exception:
+            service = RatingService(None)
+        self.rating_service = service
+        return service
+
+    def _price_draft_materials(self, template_data) -> dict:
+        """Analyse the draft's material prices: the bill of
+        materials priced exactly as the blueprint prices it,
+        over the draft's own template data. Unpriced apparatus
+        is named price-to-confirm, never priced by invention.
+        A pricing failure still completes the stage honestly:
+        every apparatus item is price-to-confirm."""
+        apparatus_names = []
+        practical = (template_data or {}).get("practical") or {}
+        for item in practical.get("apparatus") or []:
+            if isinstance(item, dict) and item.get("name"):
+                apparatus_names.append(str(item["name"]))
+        try:
+            from ..bom import TIERS, generate_bom_for_template
+            from ..design import (
+                build_gantry,
+                template_has_no_suspended_load,
+            )
+
+            hint = (template_data or {}).get("machine_design_hint") or {}
+            end_effector = (
+                hint.get("end_effector")
+                if isinstance(hint, dict)
+                else None
+            )
+            no_spool = template_has_no_suspended_load(
+                template_data
+            ) or _is_awaiting_video_data(template_data)
+            part_ids = build_gantry(
+                self.current_params(),
+                end_effector=end_effector,
+                include_suspended_load=not no_spool,
+            ).part_ids
+            db = self.parts_db()
+            tiers = {}
+            unpriced: list = []
+            for tier in TIERS:
+                bom = generate_bom_for_template(
+                    db, tier, part_ids, template_data
+                )
+                tiers[tier] = {
+                    "total_ngn": bom.total_ngn,
+                    "priced_total_ngn": bom.priced_total_ngn,
+                    "provisional": bool(bom.provisional),
+                }
+                for name in bom.unpriced_apparatus:
+                    if name not in unpriced:
+                        unpriced.append(name)
+            return {
+                "status": "priced",
+                "tiers": tiers,
+                "unpriced_apparatus": unpriced,
+                "price_to_confirm": unpriced,
+            }
+        except Exception:
+            return {
+                "status": "price_to_confirm",
+                "tiers": {},
+                "unpriced_apparatus": apparatus_names,
+                "price_to_confirm": apparatus_names,
+            }
+
+    def _run_blueprint_check(
+        self, rating_context, *, analysis_dict, design_dict,
+        record, transcript, period_s, motion, correction,
+        fit_proposals, answer_context, initial_result,
+    ):
+        """The blueprint check over one built draft: material
+        prices are analysed, then the rating loop rates the
+        draft, corrects it with the rating's feedback below
+        the bar (asking the design station again when the
+        design fit is weakest), and keeps the best-scoring
+        draft. Returns ``(bundle, self_rating)`` -- the best
+        bundle to render and the check record. The check
+        never blocks the answer: a rating that cannot be
+        reached renders the best available draft, recorded
+        not rated with its gaps listed."""
+        from ..self_rating import (
+            build_blueprint_draft_summary,
+            run_rating_loop,
+        )
+
+        path = (rating_context or {}).get("path")
+        transcript_text = ""
+        if transcript is not None:
+            full_text = getattr(transcript, "full_text", "")
+            transcript_text = (
+                full_text() if callable(full_text) else str(full_text or "")
+            )
+        service = self._rating_service()
+        # Frames are sampled once and reused every round.
+        frames = None
+        duration_s = None
+        if getattr(service, "configured", False):
+            try:
+                from ..assisted_analysis import (
+                    MAX_SAMPLED_FRAMES,
+                    sample_frames,
+                )
+                from ..perception import probe_video
+
+                duration_s = probe_video(path).duration_s
+                frames = sample_frames(
+                    path, max_frames=MAX_SAMPLED_FRAMES
+                )
+            except Exception:
+                frames = None
+                duration_s = None
+        self._video_progress_begin("prices")
+        bundle = {
+            "analysis": analysis_dict,
+            "design": design_dict,
+            "correction": correction,
+            "fit_proposals": [dict(f) for f in fit_proposals],
+            "result": initial_result,
+            "pricing": self._price_draft_materials(
+                initial_result.template_data
+            ),
+        }
+        self._video_progress_complete("prices")
+
+        def rebuild(analysis, design, corr, fits):
+            result, _record = self._build_generated_draft(
+                analysis, design, record, transcript,
+                period_s=period_s, motion=motion, correction=corr,
+                fit_proposals=fits, approved_fit_ids=(),
+                answer_context=answer_context,
+            )
+            if not result.ok:
+                return None
+            return {
+                "analysis": analysis,
+                "design": design,
+                "correction": corr,
+                "fit_proposals": [dict(f) for f in fits],
+                "result": result,
+                "pricing": self._price_draft_materials(
+                    result.template_data
+                ),
+            }
+
+        def rate_fn(current, round_no, previous):
+            self._video_progress_begin("checking", round_no=round_no)
+            summary = build_blueprint_draft_summary(
+                current["result"],
+                analysis=current["analysis"],
+                design=current["design"],
+            )
+            return service.rate(
+                path,
+                sampled_frames=frames,
+                duration_s=duration_s,
+                transcript_text=transcript_text,
+                analysis=current["analysis"],
+                blueprint_draft=summary,
+                design=summary.get("design"),
+                rating_round=round_no,
+                previous_rating=previous,
+                metrics=summary.get("metrics"),
+            )
+
+        def redesign_fn(current, feedback):
+            stations = getattr(self, "stations_service", None)
+            if not self._stations_client_available(
+                stations, "design_client"
+            ):
+                return None
+            design_result, _attempts = self._design_with_retry(
+                stations, current["analysis"]
+            )
+            if (
+                design_result is None
+                or design_result.status != "ok"
+                or design_result.design is None
+            ):
+                return None
+            new_design = design_result.design.to_dict()
+            record["muse_design"] = new_design
+            self._store_demo_record(record)
+            design_record = dict(new_design)
+            design_record["source"] = "generated_practical"
+            design_record["applied_dimensions"] = []
+            design_record["ignored_dimensions"] = []
+            self.current_project.put_record(
+                "muse_design", "current", design_record
+            )
+            self.current_project.save()
+            return rebuild(
+                current["analysis"], new_design,
+                current["correction"], current["fit_proposals"],
+            )
+
+        def correct_fn(current, feedback):
+            try:
+                result = service.correct_with_feedback(
+                    path,
+                    sampled_frames=frames,
+                    duration_s=duration_s,
+                    transcript_text=transcript_text,
+                    draft=current["analysis"],
+                    rating_feedback=feedback,
+                )
+            except Exception:
+                return None
+            if (
+                result is None
+                or result.status != "ok"
+                or not isinstance(result.corrected_analysis, dict)
+            ):
+                return None
+            fits = [dict(f) for f in current["fit_proposals"]]
+            seen = {fit.get("id") for fit in fits}
+            for fit in result.fit_proposals or []:
+                if isinstance(fit, dict) and fit.get("id") not in seen:
+                    fits.append(dict(fit))
+                    seen.add(fit.get("id"))
+            return rebuild(
+                result.corrected_analysis, current["design"],
+                result.to_dict(), fits,
+            )
+
+        def on_round(round_no, rating):
+            if rating is not None:
+                self._video_progress_round_done(round_no)
+
+        outcome = run_rating_loop(
+            bundle,
+            rate_fn=rate_fn,
+            correct_fn=correct_fn,
+            redesign_fn=redesign_fn,
+            on_round=on_round,
+        )
+        self._video_progress_complete("checking")
+        best = outcome.draft
+        gaps = list(best["result"].cannot_identify)
+        self_rating = outcome.record(gaps=gaps)
+        return best, self_rating
+
+    def _build_generated_draft(
+        self, analysis_dict, design_dict, demo, transcript,
         period_s=None, motion=None, correction=None,
         fit_proposals=(), approved_fit_ids=(), answer_context=None,
     ):
-        """Build the generated practical from the analysis (and
-        the catalogue design, when the design station answered)
-        and apply it, labelled, for teacher confirmation. A
-        refusal is a cannot-identify ANSWER naming what is
-        missing, and builds nothing. ``period_s`` is a period
-        genuinely recovered from the video's tracked motion and
-        ``motion`` the import's motion signature: the builder
-        carries the period as a labelled teacher-confirm reading
-        (never a worked result) and records the explicit NOT
-        VERIFIED verification outcome. Suggested fits are
-        offered for teacher approval; only approved fits are
-        applied, labelled fitted."""
-        from ..generated_practical import (
-            GENERATED_LABEL,
-            build_generated_practical,
-        )
+        """Build the generated practical draft WITHOUT applying
+        or showing it: the builder runs over the analysis (and
+        the catalogue design, when the design station
+        answered) and the result stands as a draft the
+        blueprint check can rate before anything is rendered.
+        Returns ``(result, record)`` -- the build result and
+        the demonstration record copy the apply step stores.
+        ``period_s`` is a period genuinely recovered from the
+        video's tracked motion and ``motion`` the import's
+        motion signature: the builder carries the period as a
+        labelled teacher-confirm reading (never a worked
+        result) and records the explicit NOT VERIFIED
+        verification outcome. Suggested fits are offered for
+        teacher approval; only approved fits are applied,
+        labelled fitted."""
+        from ..generated_practical import build_generated_practical
         from ..muse_correction import correction_alignment_entry
-        from ..templates import template_from_data
 
         record = dict(demo or {})
         correction_payload = None
@@ -1556,6 +1894,30 @@ class MainWindow(QMainWindow):
             approved_fit_ids=approved_fit_ids,
             answer_context=answer_context,
         )
+        return result, record
+
+    def _apply_generated_result(
+        self, result, analysis_dict, design_dict, record,
+        transcript, segment="", period_s=None, motion=None,
+        correction=None, answer_context=None, self_rating=None,
+        pricing=None,
+    ):
+        """Apply one built generated draft, labelled, for
+        teacher confirmation. A refusal is a cannot-identify
+        ANSWER naming what is missing, and builds nothing.
+        ``self_rating`` is the blueprint-check record (rounds,
+        final overall, below-bar flag) stored with the answer
+        and appended to the alignment record's overall line;
+        ``pricing`` is the material-pricing summary recorded
+        with the answer."""
+        from ..generated_practical import GENERATED_LABEL
+        from ..templates import template_from_data
+
+        if self_rating is None:
+            # A teacher fit rebuild carries the standing
+            # blueprint check forward: deciding a fit is a
+            # local rebuild, never a new rating.
+            self_rating = record.get("self_rating")
         if not result.ok or result.template_data is None:
             record["generated_refusal"] = {
                 "status": result.status,
@@ -1601,6 +1963,25 @@ class MainWindow(QMainWindow):
                 p for p in (segment, status) if p
             )
         data = result.template_data
+        if self_rating is not None:
+            # The blueprint check joins the alignment record:
+            # the record itself, and one plain sentence on the
+            # overall line the blueprint renders.
+            from ..self_rating import rating_alignment_line
+
+            metadata = data.get("generated_practical")
+            if isinstance(metadata, dict):
+                alignment = metadata.get("alignment")
+                if isinstance(alignment, dict):
+                    alignment["self_rating"] = self_rating
+                    overall = str(alignment.get("overall") or "")
+                    line = rating_alignment_line(self_rating)
+                    if line not in overall:
+                        alignment["overall"] = (
+                            f"{overall} {line}".strip()
+                        )
+            if isinstance(result.alignment_record, dict):
+                result.alignment_record["self_rating"] = self_rating
         name = f"generated:{self.current_project.project_id}"
         provenance = {
             "kind": "generated",
@@ -1630,6 +2011,11 @@ class MainWindow(QMainWindow):
             "fitted_items": [dict(f) for f in result.fitted_items],
             "completeness": dict(result.completeness),
         }
+        if self_rating is not None:
+            record["video_answer"]["self_rating"] = self_rating
+            record["self_rating"] = self_rating
+        if pricing is not None:
+            record["material_pricing"] = pricing
         record.pop("generated_refusal", None)
         self._store_demo_record(record)
         self._replace_template_record(
@@ -1693,7 +2079,90 @@ class MainWindow(QMainWindow):
                 f"; {len(result.fitted_items)} FITTED ITEM(S) "
                 "INCLUDED AS FITTED — TEACHER APPROVED"
             )
+        if self_rating is not None:
+            status += " — " + self._self_rating_status(self_rating)
         return draft, " · ".join(p for p in (segment, status) if p)
+
+    @staticmethod
+    def _self_rating_status(self_rating) -> str:
+        """The blueprint-check clause of the import status, in
+        plain neutral words: the score when rated, the honest
+        not-rated statement (never a score) when not."""
+        record = self_rating if isinstance(self_rating, dict) else {}
+        overall = record.get("final_overall")
+        if record.get("status") == "rated" and isinstance(
+            overall, (int, float)
+        ):
+            line = f"BLUEPRINT CHECK {float(overall):.1f}/10"
+            if record.get("rendered_below_threshold"):
+                line += (
+                    " — BELOW THE 6.5 CHECK BAR; GAPS LISTED "
+                    "IN THE BLUEPRINT"
+                )
+            return line
+        reason = str(record.get("not_rated_reason") or "")
+        if "connection" in reason:
+            return (
+                "BLUEPRINT CHECK — NOT RATED (CONNECTION) — "
+                "GAPS LISTED IN THE BLUEPRINT"
+            )
+        return (
+            "BLUEPRINT CHECK — NOT RATED — GAPS LISTED IN "
+            "THE BLUEPRINT"
+        )
+
+    def _apply_generated_template(
+        self, analysis_dict, design_dict, demo, transcript, segment="",
+        period_s=None, motion=None, correction=None,
+        fit_proposals=(), approved_fit_ids=(), answer_context=None,
+        rating_context=None,
+    ):
+        """Build the generated practical and apply it, labelled,
+        for teacher confirmation. With a ``rating_context``
+        (the from-video build paths), the draft is built
+        first, material prices are analysed, the blueprint
+        check rates it (correcting and re-rating below the
+        bar), and only then is the best draft applied and
+        rendered. Without one -- a teacher fit rebuild -- the
+        draft is built and applied directly, with no online
+        call: a teacher decision never triggers a rating."""
+        result, record = self._build_generated_draft(
+            analysis_dict, design_dict, demo, transcript,
+            period_s=period_s, motion=motion, correction=correction,
+            fit_proposals=fit_proposals,
+            approved_fit_ids=approved_fit_ids,
+            answer_context=answer_context,
+        )
+        self_rating = None
+        pricing = None
+        if result.ok and rating_context is not None:
+            bundle, self_rating = self._run_blueprint_check(
+                rating_context,
+                analysis_dict=analysis_dict,
+                design_dict=design_dict,
+                record=record,
+                transcript=transcript,
+                period_s=period_s,
+                motion=motion,
+                correction=correction,
+                fit_proposals=fit_proposals,
+                answer_context=answer_context,
+                initial_result=result,
+            )
+            result = bundle["result"]
+            analysis_dict = bundle["analysis"]
+            design_dict = bundle["design"]
+            correction = bundle["correction"]
+            pricing = bundle["pricing"]
+        self._video_progress_begin("rendering")
+        draft, status = self._apply_generated_result(
+            result, analysis_dict, design_dict, record, transcript,
+            segment=segment, period_s=period_s, motion=motion,
+            correction=correction, answer_context=answer_context,
+            self_rating=self_rating, pricing=pricing,
+        )
+        self._video_progress_complete("rendering")
+        return draft, status
 
     # ---------------------------------------------------- fit approvals
 
@@ -1794,6 +2263,7 @@ class MainWindow(QMainWindow):
         failure: an internal failure is caught here and still
         answered with the specific cannot-identify statement
         built from the recovered evidence."""
+        self._video_progress_start()
         try:
             return self._run_video_needful_inner(
                 path, demo, transcript,
@@ -1803,6 +2273,8 @@ class MainWindow(QMainWindow):
             return self._answer_after_internal_failure(
                 demo, transcript
             )
+        finally:
+            self._video_progress_finish()
 
     def _answer_after_internal_failure(self, demo, transcript):
         """The structured answer when the from-video flow hit
@@ -1919,6 +2391,7 @@ class MainWindow(QMainWindow):
             "stations_exhausted": stations_exhausted,
             "readability_reasons": list(readability_reasons),
         }
+        self._video_progress_complete("analysing")
         if not discernible:
             draft, status = self._apply_generated_template(
                 recovered_analysis, None, record, transcript,
@@ -1931,6 +2404,7 @@ class MainWindow(QMainWindow):
         # A task is discernible from the recovered evidence:
         # the review and design stations still get their full
         # budget over the recovered draft.
+        self._video_progress_begin("robotics")
         service = getattr(self, "stations_service", None)
         analysis_dict, correction_result = self._review_correct_draft(
             path, transcript, recovered_analysis, record
@@ -1999,6 +2473,7 @@ class MainWindow(QMainWindow):
                     self._store_demo_record(record)
                     self.current_project.save()
         answer_context["stations_exhausted"] = stations_exhausted
+        self._video_progress_complete("robotics")
         draft, status = self._apply_generated_template(
             analysis_dict, design_dict, record, transcript,
             segment=answer_segment,
@@ -2016,6 +2491,7 @@ class MainWindow(QMainWindow):
                 else ()
             ),
             answer_context=answer_context,
+            rating_context={"path": path},
         )
         return draft, status, None
 
@@ -2031,6 +2507,8 @@ class MainWindow(QMainWindow):
             and local_proposal.band == "HIGH"
             and local_proposal.template_key
         ):
+            self._video_progress_complete("analysing")
+            self._video_progress_begin("rendering")
             draft, status = self._apply_known_template(
                 local_proposal,
                 demo,
@@ -2040,6 +2518,7 @@ class MainWindow(QMainWindow):
                     "NOTHING WAS SENT"
                 ),
             )
+            self._video_progress_complete("rendering")
             return draft, status, None
         record = dict(demo or {})
         evidence = self._identification_evidence(
@@ -2200,9 +2679,12 @@ class MainWindow(QMainWindow):
             and proposal.band == "HIGH"
             and proposal.template_key
         ):
+            self._video_progress_complete("analysing")
+            self._video_progress_begin("rendering")
             draft, status = self._apply_known_template(
                 proposal, record, transcript, segment=segment
             )
+            self._video_progress_complete("rendering")
             return draft, status, None
         # The correction loop (generated path only -- the library
         # path above is untouched): frames + transcript + the
@@ -2239,6 +2721,10 @@ class MainWindow(QMainWindow):
                 "attempts": 0,
                 "detail": "not set up",
             })
+        # The analysis (with its review) is complete; the
+        # robotics stage designs the machine for the practical.
+        self._video_progress_complete("analysing")
+        self._video_progress_begin("robotics")
         # Unknown practical: the design station configures the
         # standard platform from the analysis (catalogue modules
         # and end effector only -- the builder validates it),
@@ -2278,6 +2764,7 @@ class MainWindow(QMainWindow):
                     record["muse_design_status"] = design_result.status
                     self._store_demo_record(record)
                     self.current_project.save()
+        self._video_progress_complete("robotics")
         draft, status = self._apply_generated_template(
             analysis_dict, design_dict, record, transcript,
             segment=segment,
@@ -2301,6 +2788,7 @@ class MainWindow(QMainWindow):
                 ),
                 "stations_exhausted": stations_exhausted,
             },
+            rating_context={"path": path},
         )
         return draft, status, None
 

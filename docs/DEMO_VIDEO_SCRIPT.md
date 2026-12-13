@@ -6,8 +6,8 @@ plus screen capture. Do not record in this VM and do not fake
 footage: every shot below is a real screen or a real sourced clip.
 
 Updated 2026-12-12 for the final build (every-video answer +
-teacher-approved fitted-in items, live-verified 12/12 answered,
-0 fails). The story leads with
+teacher-approved fitted-in items, live-verified 12/12 answered
+and 20/20 on a blind random-20 check, 0 fails). The story leads with
 Prince's centre of gravity — **upload a video, a robot is created,
 the robot does what the video did across varied conditions** — and
 keeps the QNX control system front and centre. Numbers in the
