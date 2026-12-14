@@ -2,14 +2,14 @@
  * platform_qnx.c - QNX Neutrino 8.0 implementation of the platform
  * abstraction layer.
  *
- * !!! NOT COMPILED OR RUN YET !!!
- * QNX SDP 8.0 is not installed on the development machine used for the
- * host build, and obtaining it requires a myQNX account registration
- * that is deliberately left to the project owner. This file is written
- * against the documented QNX 8.0 API so that the target build is a
- * platform-file swap (see Makefile.qnx), but it has never been compiled
- * - treat it as a reviewed draft, not verified code. The whole file is
- * guarded by __QNXNTO__ so host builds ignore it entirely.
+ * Evidence state: the pre-existing core of this file (clock, release
+ * output, estop, logging) was compiled with qcc and run on QNX 8.0
+ * under QEMU in CI runs 7-8 (13 Dec 2026). The real-time services
+ * added 14 Dec 2026 (CPU isolation, tick supervision, privilege
+ * drop, pulse watchdog, TraceEvent) are target code awaiting their
+ * first qcc/QEMU evidence run; the host-testable logic they drive
+ * lives in rt_services.c and is covered by the host suite. The
+ * whole file is guarded by __QNXNTO__ so host builds ignore it.
  *
  * Target wiring notes (x86_64 under QEMU first, real board later):
  *   - Clock: ClockCycles() scaled by the syspage cycles-per-second.
@@ -35,7 +35,26 @@
 #include <string.h>
 #include <sys/neutrino.h>
 #include <sys/procmgr.h>
-#include <sys/sched_aps.h>
+/* Adaptive Partitioning (APS) was discontinued in QNX 8.0: SDP 8.0
+ * ships no <sys/sched_aps.h> and procnto has no APS module. The APS
+ * partition code below is therefore compiled only when the target
+ * SDP provides the header (QNX 7.x with the APS module); on QNX 8.0
+ * the same budget-isolation intent is implemented with the
+ * mechanisms QNX recommends instead: SCHED_FIFO priorities plus CPU
+ * affinity (runmask), with the safety monitor pinned away from the
+ * controller's CPUs. The build must never break on APS absence. */
+#if defined(__has_include)
+#  if __has_include(<sys/sched_aps.h>)
+#    include <sys/sched_aps.h>
+#    define MF_HAVE_APS 1
+#  elif __has_include(<sys/aps_sched.h>)
+#    include <sys/aps_sched.h>
+#    define MF_HAVE_APS 1
+#  endif
+#endif
+#ifndef MF_HAVE_APS
+#  define MF_HAVE_APS 0
+#endif
 #include <sys/syspage.h>
 #include <sys/trace.h>
 #include <time.h>
@@ -92,6 +111,7 @@ void plat_trace_event(uint32_t event_id, uint32_t arg) {
 static int g_control_partition_id = -1;
 static uint32_t g_spawn_count = 0;
 
+#if MF_HAVE_APS
 static int aps_create(const char *name, int budget_percent, int critical_ms) {
     sched_aps_create_parms parms;
     memset(&parms, 0, sizeof(parms));
@@ -142,6 +162,54 @@ int plat_aps_join_control(void) {
              "(boot buildfile launches the controller in mimforge_control)");
     return 0;
 }
+#else /* !MF_HAVE_APS — QNX 8.0: APS discontinued; affinity fallback */
+
+/* Pin the calling thread to the CPUs in runmask (QNX ThreadCtl
+ * _NTO_TCTL_RUNMASK). Returns 0 on success or when affinity is not
+ * meaningful (single-CPU target); scheduling priority remains the
+ * primary isolation mechanism either way. */
+static int set_runmask(uint32_t runmask, const char *who) {
+    unsigned num_cpu = (unsigned)_syspage_ptr->num_cpu;
+    if (num_cpu <= 1 || runmask == 0) {
+        plat_log("affinity: %s runs unpinned (%u CPU(s) on target)",
+                 who, num_cpu);
+        return 0;
+    }
+    if (ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)runmask) == -1) {
+        plat_log("affinity: ThreadCtl(RUNMASK) for %s failed (errno %d)",
+                 who, errno);
+        return -1;
+    }
+    plat_log("affinity: %s pinned to runmask 0x%x of %u CPUs",
+             who, runmask, num_cpu);
+    return 0;
+}
+
+int plat_aps_setup_safety(void) {
+    /* QNX 8.0 removed APS; the partition design (safety 20%/5 ms
+     * critical, control 30%) is kept in the MF_HAVE_APS branch for
+     * APS-capable targets. Here the guarantee is approximated the
+     * QNX-8.0 way: the safety monitor runs SCHED_FIFO at the top
+     * priority (set by the monitor main) and is pinned to CPU 0,
+     * while the controller is pinned away from CPU 0 when more
+     * than one CPU exists — a saturated controller cannot starve
+     * supervision of its CPU. */
+    plat_log("APS unavailable in this SDP build (QNX 8.0 removed APS); "
+             "monitor runs SCHED_FIFO critical with CPU affinity");
+    g_control_partition_id = 1; /* affinity scheme active */
+    mf_trace(MF_TRACE_APS_JOINED, 0);
+    return set_runmask(0x1u, "safety monitor");
+}
+
+int plat_aps_join_control(void) {
+    unsigned num_cpu = (unsigned)_syspage_ptr->num_cpu;
+    uint32_t mask = 0;
+    for (unsigned i = 1; i < num_cpu && i < 32; i++) mask |= (1u << i);
+    plat_log("APS unavailable in this SDP build (QNX 8.0 removed APS); "
+             "controller runs SCHED_FIFO with CPU affinity");
+    return set_runmask(mask, "controller");
+}
+#endif /* MF_HAVE_APS */
 
 int plat_spawn_controller(void) {
     /* HAM-style respawn: the monitor (privileged) spawns a fresh
@@ -164,7 +232,7 @@ int plat_spawn_controller(void) {
                            "./mimforge_machine_controller_qnx", NULL};
     pid_t pid = -1;
     for (int i = 0; paths[i] != NULL && pid < 0; i++)
-        pid = spawn(paths[i], NULL, NULL, NULL, argv, envp);
+        pid = spawn(paths[i], 0, NULL, NULL, argv, envp);
     if (pid < 0) {
         plat_log("spawn: controller respawn failed (errno %d)", errno);
         return -1;
@@ -178,16 +246,37 @@ int plat_spawn_controller(void) {
 uint32_t plat_spawn_count(void) { return g_spawn_count; }
 
 int plat_set_tick_ns(uint64_t tick_ns) {
+    /* QNX 8.0 made ClockPeriod() get-only: the tick is configured
+     * at boot (procnto command line), not at runtime. Query the
+     * actual period, log it against the requested control tick,
+     * and continue — the control loop measures real periods via
+     * ClockCycles() and the degraded-mode logic reacts to measured
+     * deadline misses, so a coarser boot tick degrades speed caps,
+     * never safety. On QNX 7.x the set form below still applies. */
+    struct _clockperiod current;
+    memset(&current, 0, sizeof(current));
+    if (ClockPeriod(CLOCK_REALTIME, NULL, &current, 0) != 0) {
+        plat_log("ClockPeriod query failed (errno %d)", errno);
+        return -1;
+    }
+    plat_log("ClockPeriod: system tick is %u ns (control tick target %llu ns)",
+             (unsigned)current.nsec, (unsigned long long)tick_ns);
+    if ((uint64_t)current.nsec <= tick_ns) return 0;
+#if defined(__QNX__) && (__QNX__ < 800)
     struct _clockperiod period;
     period.nsec = (uint32_t)tick_ns;
     period.fract = 0;
     if (ClockPeriod(CLOCK_REALTIME, &period, NULL, 0) != 0) {
-        plat_log("ClockPeriod(%llu ns) failed (errno %d)",
+        plat_log("ClockPeriod(%llu ns) set failed (errno %d)",
                  (unsigned long long)tick_ns, errno);
         return -1;
     }
     plat_log("ClockPeriod: system tick set to %llu ns",
              (unsigned long long)tick_ns);
+#else
+    plat_log("ClockPeriod: tick is boot-configured on QNX 8.0; "
+             "continuing with measured-period supervision");
+#endif
     return 0;
 }
 
@@ -195,18 +284,30 @@ int plat_drop_privileges(void) {
     /* After setup the controller needs none of these abilities.
      * Denying them bounds what a faulty/compromised controller can
      * do; the monitor keeps its abilities for supervision/respawn. */
+    /* Deny + lock in BOTH domains (root and non-root) so the drop
+     * holds across any later uid change. Ability IDs verified
+     * against the QNX 8.0 abilities reference: SPAWN, IO, MEM_PHYS,
+     * PRIORITY (raise priority above the unprivileged cap). The
+     * list terminator is PROCMGR_AID_EOL (PROCMGR_ADN_END does not
+     * exist in the 8.0 header). */
+    const unsigned deny_lock =
+        PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT |
+        PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK;
     int rc = procmgr_ability(0,
-        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_SPAWN,
-        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_IO,
-        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_MEM_PHYS,
-        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_SCHEDULER,
-        PROCMGR_ADN_END);
+        deny_lock | PROCMGR_AID_SPAWN,
+        deny_lock | PROCMGR_AID_IO,
+        deny_lock | PROCMGR_AID_MEM_PHYS,
+        deny_lock | PROCMGR_AID_PRIORITY,
+#ifdef PROCMGR_AID_SCHEDULE
+        deny_lock | PROCMGR_AID_SCHEDULE,
+#endif
+        PROCMGR_AID_EOL);
     if (rc != 0) {
         plat_log("procmgr_ability: privilege drop failed (errno %d)", errno);
         return -1;
     }
     mf_trace(MF_TRACE_PRIVILEGE_DROPPED, 0);
-    plat_log("privileges: controller abilities SPAWN/IO/MEM_PHYS/SCHEDULER denied");
+    plat_log("privileges: controller abilities SPAWN/IO/MEM_PHYS/PRIORITY denied+locked");
     return 0;
 }
 

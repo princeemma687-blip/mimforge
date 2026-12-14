@@ -49,18 +49,20 @@ void plat_log(const char *fmt, ...);
  * tracelogger as a user string event. */
 void plat_trace_event(uint32_t event_id, uint32_t arg);
 
-/* APS setup for the safety monitor (target): create the
- * "mimforge_safety" partition (20% budget, 5 ms critical budget) and
- * the "mimforge_control" partition (30%), join the safety partition
- * with the calling thread, and remember the control partition id for
- * plat_spawn_controller(). Returns 0 on success. Host stub: records
- * the request and returns 0 (no scheduler partitions on Linux). */
+/* CPU-isolation setup for the safety monitor (target). On
+ * APS-capable targets: create the "mimforge_safety" partition (20%
+ * budget, 5 ms critical) and "mimforge_control" (30%), join the
+ * safety partition, remember the control id for
+ * plat_spawn_controller(). QNX 8.0 discontinued APS, so there the
+ * monitor pins itself to CPU 0 (SCHED_FIFO critical) and the
+ * controller pins away from CPU 0. Returns 0 on success. Host
+ * stub: records the request and returns 0. */
 int plat_aps_setup_safety(void);
 
-/* APS join for the controller (target): join the partition named by
- * the MF_APS_PARTITION_ID environment variable when set (set by the
- * monitor's spawn and by the boot buildfile); otherwise run in the
- * inherited partition and log that fact. Returns 0 on success. */
+/* CPU-isolation join for the controller (target): on APS targets
+ * join the partition named by MF_APS_PARTITION_ID when set (set by
+ * the monitor's spawn and by the boot buildfile); on QNX 8.0 pin
+ * away from the monitor's CPU. Returns 0 on success. */
 int plat_aps_join_control(void);
 
 /* Spawn the machine controller (self-healing respawn). Target:
@@ -69,13 +71,15 @@ int plat_aps_join_control(void);
 int plat_spawn_controller(void);
 uint32_t plat_spawn_count(void);
 
-/* Set the system tick to the control period (target: ClockPeriod).
- * Host stub: records the request. Returns 0 on success. */
+/* Supervise the system tick against the control period. QNX 8.0
+ * configures the tick at boot (ClockPeriod is get-only), so the
+ * target queries and logs the real tick; 7.x sets it. Host stub:
+ * records the request. Returns 0 on success. */
 int plat_set_tick_ns(uint64_t tick_ns);
 
 /* Drop process abilities the controller no longer needs after setup
- * (target: procmgr_ability deny SPAWN / IO / MEM_PHYS / scheduler
- * partition control). The monitor never calls this: it keeps the
+ * (target: procmgr_ability deny+lock SPAWN / IO / MEM_PHYS /
+ * PRIORITY). The monitor never calls this: it keeps the
  * abilities its supervision and respawn duties require. */
 int plat_drop_privileges(void);
 

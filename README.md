@@ -54,11 +54,14 @@ Host verification: 257 checks, 0 failures (93 timing + 127 safety +
 37 real-time services).
 
 QNX-native mechanisms in the package (details and evidence states in
-`qnx_template/README.md`): APS partitions guarantee the safety
-monitor 20% CPU with a 5 ms critical budget against the controller's
-30%; heartbeats are true QNX pulses supervised by a SIGEV_PULSE
+`qnx_template/README.md`): CPU isolation keeps supervision fed: on QNX 8.0 (which discontinued
+Adaptive Partitioning) the safety monitor runs SCHED_FIFO-critical
+pinned to its own CPU while the controller is pinned away from it;
+on APS-capable targets the same code creates APS partitions
+(safety 20% + 5 ms critical, control 30%) instead; heartbeats are true QNX pulses supervised by a SIGEV_PULSE
 watchdog timer; shared state uses priority-inheritance mutexes; the
-system tick is set to the 1 ms control period (ClockPeriod) and
+system tick is queried and supervised against the 1 ms control
+period (QNX 8.0 configures the tick at boot) and
 sustained deadline misses step the commanded speed cap down
 (100%→75%→50%→25%) until the loop recovers; the monitor respawns a
 lost controller a bounded number of times with backoff (HAM-style —

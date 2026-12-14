@@ -6,11 +6,23 @@
 #         qemu-system-x86_64 -kernel mimforge.ifs ...
 #
 # Boot/startup ordering is a safety property of this system: the
-# independent safety monitor starts FIRST, in its guaranteed APS
-# partition, and the machine controller is only launched after the
-# monitor's name is registered. The controller refuses to run
-# unsupervised (it exits if the monitor is unreachable), so this
-# ordering is defence in depth, not the only guard.
+# independent safety monitor starts FIRST and the machine
+# controller is only launched after the monitor's name is
+# registered. The controller refuses to run unsupervised (it exits
+# if the monitor is unreachable), so this ordering is defence in
+# depth, not the only guard.
+#
+# CPU isolation: QNX 8.0 discontinued Adaptive Partitioning (APS),
+# so this 8.0 image isolates by SCHED_FIFO priority + CPU affinity
+# (the monitor pins itself to CPU 0 and the controller away from
+# CPU 0 at startup — see plat_aps_setup_safety() in
+# src/platform_qnx.c). On an APS-capable target (QNX 7.x with
+# [module=aps] on the procnto line), replace the launch lines with:
+#     sched_aps mimforge_safety 20 5
+#     sched_aps mimforge_control 30
+#     [sched_aps=mimforge_safety] mimforge_safety_monitor_qnx &
+#     [sched_aps=mimforge_control] mimforge_machine_controller_qnx 2.0
+# and the same binaries create/join those partitions via SchedCtl.
 
 [virtual=x86_64,bios +compress] boot = {
     startup-x86_64 -v
@@ -18,20 +30,16 @@
 }
 
 [+script] .script = {
-    # --- APS partitions (guaranteed CPU budgets) -------------------
-    # Safety supervision keeps 20% (5 ms critical) even if the
-    # control partition is saturated; control gets 30%.
-    sched_aps mimforge_safety 20 5
-    sched_aps mimforge_control 30
-
-    # --- 1. Safety monitor first, in its guaranteed partition ------
-    [sched_aps=mimforge_safety] mimforge_safety_monitor_qnx &
+    # --- 1. Safety monitor first (SCHED_FIFO critical; pins itself
+    #        to CPU 0 at startup on multi-CPU targets) -------------
+    mimforge_safety_monitor_qnx &
 
     # --- 2. Wait until the monitor has registered its name ---------
     waitfor /dev/name/local/mimforge_monitor 10
 
-    # --- 3. Only then launch the machine controller ----------------
-    [sched_aps=mimforge_control] mimforge_machine_controller_qnx 2.0
+    # --- 3. Only then launch the machine controller (pins itself
+    #        away from CPU 0 at startup) ----------------------------
+    mimforge_machine_controller_qnx 2.0
 }
 
 # Binaries (built with Makefile.qnx, SDP 8.0 / qcc gcc_ntox86_64)
