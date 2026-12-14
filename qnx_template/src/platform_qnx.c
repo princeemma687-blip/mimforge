@@ -344,10 +344,10 @@ uint32_t plat_supervision_tick(void) {
     }
     uint32_t drained = 0;
     struct _pulse pulse;
-    const struct timespec zero = {0, 0};
+    const uint64_t zero_ns = 0; /* TimerTimeout takes uint64_t nanoseconds */
     for (;;) {
         /* non-blocking pulse drain via a zero receive timeout */
-        (void)TimerTimeout(CLOCK_REALTIME, _NTO_TIMEOUT_RECEIVE, NULL, &zero, NULL);
+        (void)TimerTimeout(CLOCK_REALTIME, _NTO_TIMEOUT_RECEIVE, NULL, &zero_ns, NULL);
         if (MsgReceivePulse(g_wd_chid, &pulse, sizeof(pulse), NULL) != 0) break;
         if (pulse.code == MF_WATCHDOG_PULSE_CODE) drained++;
     }

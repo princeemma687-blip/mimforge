@@ -43,12 +43,13 @@ mimforge_controller_qnx: $(CORE) src/main_qnx.c \
 	$(QCC) $(CFLAGS) -o $@ $(CORE) src/main_qnx.c
 
 # Independent safety-monitor process (SCHED_FIFO 60).
-mimforge_safety_monitor_qnx: src/platform_qnx.c $(SAFETY) \
-        src/main_monitor_qnx.c include/safety_protocol.h \
+mimforge_safety_monitor_qnx: src/platform_qnx.c src/rt_services.c \
+        $(SAFETY) src/main_monitor_qnx.c include/safety_protocol.h \
         include/safety_monitor.h include/transport.h \
-        include/monitor_process.h include/platform.h
-	$(QCC) $(CFLAGS) -o $@ src/platform_qnx.c $(SAFETY) \
-	    src/main_monitor_qnx.c
+        include/monitor_process.h include/platform.h \
+        include/rt_services.h
+	$(QCC) $(CFLAGS) -o $@ src/platform_qnx.c src/rt_services.c \
+	    $(SAFETY) src/main_monitor_qnx.c
 
 # Two-process machine controller (control thread SCHED_FIFO 50,
 # /dev/mimforge resource manager on its own thread).
