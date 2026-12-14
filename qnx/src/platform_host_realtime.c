@@ -48,3 +48,14 @@ void plat_log(const char *fmt, ...) {
     fflush(stdout);
     va_end(ap);
 }
+
+/* --- real-time services hooks (host realtime stubs) --- */
+static uint32_t g_spawn_count = 0;
+void plat_trace_event(uint32_t event_id, uint32_t arg) { (void)event_id; (void)arg; }
+int plat_aps_setup_safety(void) { plat_log("APS (host stub): safety partition requested"); return 0; }
+int plat_aps_join_control(void) { return 0; }
+int plat_spawn_controller(void) { g_spawn_count++; plat_log("spawn (host stub): controller respawn #%u", g_spawn_count); return 0; }
+uint32_t plat_spawn_count(void) { return g_spawn_count; }
+int plat_set_tick_ns(uint64_t tick_ns) { (void)tick_ns; return 0; }
+int plat_drop_privileges(void) { return 0; }
+uint32_t plat_supervision_tick(void) { return 0; }

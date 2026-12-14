@@ -45,3 +45,43 @@ void plat_host_set_time_ns(uint64_t t_ns) { g_now_ns = t_ns; }
 void plat_host_advance_ns(uint64_t delta_ns) { g_now_ns += delta_ns; }
 
 void plat_host_set_estop(bool requested) { g_estop = requested; }
+
+/* --- real-time services hooks (host stubs: record, never pretend) --- */
+static uint32_t g_spawn_count = 0;
+static uint64_t g_tick_ns = 0;
+
+void plat_trace_event(uint32_t event_id, uint32_t arg) {
+    (void)event_id; (void)arg; /* counted in rt_services ring buffer */
+}
+
+int plat_aps_setup_safety(void) {
+    plat_log("APS (host stub): safety partition 20%%/5ms + control 30%% requested");
+    return 0;
+}
+
+int plat_aps_join_control(void) {
+    plat_log("APS (host stub): controller would join its partition");
+    return 0;
+}
+
+int plat_spawn_controller(void) {
+    g_spawn_count++;
+    plat_log("spawn (host stub): controller respawn #%u", g_spawn_count);
+    return 0;
+}
+
+uint32_t plat_spawn_count(void) { return g_spawn_count; }
+
+int plat_set_tick_ns(uint64_t tick_ns) {
+    g_tick_ns = tick_ns;
+    plat_log("tick (host stub): ClockPeriod %llu ns requested",
+             (unsigned long long)tick_ns);
+    return 0;
+}
+
+int plat_drop_privileges(void) {
+    plat_log("privileges (host stub): controller ability drop requested");
+    return 0;
+}
+
+uint32_t plat_supervision_tick(void) { return 0; }

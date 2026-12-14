@@ -32,26 +32,47 @@ mention in a README.
 | Safety monitor core (`src/safety_monitor.c`) + protocol (`src/safety_protocol.c`) | **Built and tested on the host**, incl. multi-process fault injection |
 | devctl protocol handler (`src/devctl_server.c`) | **Built and tested on the host** at protocol level |
 | rt_stats module (`src/rt_stats.c`) | **Built and tested on the host**, cross-checked against the controller's own results |
-| Host platform + transports + test harnesses | **Built and passing: 220 checks, 0 failures** (93 timing + 127 safety) |
+| Host platform + transports + test harnesses | **Built and passing: 257 checks, 0 failures** (93 timing + 127 safety + 37 rt_services) |
+| RT services core (`src/rt_services.c`): degraded mode, restart supervisor, pulse watchdog, PI mutexes, trace events | **Host-tested: 37 checks, 0 failures** (`tests/test_rt_services.c`) |
+| QNX-native mechanisms added 14 Dec 2026 (APS partitions, HAM-style respawn, SIGEV_PULSE watchdog timer, ClockPeriod tick, procmgr privilege drop, TraceEvent instrumentation, boot ordering) | **Target code in `src/platform_qnx.c`, `src/main_monitor_qnx.c`, `src/main_controller_qnx.c`, `boot/mimforge.build` — host logic proven; qcc/QEMU evidence run for these additions is pending** (the 13 Dec run-8 evidence covers the pre-existing two-process core) |
 | Host two-process demo (`make demo`) | **Built and smoke-tested on the host** (normal session + over-cap refusal) |
-| QNX platform layer (`src/platform_qnx.c`) | **Compiled with qcc and run on QNX 8.0 under QEMU** (CI run 7, 13 Dec 2026) |
+| QNX platform layer (`src/platform_qnx.c`) | **Compiled with qcc and run on QNX 8.0 under QEMU** (CI runs 7–8, 13 Dec 2026; run 8 clean green) |
 | QNX transport (`src/transport_qnx.c`) | Real QNX message-passing code, **compiled and run on target** — monitor registered the controller over native message passing |
 | QNX resource manager (`src/resmgr_qnx.c`) | Real QNX resmgr code, **compiled and run on target** — `/dev/mimforge` served while the controller ran |
 | QNX entry points (`src/main_qnx.c`, `src/main_monitor_qnx.c`, `src/main_controller_qnx.c`) | **Compiled and run on target** — all three binaries are QNX ELF executables (interpreter `/usr/lib/ldqnx-64.so.2`) |
-| QNX SDP 8.0 download / install | **Done in CI** (GitHub Actions, `qnx/ci/sdp-install.sh`): SDP 8.0 installed and verified on the runner (licence activated, `qnxsdp-env.sh` + `qcc` present), 6m06s on run 7 |
+| QNX SDP 8.0 download / install | **Done in CI** (GitHub Actions, `qnx/ci/sdp-install.sh`): SDP 8.0 installed and verified on the runner (licence activated, `qnxsdp-env.sh` + `qcc` present), 3m36s on run 8 |
 | Devpost / hackathon registration | **NOT done** — owner's step, untouched here |
 | QEMU run of the QNX image | **Done and evidence-verified** (CI runs 7 and 8, 13 Dec 2026; run 8 completed green end-to-end in 10m39s, boot+session 5m02s): QNX 8.0.0 x86_64 booted under QEMU; two-process session completed 20 cycles (`state=COMPLETE cycles=20 edges=41 rejected=0`); `/dev/mimforge` served; fault injection (controller killed mid-run) latched the stop (`STOP LATCHED (HEARTBEAT_LOST)`); standalone controller completed. Evidence: the run's `qnx-evidence` artifact (`qemu-uname.txt`, `qemu-session.log`, `qcc-build.log`, `binary-file-types.txt`) |
 
-On-target evidence (13 Dec 2026, CI run 7): the QNX build was
+On-target evidence (13 Dec 2026, CI run 8, corroborated by run 7): the QNX build was
 cross-compiled with SDP 8.0 `qcc` and executed on QNX 8.0.0
 under QEMU. Timing honesty: under QEMU software emulation the
 guest clock ran ~2x slow, so the measured mean period was
-4.004 s against the 2.0 s target (jitter 0.001001 s), and the
-2 ms control loop recorded 19,928 deadline misses of 40,541
-iterations (worst lateness 1.072 ms) — emulation artefacts,
+4.004 s against the 2.0 s target (jitter 0.000011 s), and the
+2 ms control loop recorded 20,275 deadline misses of 40,542
+iterations (worst lateness 0.655 ms) — emulation artefacts,
 stated plainly; the functional safety behaviour (registration,
 heartbeat deadline, latched stop on heartbeat loss) held
 exactly as designed. Numbers below are labelled host or target.
+
+## QNX-native real-time mechanisms
+
+Each mechanism below is working code in this package, not a README
+claim. Host-testable logic lives in `src/rt_services.c` (37 checks);
+target-only calls live behind the platform layer in
+`src/platform_qnx.c` and are marked **target code — CI evidence run
+pending** until the next qcc/QEMU run proves them on QNX 8.0.
+
+| Mechanism | Where | Behaviour | Evidence state |
+|---|---|---|---|
+| **APS partitions** | `plat_aps_setup_safety()` / `plat_aps_join_control()` (`platform_qnx.c`, `SchedCtl` `SCHED_APS_CREATE_PARTITION`/`JOIN_PARTITION`) | Safety partition guaranteed 20% CPU + 5 ms critical budget; control partition 30%. Supervision survives a saturated controller. | Target code — CI evidence pending |
+| **HAM-style self-healing** | `rs_*` (`rt_services.c`) + monitor loop (`monitor_process.c`) + `plat_spawn_controller()` (`spawn()`) | Controller lost → bounded respawn (3, backoff 250 ms→2 s); budget exhausted → safe stop latches. Respawned controller must re-register; only loss-of-controller latches clear (`sm_reset_for_restart`), motion never auto-resumes. | Host-tested (37-check suite incl. reset semantics); spawn target code — CI pending |
+| **Priority-inheritance mutexes** | `mf_mutex_init_pi()` guarding the devctl context (`devctl_server.c`) | Resmgr thread and SCHED_FIFO control thread share state under `PTHREAD_PRIO_INHERIT` — bounded priority inversion on the safety path. | Host-tested |
+| **Pulse heartbeat + watchdog timer** | `transport_qnx.c` (`MsgSendPulse` heartbeats) + `wd_*` logic + `plat_supervision_tick()` (`timer_create` `SIGEV_PULSE`, 50 ms) | Heartbeats are true QNX pulses; a pulse timer triggers supervision; deadline decisions are the host-tested `wd_*` logic. | Heartbeat pulses proven on target (run 8); timer target code — CI pending |
+| **ClockPeriod + degraded mode** | `plat_set_tick_ns()` (ClockPeriod 1 ms) + `dm_*` (`rt_services.c`) in the control loop | Tick aligned to the 1 ms control period. Sustained deadline misses (>20% of a 50-iteration window) step the commanded speed cap 100%→75%→50%→25%; 200 clean iterations step back up. Every change is logged and traced. | Degraded logic host-tested; ClockPeriod target code — CI pending |
+| **Privilege separation** | `plat_drop_privileges()` (`procmgr_ability` deny SPAWN/IO/MEM_PHYS/SCHEDULER) | Monitor stays privileged (supervision + respawn); controller drops abilities after setup. | Target code — CI pending |
+| **Boot/startup ordering** | `boot/mimforge.build` (IFS buildfile) | Startup script creates APS partitions, launches the safety monitor first, `waitfor` its registered name, then launches the controller in its partition. | Target boot path; CI evidence path starts monitor-first equivalently |
+| **Tracelogger instrumentation** | `mf_trace()` → `plat_trace_event()` (`TraceEvent` user events) | Events at registration, motion start/end, stop latch, heartbeat loss, restarts, degraded-mode steps, APS join, privilege drop, watchdog expiry. | Host-counted and asserted in tests; target TraceEvent — CI pending |
 
 ## What the timing controller does
 

@@ -1,8 +1,9 @@
 # Makefile.qnx - QNX SDP 8.0 target build for the Mimforge machine
-# control system. NOT RUN YET: QNX SDP 8.0 is not installed on the dev
-# machine (it requires a myQNX account, which is the project owner's
-# step). This file is committed so the target build is a documented,
-# repeatable step rather than a future invention.
+# control system. Proven in CI (GitHub Actions, 13 Dec 2026, run 8):
+# qcc cross-built all three binaries as QNX ELF and the two-process
+# session completed under QEMU on QNX 8.0.0. The 14 Dec mechanisms
+# (APS, pulse watchdog, degraded mode, respawn, privilege drop) are
+# host-tested; their qcc/QEMU evidence run is the same CI pipeline.
 #
 # Prerequisites (owner, on the Windows/Linux build host):
 #   1. Install QNX SDP 8.0 via QNX Everywhere (free non-commercial
@@ -29,7 +30,7 @@ QCC      ?= qcc
 TARGET   ?= gcc_ntox86_64
 CFLAGS   ?= -V$(TARGET) -Wall -Wextra -O2 -std=gnu99 -Iinclude
 
-CORE     := src/timing_controller.c src/platform_qnx.c
+CORE     := src/timing_controller.c src/platform_qnx.c src/rt_services.c
 SAFETY   := src/safety_protocol.c src/safety_monitor.c \
             src/transport_qnx.c src/monitor_process.c
 
@@ -56,7 +57,7 @@ mimforge_machine_controller_qnx: $(CORE) $(SAFETY) src/rt_stats.c \
         include/timing_controller.h include/platform.h \
         include/mimforge_devctl.h include/resmgr.h include/rt_stats.h
 	$(QCC) $(CFLAGS) -o $@ $(CORE) $(SAFETY) src/rt_stats.c \
-	    src/devctl_server.c src/resmgr_qnx.c src/main_controller_qnx.c -lm
+	    src/devctl_server.c src/resmgr_qnx.c src/robot_task.c src/main_controller_qnx.c -lm
 
 clean:
 	rm -f mimforge_controller_qnx mimforge_safety_monitor_qnx \

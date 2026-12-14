@@ -147,18 +147,18 @@ ssh "${SSH_OPTS[@]}" "root@$QNX_IP" 'uname -a; echo ---; pidin info' \
 echo "Transferring Mimforge QNX binaries ..."
 BINARIES="mimforge_controller_qnx mimforge_safety_monitor_qnx mimforge_machine_controller_qnx"
 if ! scp -O "${SSH_OPTS[@]}" \
-  ../qnx/mimforge_controller_qnx \
-  ../qnx/mimforge_safety_monitor_qnx \
-  ../qnx/mimforge_machine_controller_qnx \
+  ../mimforge_controller_qnx \
+  ../mimforge_safety_monitor_qnx \
+  ../mimforge_machine_controller_qnx \
   "root@$QNX_IP:/tmp/"; then
   echo "scp failed; falling back to ssh-cat transfer ..."
   for b in $BINARIES; do
-    ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "cat > /tmp/$b" < "../qnx/$b"
+    ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "cat > /tmp/$b" < "../$b"
   done
 fi
 echo "Verifying transferred sizes ..."
 for b in $BINARIES; do
-  host_size=$(stat -c%s "../qnx/$b")
+  host_size=$(stat -c%s "../$b")
   guest_size=$(ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "wc -c < /tmp/$b" | tr -d ' \r')
   echo "$b host=$host_size guest=$guest_size"
   if [ "$host_size" != "$guest_size" ]; then

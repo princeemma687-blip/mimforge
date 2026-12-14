@@ -42,4 +42,48 @@ bool plat_estop_requested(void);
  * stdout; on target it writes to the console / system logger. */
 void plat_log(const char *fmt, ...);
 
+/* ---- real-time services (rt_services.h) platform hooks ------------- */
+
+/* Emit one instrumentation event. Host: counted (tests assert via
+ * mf_trace_count). QNX target: TraceEvent() into the kernel
+ * tracelogger as a user string event. */
+void plat_trace_event(uint32_t event_id, uint32_t arg);
+
+/* APS setup for the safety monitor (target): create the
+ * "mimforge_safety" partition (20% budget, 5 ms critical budget) and
+ * the "mimforge_control" partition (30%), join the safety partition
+ * with the calling thread, and remember the control partition id for
+ * plat_spawn_controller(). Returns 0 on success. Host stub: records
+ * the request and returns 0 (no scheduler partitions on Linux). */
+int plat_aps_setup_safety(void);
+
+/* APS join for the controller (target): join the partition named by
+ * the MF_APS_PARTITION_ID environment variable when set (set by the
+ * monitor's spawn and by the boot buildfile); otherwise run in the
+ * inherited partition and log that fact. Returns 0 on success. */
+int plat_aps_join_control(void);
+
+/* Spawn the machine controller (self-healing respawn). Target:
+ * spawn() of the controller binary with MF_APS_PARTITION_ID in its
+ * environment. Host stub: records the spawn (tests assert counts). */
+int plat_spawn_controller(void);
+uint32_t plat_spawn_count(void);
+
+/* Set the system tick to the control period (target: ClockPeriod).
+ * Host stub: records the request. Returns 0 on success. */
+int plat_set_tick_ns(uint64_t tick_ns);
+
+/* Drop process abilities the controller no longer needs after setup
+ * (target: procmgr_ability deny SPAWN / IO / MEM_PHYS / scheduler
+ * partition control). The monitor never calls this: it keeps the
+ * abilities its supervision and respawn duties require. */
+int plat_drop_privileges(void);
+
+/* Supervision tick hook, called once per monitor loop iteration.
+ * Target: maintains a timer_create() SIGEV_PULSE watchdog timer and
+ * returns the number of timer pulses drained since the last call
+ * (each pulse is a supervision trigger). Host: returns 0 (the loop
+ * cadence itself is the trigger). */
+uint32_t plat_supervision_tick(void);
+
 #endif /* MIMFORGE_PLATFORM_H */

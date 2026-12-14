@@ -81,4 +81,11 @@ void sm_latch_stop(sm_t *sm, mf_stop_reason_t reason);
 
 bool sm_is_stopped(const sm_t *sm);
 
+/* Self-healing reset: clear a HEARTBEAT_LOST / CONTROLLER_LOST latch
+ * once a respawned controller has re-registered. Returns false for
+ * every other latch (envelope/hardware/software stops need the
+ * deliberate MF_MSG_RESET). Clearing never resumes motion: the new
+ * controller starts from READY and must pass MOTION_START again. */
+bool sm_reset_for_restart(sm_t *sm);
+
 #endif /* MIMFORGE_SAFETY_MONITOR_H */

@@ -22,6 +22,7 @@
 #ifndef MIMFORGE_DEVCTL_H
 #define MIMFORGE_DEVCTL_H
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -65,6 +66,13 @@ typedef struct {
     uint32_t owner_state;
     bool owner_stopped;
     uint32_t owner_stop_reason;
+
+    /* Guards every field above: the resource-manager thread and the
+     * SCHED_FIFO control thread share this context. A
+     * PTHREAD_PRIO_INHERIT mutex bounds priority inversion so the
+     * control thread can never be blocked indefinitely by a
+     * lower-priority devctl caller. */
+    pthread_mutex_t lock;
 } mf_devctl_ctx_t;
 
 void mf_devctl_ctx_init(mf_devctl_ctx_t *ctx, int32_t cap_um_s);

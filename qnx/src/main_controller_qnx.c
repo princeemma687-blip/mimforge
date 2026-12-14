@@ -47,6 +47,7 @@
 #include "mimforge_devctl.h"
 #include "platform.h"
 #include "resmgr.h"
+#include "rt_services.h"
 #include "rt_stats.h"
 #include "safety_protocol.h"
 #include "timing_controller.h"
@@ -114,6 +115,9 @@ static void *gate_sim_thread(void *unused) {
 /* --- control thread -------------------------------------------------- */
 static rt_stats_t g_loop_stats;
 
+static dm_t g_degraded;
+static volatile int32_t g_effective_cap_um_s = MF_DEFAULT_SPEED_CAP_UM_S;
+
 static void *control_thread(void *unused) {
     (void)unused;
     int last_level = g_gate_level;
@@ -124,8 +128,15 @@ static void *control_thread(void *unused) {
            tc_state(&g_tc) != TC_STATE_FAULT &&
            tc_state(&g_tc) != TC_STATE_ESTOP) {
         uint64_t now = plat_now_ns();
-        rt_stats_add(&g_loop_stats, now - last_iter_ns);
+        uint64_t period_ns = now - last_iter_ns;
+        rt_stats_add(&g_loop_stats, period_ns);
         last_iter_ns = now;
+        /* Degraded mode: sustained deadline misses step the
+         * commanded speed cap down (safety-visible in the log and
+         * trace); recovery steps it back up. The monitor envelope
+         * applies on top of this cap. */
+        g_effective_cap_um_s =
+            dm_on_iteration(&g_degraded, period_ns > LOOP_DEADLINE_NS);
 
         tc_kick(&g_tc);
         tc_poll(&g_tc);
@@ -175,6 +186,14 @@ int main(int argc, char **argv) {
     if (argc > 1) g_sim_half_period_s = atof(argv[1]) / 2.0;
     if (argc > 2) speed_um_s = (int32_t)atol(argv[2]);
 
+    /* 0. Real-time setup: join the control APS partition and set
+     * the system tick to the 1 ms control period (ClockPeriod), so
+     * the control cadence is tick-aligned rather than approximated. */
+    (void)plat_aps_join_control();
+    (void)plat_set_tick_ns(LOOP_PERIOD_NS);
+    dm_init(&g_degraded, MF_DEFAULT_SPEED_CAP_UM_S);
+    g_effective_cap_um_s = dm_cap(&g_degraded);
+
     /* 1. Register with the independent safety monitor. */
     g_mon = tp_client_connect("mimforge_monitor");
     if (g_mon == NULL) {
@@ -214,7 +233,9 @@ int main(int argc, char **argv) {
 
     tc_arm(&g_tc);
 
-    /* 3. Ask the monitor's permission to move. */
+    /* 3. Ask the monitor's permission to move, at or below the
+     * degraded-mode cap. */
+    if (speed_um_s > g_effective_cap_um_s) speed_um_s = g_effective_cap_um_s;
     mf_msg_t start = make_msg(MF_MSG_MOTION_START);
     start.arg_speed_um_s = speed_um_s;
     start.arg_position_um = 120000;
@@ -228,6 +249,11 @@ int main(int argc, char **argv) {
 
     pthread_t hb_thr = start_thread(heartbeat_thread, 51);
     pthread_t ctl_thr = start_thread(control_thread, 50);
+
+    /* All privileged setup is done (threads created at FIFO
+     * priorities, resmgr attached, monitor registered): drop the
+     * abilities the running controller no longer needs. */
+    (void)plat_drop_privileges();
 
     tc_release(&g_tc);
     pthread_join(ctl_thr, NULL);

@@ -40,6 +40,16 @@ int main(int argc, char **argv) {
                  "priority 60; continuing at inherited priority");
     }
 
+    /* APS: guarantee the safety partition 20% CPU (5 ms critical
+     * budget) so supervision survives a saturated controller
+     * partition; the controller runs in its own 30% partition.
+     * The monitor stays privileged: it needs spawn (self-healing
+     * respawn) and partition control. */
+    if (plat_aps_setup_safety() != 0) {
+        plat_log("safety_monitor: WARNING - APS setup failed; "
+                 "continuing without partition guarantees");
+    }
+
     return monitor_process_run("mimforge_monitor", plat_now_ns, cap);
 }
 

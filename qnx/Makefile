@@ -21,27 +21,37 @@ BIN2    := $(BUILD)/test_safety
 SRC     := src/timing_controller.c src/platform_host.c
 SRC2    := src/timing_controller.c src/platform_host.c \
            src/safety_protocol.c src/safety_monitor.c src/rt_stats.c \
+           src/rt_services.c \
            src/devctl_server.c src/transport_host.c src/monitor_process.c
 HDRS    := include/timing_controller.h include/platform.h \
            include/platform_host.h include/safety_protocol.h \
            include/safety_monitor.h include/rt_stats.h \
+           include/rt_services.h \
            include/mimforge_devctl.h include/transport.h \
            include/monitor_process.h
 
-all: $(BIN) $(BIN2)
+BIN3    := $(BUILD)/test_rt_services
+SRC3    := src/rt_services.c src/safety_monitor.c src/safety_protocol.c \
+           src/platform_host.c
+
+all: $(BIN) $(BIN2) $(BIN3)
 
 $(BIN): $(SRC) tests/test_timing_controller.c $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $(SRC) tests/test_timing_controller.c -lm
 
 $(BIN2): $(SRC2) tests/test_safety.c $(HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) -o $@ $(SRC2) tests/test_safety.c -lm
+	$(CC) $(CFLAGS) -o $@ $(SRC2) tests/test_safety.c -lm -pthread
 
 $(BUILD):
 	mkdir -p $(BUILD)
 
-test: $(BIN) $(BIN2)
+$(BIN3): $(SRC3) tests/test_rt_services.c $(HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ $(SRC3) tests/test_rt_services.c -lm -pthread
+
+test: $(BIN) $(BIN2) $(BIN3)
 	./$(BIN)
 	./$(BIN2)
+	./$(BIN3)
 
 # Two-process host demo: run the monitor in one terminal, the
 # controller in another.
@@ -51,10 +61,12 @@ demo: $(BUILD)/mimforge_monitor_host $(BUILD)/mimforge_controller_host
 
 $(BUILD)/mimforge_monitor_host: src/main_safety_monitor.c \
         src/monitor_process.c src/safety_monitor.c src/safety_protocol.c \
+        src/rt_services.c \
         src/transport_host.c src/platform_host_realtime.c $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ src/main_safety_monitor.c src/monitor_process.c \
-	    src/safety_monitor.c src/safety_protocol.c src/transport_host.c \
-	    src/platform_host_realtime.c
+	    src/safety_monitor.c src/safety_protocol.c src/rt_services.c \
+	    src/transport_host.c \
+	    src/platform_host_realtime.c -pthread
 
 $(BUILD)/mimforge_controller_host: src/main_controller_host.c \
         src/transport_host.c src/safety_protocol.c $(HDRS) | $(BUILD)

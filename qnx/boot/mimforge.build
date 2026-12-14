@@ -1,0 +1,39 @@
+# mimforge.build - QNX 8.0 IFS buildfile fragment for the Mimforge
+# machine-control system (x86_64 QEMU target; adapt the boot section
+# for real hardware).
+#
+# Build:  mkifs mimforge.build mimforge.ifs
+#         qemu-system-x86_64 -kernel mimforge.ifs ...
+#
+# Boot/startup ordering is a safety property of this system: the
+# independent safety monitor starts FIRST, in its guaranteed APS
+# partition, and the machine controller is only launched after the
+# monitor's name is registered. The controller refuses to run
+# unsupervised (it exits if the monitor is unreachable), so this
+# ordering is defence in depth, not the only guard.
+
+[virtual=x86_64,bios +compress] boot = {
+    startup-x86_64 -v
+    PATH=/proc/boot procnto-smp-instr
+}
+
+[+script] .script = {
+    # --- APS partitions (guaranteed CPU budgets) -------------------
+    # Safety supervision keeps 20% (5 ms critical) even if the
+    # control partition is saturated; control gets 30%.
+    sched_aps mimforge_safety 20 5
+    sched_aps mimforge_control 30
+
+    # --- 1. Safety monitor first, in its guaranteed partition ------
+    [sched_aps=mimforge_safety] mimforge_safety_monitor_qnx &
+
+    # --- 2. Wait until the monitor has registered its name ---------
+    waitfor /dev/name/local/mimforge_monitor 10
+
+    # --- 3. Only then launch the machine controller ----------------
+    [sched_aps=mimforge_control] mimforge_machine_controller_qnx 2.0
+}
+
+# Binaries (built with Makefile.qnx, SDP 8.0 / qcc gcc_ntox86_64)
+mimforge_safety_monitor_qnx
+mimforge_machine_controller_qnx

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Mimforge">
+  <defs>
+    <linearGradient id="mf-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#00e5ff"/>
+      <stop offset="0.55" stop-color="#2f9bff"/>
+      <stop offset="1" stop-color="#0a4d8f"/>
+    </linearGradient>
+    <linearGradient id="mf-facet" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#bdf3ff" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#bdf3ff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- Angular geometric M emblem: outer stems, forged centre notch -->
+  <path fill="url(#mf-grad)" d="M30 212 L30 44 L80 44 L128 124 L176 44 L226 44 L226 212 L176 212 L176 106 L128 186 L80 106 L80 212 Z"/>
+  <!-- light facet on the right diagonal (forge cut) -->
+  <path fill="url(#mf-facet)" d="M128 124 L176 44 L226 44 L176 106 Z"/>
+  <!-- centre forge spark -->
+  <path fill="#eafcff" d="M128 138 L136 152 L128 166 L120 152 Z"/>
+</svg>

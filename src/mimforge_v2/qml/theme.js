@@ -1,0 +1,13 @@
+.pragma library
+var bg = "#050b1a"
+var bg2 = "#071228"
+var card = "#0a1526"
+var card2 = "#0d1b33"
+var line = "#12325e"
+var cyan = "#00e5ff"
+var blue = "#2f9bff"
+var txt = "#e8f4ff"
+var mut = "#8fb4d8"
+var ok = "#2ee66b"
+var warn = "#ffb020"
+var bad = "#ff5a5a"
