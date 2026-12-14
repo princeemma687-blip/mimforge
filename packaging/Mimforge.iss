@@ -12,11 +12,13 @@ DefaultDirName={autopf}\Mimforge
 DefaultGroupName=Mimforge
 OutputBaseFilename=Mimforge-Setup-2.0.0
 OutputDir=..\dist
-Compression=lzma2
+Compression=lzma
 SolidCompression=yes
 SetupIconFile=..\src\mimforge_v2\assets\mimforge.ico
 WizardStyle=modern
-ArchitecturesInstallIn64BitMode=x64compatible
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked

@@ -44,7 +44,11 @@ def main():
     base.save(ASSETS / "mimforge-icon.png")
     print("[logo] mimforge-icon.png")
     sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
-    base.save(ASSETS / "mimforge.ico", format="ICO", sizes=sizes)
+    # BMP-format ICO entries: Inno Setup's icon loader rejects some
+    # PNG-compressed ICOs at compile start; classic BMP entries are
+    # accepted by every Inno/Windows version.
+    base.save(ASSETS / "mimforge.ico", format="ICO", sizes=sizes,
+              bitmap_format="bmp")
     print("[logo] mimforge.ico", sizes)
 
 
