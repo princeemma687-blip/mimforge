@@ -67,63 +67,189 @@ ip -brief addr 2>/dev/null || ip addr 2>/dev/null || ifconfig 2>/dev/null || tru
 
 qemu_running() { pgrep -f "qemu-system" >/dev/null 2>&1; }
 
-echo "Starting QNX image ..."
-START_MODE=""
-# Redirect the QEMU start away from the step's stdout: QEMU
-# inherits the tee pipe otherwise and holds it open after the
-# session ends, hanging the step (run 7: SESSION OK at ~13:37Z,
-# step still open at cancel 14:13Z).
-if sudo -E env PATH="$PATH" mkqnximage --run=-h > ../evidence/qemu-start.log 2>&1 < /dev/null; then
-  sleep 5
-  if qemu_running; then START_MODE="sudo"; else echo "sudo start returned 0 but no qemu process; trying user start ..."; fi
-fi
-if [ -z "$START_MODE" ]; then
-  if mkqnximage --run=-h >> ../evidence/qemu-start.log 2>&1 < /dev/null; then
-    sleep 5
-    if qemu_running; then START_MODE="user"; fi
+# Run 12 (14 Dec 2026) died here: the libvirt "default" network
+# showed active but virbr0 itself was DOWN on that runner, so the
+# guest's DHCP could never complete and no IP ever appeared
+# (run 11's runner had virbr0 up and the guest got an address).
+# A network being "active" in libvirt does not guarantee the
+# bridge interface is administratively up, so bring it up
+# explicitly and prove it in the log before starting QEMU.
+ensure_bridge_up() {
+  sudo ip link set virbr0 up 2>/dev/null || true
+  if command -v virsh >/dev/null 2>&1; then
+    if ! sudo virsh net-list 2>/dev/null | grep -q "default.*active"; then
+      sudo virsh net-start default 2>/dev/null || true
+    fi
   fi
-fi
-if [ -z "$START_MODE" ]; then
-  echo "QEMU START FAILED (no qemu-system process after both start modes); qnximage logs follow"
-  ls -lh
-  cat *.log 2>/dev/null || echo "(no qnximage logs)"
-  exit 1
-fi
-echo "QNX image started (mode: $START_MODE)"
-pgrep -af "qemu-system" || true
+  # net-start can recreate the bridge; make sure it is up again.
+  sudo ip link set virbr0 up 2>/dev/null || true
+  echo "--- virbr0 after ensure_bridge_up ---"
+  ip -br addr show virbr0 2>/dev/null || ip addr show virbr0 2>/dev/null || echo "(virbr0 not found)"
+}
 
-getip_once() {
+start_qemu() {
+  START_MODE=""
+  # Redirect the QEMU start away from the step's stdout: QEMU
+  # inherits the tee pipe otherwise and holds it open after the
+  # session ends, hanging the step (run 7: SESSION OK at ~13:37Z,
+  # step still open at cancel 14:13Z).
+  if sudo -E env PATH="$PATH" mkqnximage --run=-h > ../evidence/qemu-start.log 2>&1 < /dev/null; then
+    sleep 5
+    if qemu_running; then START_MODE="sudo"; else echo "sudo start returned 0 but no qemu process; trying user start ..."; fi
+  fi
+  if [ -z "$START_MODE" ]; then
+    if mkqnximage --run=-h >> ../evidence/qemu-start.log 2>&1 < /dev/null; then
+      sleep 5
+      if qemu_running; then START_MODE="user"; fi
+    fi
+  fi
+  if [ -z "$START_MODE" ]; then
+    echo "QEMU START FAILED (no qemu-system process after both start modes); qnximage logs follow"
+    ls -lh
+    cat *.log 2>/dev/null || echo "(no qnximage logs)"
+    return 1
+  fi
+  echo "QNX image started (mode: $START_MODE)"
+  pgrep -af "qemu-system" || true
+  return 0
+}
+
+stop_qemu() {
+  if [ -f output/qemu.pid ]; then
+    kill "$(cat output/qemu.pid)" 2>/dev/null || true
+  fi
+  pkill -f "qemu-system" 2>/dev/null || true
+  for _ in $(seq 1 10); do
+    qemu_running || break
+    sleep 1
+  done
+  pkill -9 -f "qemu-system" 2>/dev/null || true
+}
+
+# Guest MAC: read it from the running QEMU command line; fall
+# back to the MAC mkqnximage uses in the run logs.
+guest_mac() {
+  local mac
+  mac=$(pgrep -af "qemu-system" 2>/dev/null | grep -oiE 'mac=[0-9a-f:]{17}' | head -1 | cut -d= -f2 || true)
+  if [ -z "$mac" ]; then mac="52:54:00:6d:e5:0e"; fi
+  printf '%s' "$mac"
+}
+
+getip_mkqnximage() {
+  # timeout-bounded: an unbounded --getip can block far past the
+  # sleep budget (run 12's step ran 55m against a 5m design).
   local ip=""
   if [ "$START_MODE" = "sudo" ]; then
-    ip=$(sudo -E env PATH="$PATH" mkqnximage --getip 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
-    if [ -z "$ip" ]; then ip=$(mkqnximage --getip 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true); fi
+    ip=$(timeout 15 sudo -E env PATH="$PATH" mkqnximage --getip 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+    if [ -z "$ip" ]; then ip=$(timeout 15 mkqnximage --getip 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true); fi
   else
-    ip=$(mkqnximage --getip 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
-    if [ -z "$ip" ]; then ip=$(sudo -E env PATH="$PATH" mkqnximage --getip 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true); fi
+    ip=$(timeout 15 mkqnximage --getip 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+    if [ -z "$ip" ]; then ip=$(timeout 15 sudo -E env PATH="$PATH" mkqnximage --getip 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true); fi
   fi
   printf '%s' "$ip"
 }
 
-echo "Waiting for the QNX image IP (guest boot takes a while) ..."
-QNX_IP=""
-for i in $(seq 1 60); do
-  QNX_IP=$(getip_once)
-  if [ -n "$QNX_IP" ]; then
-    echo "IP after $i tries: $QNX_IP"
-    break
+getip_leases() {
+  # Lease-based detection: libvirt's dnsmasq lease table is the
+  # ground truth for DHCP on virbr0 and does not depend on
+  # mkqnximage's own bookkeeping.
+  local mac="$1" ip=""
+  if command -v virsh >/dev/null 2>&1; then
+    ip=$(sudo virsh net-dhcp-leases default 2>/dev/null | grep -i "$mac" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
   fi
-  if [ $((i % 6)) -eq 0 ]; then
-    echo "still no IP after $i tries; qemu process and log tails:"
-    pgrep -af "qemu-system" || echo "(no qemu-system process!)"
-    for lf in *.log; do [ -f "$lf" ] && { echo "--- $lf (tail) ---"; tail -n 20 "$lf"; }; done
+  if [ -z "$ip" ]; then
+    ip=$(sudo cat /var/lib/libvirt/dnsmasq/*.leases 2>/dev/null | grep -i "$mac" | awk '{print $3}' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
   fi
-  sleep 5
-done
-if [ -z "$QNX_IP" ]; then
-  echo "Could not determine the QNX image IP address after 5 minutes"
+  printf '%s' "$ip"
+}
+
+getip_arp() {
+  local mac="$1" ip=""
+  ip=$(ip neigh show dev virbr0 2>/dev/null | grep -i "$mac" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+  if [ -z "$ip" ]; then
+    ip=$(arp -n 2>/dev/null | grep -i "$mac" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+  fi
+  printf '%s' "$ip"
+}
+
+getip_once() {
+  local mac ip=""
+  mac=$(guest_mac)
+  ip=$(getip_leases "$mac")
+  if [ -z "$ip" ]; then ip=$(getip_arp "$mac"); fi
+  if [ -z "$ip" ]; then ip=$(getip_mkqnximage); fi
+  printf '%s' "$ip"
+}
+
+dump_boot_diagnostics() {
+  echo "=== Boot diagnostics (IP detection failed) ==="
+  echo "--- virbr0 link state ---"
+  ip -br addr show virbr0 2>/dev/null || true
+  ip link show virbr0 2>/dev/null || true
+  bridge link 2>/dev/null || true
+  echo "--- libvirt DHCP leases ---"
+  sudo virsh net-dhcp-leases default 2>/dev/null || echo "(virsh net-dhcp-leases failed)"
+  for lf in /var/lib/libvirt/dnsmasq/*.leases; do
+    [ -f "$lf" ] && { echo "--- $lf ---"; sudo cat "$lf" 2>/dev/null || true; }
+  done
+  echo "--- neighbour table (virbr0) ---"
+  ip neigh show dev virbr0 2>/dev/null || true
+  echo "--- guest serial log tail (output/qemu.out) ---"
+  if [ -f output/qemu.out ]; then
+    tail -n 100 output/qemu.out
+    cp output/qemu.out ../evidence/qemu-serial.log 2>/dev/null || true
+    echo "(full serial log copied to evidence/qemu-serial.log)"
+  else
+    echo "(no output/qemu.out)"
+  fi
+  echo "--- qemu process ---"
+  pgrep -af "qemu-system" || echo "(no qemu-system process!)"
   ls -lh
-  cat *.log 2>/dev/null || echo "(no qnximage logs)"
+  for lf in *.log; do [ -f "$lf" ] && { echo "--- $lf (tail) ---"; tail -n 20 "$lf"; }; done
+}
+
+detect_ip() {
+  # 5-minute budget per attempt (60 x 5s); every probe inside is
+  # timeout-bounded so the budget is real.
+  echo "Waiting for the QNX image IP (guest boot takes a while) ..."
+  QNX_IP=""
+  for i in $(seq 1 60); do
+    QNX_IP=$(getip_once)
+    if [ -n "$QNX_IP" ]; then
+      echo "IP after $i tries: $QNX_IP"
+      return 0
+    fi
+    if [ $((i % 6)) -eq 0 ]; then
+      echo "still no IP after $i tries; re-ensuring bridge and checking state:"
+      sudo ip link set virbr0 up 2>/dev/null || true
+      ip -br addr show virbr0 2>/dev/null || true
+      pgrep -af "qemu-system" || echo "(no qemu-system process!)"
+      if [ -f output/qemu.out ]; then echo "--- serial tail ---"; tail -n 10 output/qemu.out; fi
+    fi
+    sleep 5
+  done
+  return 1
+}
+
+echo "Starting QNX image (attempt 1) ..."
+ensure_bridge_up
+if ! start_qemu; then
   exit 1
+fi
+if ! detect_ip; then
+  echo "IP detection failed on attempt 1; diagnostics, then one boot retry ..."
+  dump_boot_diagnostics
+  stop_qemu
+  echo "Starting QNX image (attempt 2, after bridge re-ensure) ..."
+  ensure_bridge_up
+  if ! start_qemu; then
+    exit 1
+  fi
+  if ! detect_ip; then
+    echo "Could not determine the QNX image IP address after 5 minutes (attempt 2)"
+    dump_boot_diagnostics
+    exit 1
+  fi
 fi
 echo "QNX_IP=$QNX_IP" | tee ../evidence/qemu-ip.txt
 
