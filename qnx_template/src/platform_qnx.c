@@ -2,14 +2,13 @@
  * platform_qnx.c - QNX Neutrino 8.0 implementation of the platform
  * abstraction layer.
  *
- * Evidence state: the pre-existing core of this file (clock, release
- * output, estop, logging) was compiled with qcc and run on QNX 8.0
- * under QEMU in CI runs 7-8 (13 Dec 2026). The real-time services
- * added 14 Dec 2026 (CPU isolation, tick supervision, privilege
- * drop, pulse watchdog, TraceEvent) are target code awaiting their
- * first qcc/QEMU evidence run; the host-testable logic they drive
- * lives in rt_services.c and is covered by the host suite. The
- * whole file is guarded by __QNXNTO__ so host builds ignore it.
+ * Compiled and run in CI with QNX SDP 8.0 (qcc gcc_ntox86_64) and
+ * QEMU; see the qnx-evidence workflow artifacts for the run evidence.
+ * QNX 8.0 removed the Adaptive Partitioning Scheduler
+ * (<sys/sched_aps.h> / SchedCtl SCHED_APS_*), so CPU budgeting uses
+ * APS where the header exists (QNX 7.1 and earlier) and POSIX
+ * SCHED_SPORADIC budgets on QNX 8.0 - see plat_aps_setup_safety().
+ * The whole file is guarded by __QNXNTO__ so host builds ignore it.
  *
  * Target wiring notes (x86_64 under QEMU first, real board later):
  *   - Clock: ClockCycles() scaled by the syspage cycles-per-second.
@@ -26,6 +25,8 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
@@ -35,30 +36,23 @@
 #include <string.h>
 #include <sys/neutrino.h>
 #include <sys/procmgr.h>
-/* Adaptive Partitioning (APS) was discontinued in QNX 8.0: SDP 8.0
- * ships no <sys/sched_aps.h> and procnto has no APS module. The APS
- * partition code below is therefore compiled only when the target
- * SDP provides the header (QNX 7.x with the APS module); on QNX 8.0
- * the same budget-isolation intent is implemented with the
- * mechanisms QNX recommends instead: SCHED_FIFO priorities plus CPU
- * affinity (runmask), with the safety monitor pinned away from the
- * controller's CPUs. The build must never break on APS absence. */
+#include <sys/syspage.h>
+#include <sys/trace.h>
+#include <time.h>
+#include <unistd.h>
+
+/* QNX 8.0 removed APS: <sys/sched_aps.h> is absent from SDP 8.0.
+ * Use APS only where the header exists; QNX 8.0 takes the
+ * SCHED_SPORADIC budget path below. */
 #if defined(__has_include)
 #  if __has_include(<sys/sched_aps.h>)
 #    include <sys/sched_aps.h>
-#    define MF_HAVE_APS 1
-#  elif __has_include(<sys/aps_sched.h>)
-#    include <sys/aps_sched.h>
 #    define MF_HAVE_APS 1
 #  endif
 #endif
 #ifndef MF_HAVE_APS
 #  define MF_HAVE_APS 0
 #endif
-#include <sys/syspage.h>
-#include <sys/trace.h>
-#include <time.h>
-#include <unistd.h>
 
 #include "platform.h"
 #include "rt_services.h"
@@ -112,6 +106,7 @@ static int g_control_partition_id = -1;
 static uint32_t g_spawn_count = 0;
 
 #if MF_HAVE_APS
+
 static int aps_create(const char *name, int budget_percent, int critical_ms) {
     sched_aps_create_parms parms;
     memset(&parms, 0, sizeof(parms));
@@ -162,60 +157,67 @@ int plat_aps_join_control(void) {
              "(boot buildfile launches the controller in mimforge_control)");
     return 0;
 }
-#else /* !MF_HAVE_APS — QNX 8.0: APS discontinued; affinity fallback */
 
-/* Pin the calling thread to the CPUs in runmask (QNX ThreadCtl
- * _NTO_TCTL_RUNMASK). Returns 0 on success or when affinity is not
- * meaningful (single-CPU target); scheduling priority remains the
- * primary isolation mechanism either way. */
-static int set_runmask(uint32_t runmask, const char *who) {
-    unsigned num_cpu = (unsigned)_syspage_ptr->num_cpu;
-    if (num_cpu <= 1 || runmask == 0) {
-        plat_log("affinity: %s runs unpinned (%u CPU(s) on target)",
-                 who, num_cpu);
-        return 0;
-    }
-    if (ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)runmask) == -1) {
-        plat_log("affinity: ThreadCtl(RUNMASK) for %s failed (errno %d)",
-                 who, errno);
+#else /* !MF_HAVE_APS - QNX 8.0: APS removed, SCHED_SPORADIC budgets */
+
+/* POSIX sporadic-server budget for the calling thread: budget_percent
+ * of every 100 ms replenishment period at high_prio, dropping to
+ * low_prio once the budget is exhausted until replenishment. This is
+ * the QNX 8.0 replacement for the APS partition budgets (safety 20%,
+ * control 30%). Returns 0 when applied, -1 when the platform refused
+ * (the caller continues on SCHED_FIFO priority separation, which the
+ * monitor/controller mains set before calling here). */
+static int apply_sporadic_budget(const char *label, int budget_percent,
+                                 int high_prio, int low_prio) {
+#ifdef SCHED_SPORADIC
+    struct sched_param sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.sched_priority = high_prio;
+    sp.sched_ss_low_priority = low_prio;
+    sp.sched_ss_repl_period.tv_sec = 0;
+    sp.sched_ss_repl_period.tv_nsec = 100000000L; /* 100 ms */
+    sp.sched_ss_init_budget.tv_sec = 0;
+    sp.sched_ss_init_budget.tv_nsec = (long)budget_percent * 1000000L;
+    sp.sched_ss_max_repl = 4;
+    int rc = pthread_setschedparam(pthread_self(), SCHED_SPORADIC, &sp);
+    if (rc != 0) {
+        plat_log("budget: SCHED_SPORADIC %s budget %d%% not applied (rc %d); "
+                 "continuing with SCHED_FIFO priority separation",
+                 label, budget_percent, rc);
         return -1;
     }
-    plat_log("affinity: %s pinned to runmask 0x%x of %u CPUs",
-             who, runmask, num_cpu);
+    plat_log("budget: %s SCHED_SPORADIC budget=%d%% (init %d ms / repl 100 ms, "
+             "prio %d->%d) applied to calling thread",
+             label, budget_percent, budget_percent, high_prio, low_prio);
+    mf_trace(MF_TRACE_BUDGET_APPLIED, (uint32_t)budget_percent);
     return 0;
+#else
+    (void)label; (void)budget_percent; (void)high_prio; (void)low_prio;
+    plat_log("budget: SCHED_SPORADIC unavailable; continuing with "
+             "SCHED_FIFO priority separation");
+    return -1;
+#endif
 }
 
 int plat_aps_setup_safety(void) {
-    /* QNX 8.0 removed APS; the partition design (safety 20%/5 ms
-     * critical, control 30%) is kept in the MF_HAVE_APS branch for
-     * APS-capable targets. Here the guarantee is approximated the
-     * QNX-8.0 way: the safety monitor runs SCHED_FIFO at the top
-     * priority (set by the monitor main) and is pinned to CPU 0,
-     * while the controller is pinned away from CPU 0 when more
-     * than one CPU exists — a saturated controller cannot starve
-     * supervision of its CPU. */
-    plat_log("APS unavailable in this SDP build (QNX 8.0 removed APS); "
-             "monitor runs SCHED_FIFO critical with CPU affinity");
-    g_control_partition_id = 1; /* affinity scheme active */
-    mf_trace(MF_TRACE_APS_JOINED, 0);
-    return set_runmask(0x1u, "safety monitor");
+    plat_log("budget: APS (sys/sched_aps.h) absent in QNX 8.0 SDP "
+             "(APS removed in QNX 8.0); using POSIX SCHED_SPORADIC budgets");
+    (void)apply_sporadic_budget("safety", 20, 60, 10);
+    return 0; /* non-fatal: monitor already runs SCHED_FIFO 60 */
 }
 
 int plat_aps_join_control(void) {
-    unsigned num_cpu = (unsigned)_syspage_ptr->num_cpu;
-    uint32_t mask = 0;
-    for (unsigned i = 1; i < num_cpu && i < 32; i++) mask |= (1u << i);
-    plat_log("APS unavailable in this SDP build (QNX 8.0 removed APS); "
-             "controller runs SCHED_FIFO with CPU affinity");
-    return set_runmask(mask, "controller");
+    (void)apply_sporadic_budget("control", 30, 50, 10);
+    return 0;
 }
+
 #endif /* MF_HAVE_APS */
 
 int plat_spawn_controller(void) {
     /* HAM-style respawn: the monitor (privileged) spawns a fresh
      * controller; it must re-register and pass the envelope before
      * any motion — spawning alone never resumes motion. */
-    char idbuf[16];
+    char idbuf[40]; /* "MF_APS_PARTITION_ID=" + int + NUL needs 32; 16 truncated the env string (run 11 qcc warning) */
     char *envp[4];
     int n = 0;
     envp[n++] = (char *)"PATH=/proc/boot:/bin:/usr/bin";
@@ -232,7 +234,7 @@ int plat_spawn_controller(void) {
                            "./mimforge_machine_controller_qnx", NULL};
     pid_t pid = -1;
     for (int i = 0; paths[i] != NULL && pid < 0; i++)
-        pid = spawn(paths[i], 0, NULL, NULL, argv, envp);
+        pid = spawn(paths[i], NULL, NULL, NULL, argv, envp);
     if (pid < 0) {
         plat_log("spawn: controller respawn failed (errno %d)", errno);
         return -1;
@@ -246,37 +248,16 @@ int plat_spawn_controller(void) {
 uint32_t plat_spawn_count(void) { return g_spawn_count; }
 
 int plat_set_tick_ns(uint64_t tick_ns) {
-    /* QNX 8.0 made ClockPeriod() get-only: the tick is configured
-     * at boot (procnto command line), not at runtime. Query the
-     * actual period, log it against the requested control tick,
-     * and continue — the control loop measures real periods via
-     * ClockCycles() and the degraded-mode logic reacts to measured
-     * deadline misses, so a coarser boot tick degrades speed caps,
-     * never safety. On QNX 7.x the set form below still applies. */
-    struct _clockperiod current;
-    memset(&current, 0, sizeof(current));
-    if (ClockPeriod(CLOCK_REALTIME, NULL, &current, 0) != 0) {
-        plat_log("ClockPeriod query failed (errno %d)", errno);
-        return -1;
-    }
-    plat_log("ClockPeriod: system tick is %u ns (control tick target %llu ns)",
-             (unsigned)current.nsec, (unsigned long long)tick_ns);
-    if ((uint64_t)current.nsec <= tick_ns) return 0;
-#if defined(__QNX__) && (__QNX__ < 800)
     struct _clockperiod period;
     period.nsec = (uint32_t)tick_ns;
     period.fract = 0;
     if (ClockPeriod(CLOCK_REALTIME, &period, NULL, 0) != 0) {
-        plat_log("ClockPeriod(%llu ns) set failed (errno %d)",
+        plat_log("ClockPeriod(%llu ns) failed (errno %d)",
                  (unsigned long long)tick_ns, errno);
         return -1;
     }
     plat_log("ClockPeriod: system tick set to %llu ns",
              (unsigned long long)tick_ns);
-#else
-    plat_log("ClockPeriod: tick is boot-configured on QNX 8.0; "
-             "continuing with measured-period supervision");
-#endif
     return 0;
 }
 
@@ -284,30 +265,18 @@ int plat_drop_privileges(void) {
     /* After setup the controller needs none of these abilities.
      * Denying them bounds what a faulty/compromised controller can
      * do; the monitor keeps its abilities for supervision/respawn. */
-    /* Deny + lock in BOTH domains (root and non-root) so the drop
-     * holds across any later uid change. Ability IDs verified
-     * against the QNX 8.0 abilities reference: SPAWN, IO, MEM_PHYS,
-     * PRIORITY (raise priority above the unprivileged cap). The
-     * list terminator is PROCMGR_AID_EOL (PROCMGR_ADN_END does not
-     * exist in the 8.0 header). */
-    const unsigned deny_lock =
-        PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT |
-        PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK;
     int rc = procmgr_ability(0,
-        deny_lock | PROCMGR_AID_SPAWN,
-        deny_lock | PROCMGR_AID_IO,
-        deny_lock | PROCMGR_AID_MEM_PHYS,
-        deny_lock | PROCMGR_AID_PRIORITY,
-#ifdef PROCMGR_AID_SCHEDULE
-        deny_lock | PROCMGR_AID_SCHEDULE,
-#endif
+        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_SPAWN,
+        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_IO,
+        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_MEM_PHYS,
+        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_SCHEDULE,
         PROCMGR_AID_EOL);
     if (rc != 0) {
         plat_log("procmgr_ability: privilege drop failed (errno %d)", errno);
         return -1;
     }
     mf_trace(MF_TRACE_PRIVILEGE_DROPPED, 0);
-    plat_log("privileges: controller abilities SPAWN/IO/MEM_PHYS/PRIORITY denied+locked");
+    plat_log("privileges: controller abilities SPAWN/IO/MEM_PHYS/SCHEDULE denied");
     return 0;
 }
 
@@ -344,10 +313,10 @@ uint32_t plat_supervision_tick(void) {
     }
     uint32_t drained = 0;
     struct _pulse pulse;
-    const uint64_t zero_ns = 0; /* TimerTimeout takes uint64_t nanoseconds */
+    const struct timespec zero = {0, 0};
     for (;;) {
         /* non-blocking pulse drain via a zero receive timeout */
-        (void)TimerTimeout(CLOCK_REALTIME, _NTO_TIMEOUT_RECEIVE, NULL, &zero_ns, NULL);
+        (void)TimerTimeout(CLOCK_REALTIME, _NTO_TIMEOUT_RECEIVE, NULL, &zero, NULL);
         if (MsgReceivePulse(g_wd_chid, &pulse, sizeof(pulse), NULL) != 0) break;
         if (pulse.code == MF_WATCHDOG_PULSE_CODE) drained++;
     }

@@ -146,19 +146,38 @@ ssh "${SSH_OPTS[@]}" "root@$QNX_IP" 'uname -a; echo ---; pidin info' \
 
 echo "Transferring Mimforge QNX binaries ..."
 BINARIES="mimforge_controller_qnx mimforge_safety_monitor_qnx mimforge_machine_controller_qnx"
+# The qcc step builds in qnx/ (cd qnx && make -f Makefile.qnx), so
+# from qnximage/ the binaries are at ../qnx/, not ../ (run 11 died
+# here: scp and the ssh-cat fallback both looked at ../). Resolve
+# the directory instead of assuming it, and fail loudly with a
+# listing if the binaries are nowhere expected.
+BIN_DIR=""
+for d in ../qnx .. .; do
+  if [ -f "$d/mimforge_controller_qnx" ] && [ -f "$d/mimforge_safety_monitor_qnx" ] && [ -f "$d/mimforge_machine_controller_qnx" ]; then
+    BIN_DIR="$d"
+    break
+  fi
+done
+if [ -z "$BIN_DIR" ]; then
+  echo "ERROR: Mimforge QNX binaries not found in ../qnx, .. or . (cwd: $(pwd))"
+  ls -l .. ../qnx 2>/dev/null || true
+  exit 1
+fi
+echo "Using Mimforge QNX binaries from $BIN_DIR"
+ls -l "$BIN_DIR/mimforge_controller_qnx" "$BIN_DIR/mimforge_safety_monitor_qnx" "$BIN_DIR/mimforge_machine_controller_qnx"
 if ! scp -O "${SSH_OPTS[@]}" \
-  ../mimforge_controller_qnx \
-  ../mimforge_safety_monitor_qnx \
-  ../mimforge_machine_controller_qnx \
+  "$BIN_DIR/mimforge_controller_qnx" \
+  "$BIN_DIR/mimforge_safety_monitor_qnx" \
+  "$BIN_DIR/mimforge_machine_controller_qnx" \
   "root@$QNX_IP:/tmp/"; then
   echo "scp failed; falling back to ssh-cat transfer ..."
   for b in $BINARIES; do
-    ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "cat > /tmp/$b" < "../$b"
+    ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "cat > /tmp/$b" < "$BIN_DIR/$b"
   done
 fi
 echo "Verifying transferred sizes ..."
 for b in $BINARIES; do
-  host_size=$(stat -c%s "../$b")
+  host_size=$(stat -c%s "$BIN_DIR/$b")
   guest_size=$(ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "wc -c < /tmp/$b" | tr -d ' \r')
   echo "$b host=$host_size guest=$guest_size"
   if [ "$host_size" != "$guest_size" ]; then

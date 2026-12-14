@@ -215,7 +215,7 @@ int plat_spawn_controller(void) {
     /* HAM-style respawn: the monitor (privileged) spawns a fresh
      * controller; it must re-register and pass the envelope before
      * any motion — spawning alone never resumes motion. */
-    char idbuf[16];
+    char idbuf[40]; /* "MF_APS_PARTITION_ID=" + int + NUL needs 32; 16 truncated the env string (run 11 qcc warning) */
     char *envp[4];
     int n = 0;
     envp[n++] = (char *)"PATH=/proc/boot:/bin:/usr/bin";
