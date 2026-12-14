@@ -94,7 +94,35 @@ jobs:
       - name: Build installer with Inno Setup
         shell: pwsh
         run: |
-          $iscc = $null
-          $fromPath = Get-Command iscc.exe -ErrorAction SilentlyContinue
-          if ($fromPath) { $iscc = $fromPath.Source }
-          if (-not $iscc) {
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { choco install innosetup -y }
+          if (-not (Test-Path $iscc)) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found after install attempt." }
+          Write-Host "Using ISCC at $iscc"
+          if (-not (Test-Path "packaging\Mimforge.iss")) { throw "packaging\Mimforge.iss is missing." }
+          if (-not (Test-Path "src\mimforge_v2\assets\mimforge.ico")) { throw "mimforge.ico is missing." }
+          if (-not (Test-Path "dist\Mimforge\Mimforge.exe")) { throw "dist\Mimforge\Mimforge.exe is missing." }
+          & $iscc "packaging\Mimforge.iss" > inno-build.log 2>&1
+          $innoExit = $LASTEXITCODE
+          Get-Content inno-build.log
+          if ($innoExit -ne 0) { throw "Inno Setup failed. See the inno-build.log artifact." }
+          if (-not (Test-Path "dist\Mimforge-Setup-2.0.0.exe")) { throw "dist\Mimforge-Setup-2.0.0.exe was not produced." }
+          $size = (Get-Item "dist\Mimforge-Setup-2.0.0.exe").Length
+          Write-Host "Installer size in bytes: $size"
+
+      - name: Upload Inno log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inno-build-log
+          path: inno-build.log
+          if-no-files-found: ignore
+
+      - name: Upload the Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: mimforge-v2-installer
+          path: dist/Mimforge-Setup-2.0.0.exe
+          if-no-files-found: error
+          
