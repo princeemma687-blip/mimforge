@@ -192,11 +192,17 @@ static void test_monitor_heartbeat(void) {
     mf_reply_t r;
     mf_msg_t m;
 
-    /* Default deadline: 3x the declared 100 ms interval. */
+    /* Default deadline: 3x the declared 100 ms interval. The latch
+     * applies mid-motion: start a motion first. */
     sm_init(&sm, CAP, 0);
     m = msg(MF_MSG_HELLO);
     m.arg_u32 = 100;
     sm_handle(&sm, &m, &r, t0);
+    m = msg(MF_MSG_MOTION_START);
+    m.arg_speed_um_s = 100000;
+    m.arg_position_um = 120000;
+    sm_handle(&sm, &m, &r, t0);
+    CHECK(r.state == MF_MON_MOVING, "moving before heartbeat checks");
     sm_check_heartbeat(&sm, t0 + MS(299));
     CHECK(!sm_is_stopped(&sm), "alive 1 ms before the deadline");
     m = msg(MF_MSG_HEARTBEAT);
@@ -212,10 +218,27 @@ static void test_monitor_heartbeat(void) {
     m = msg(MF_MSG_HELLO);
     m.arg_u32 = 100;
     sm_handle(&sm, &m, &r, t0);
+    m = msg(MF_MSG_MOTION_START);
+    m.arg_speed_um_s = 100000;
+    m.arg_position_um = 120000;
+    sm_handle(&sm, &m, &r, t0);
     sm_check_heartbeat(&sm, t0 + MS(500));
     CHECK(!sm_is_stopped(&sm), "explicit deadline: alive at 500 ms");
     sm_check_heartbeat(&sm, t0 + MS(1001));
     CHECK(sm_is_stopped(&sm), "explicit deadline: latched at 1001 ms");
+
+    /* Idle exit: heartbeat loss with NO motion active (READY after
+     * HELLO, or after a clean MOTION_END) deregisters without
+     * latching - the run-13 respawn-loop guard. */
+    sm_init(&sm, CAP, 0);
+    m = msg(MF_MSG_HELLO);
+    m.arg_u32 = 100;
+    sm_handle(&sm, &m, &r, t0);
+    sm_check_heartbeat(&sm, t0 + MS(10000));
+    CHECK(!sm_is_stopped(&sm), "idle heartbeat loss does not latch");
+    CHECK(sm.state == MF_MON_NO_CONTROLLER,
+          "idle heartbeat loss deregisters");
+    CHECK(!sm.registered, "idle heartbeat loss clears registration");
 
     /* Heartbeats from an unregistered sender do not supervise. */
     sm_init(&sm, CAP, 0);

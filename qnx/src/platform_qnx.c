@@ -321,7 +321,14 @@ static timer_t g_wd_timer;
 
 uint32_t plat_supervision_tick(void) {
     if (g_wd_chid < 0) {
-        g_wd_chid = ChannelCreate(0);
+        /* NONBLOCK channel: the pulse drain below must never block.
+         * Run 13's monitor stopped progressing right after its
+         * first watchdog-expiry log line and never respawned or
+         * answered SIGTERM; a drain that can block on a zero
+         * TimerTimeout is the prime suspect. With a non-blocking
+         * channel MsgReceivePulse returns ETIMEDOUT the moment the
+         * queue is empty, unconditionally. */
+        g_wd_chid = ChannelCreate(_NTO_CHF_NONBLOCK);
         if (g_wd_chid < 0) return 0;
         struct sigevent ev;
         SIGEV_PULSE_INIT(&ev, ConnectAttach(0, 0, g_wd_chid, 0, 0),
@@ -344,12 +351,14 @@ uint32_t plat_supervision_tick(void) {
     }
     uint32_t drained = 0;
     struct _pulse pulse;
-    const uint64_t zero_ns = 0; /* TimerTimeout takes uint64_t nanoseconds */
     for (;;) {
-        /* non-blocking pulse drain via a zero receive timeout */
-        (void)TimerTimeout(CLOCK_REALTIME, _NTO_TIMEOUT_RECEIVE, NULL, &zero_ns, NULL);
+        /* Non-blocking drain: the channel is _NTO_CHF_NONBLOCK, so
+         * this returns ETIMEDOUT as soon as the queue is empty and
+         * can never park the monitor loop (run 13). The iteration
+         * cap is belt-and-braces against a pulse flood. */
         if (MsgReceivePulse(g_wd_chid, &pulse, sizeof(pulse), NULL) != 0) break;
         if (pulse.code == MF_WATCHDOG_PULSE_CODE) drained++;
+        if (drained >= 64) break;
     }
     return drained;
 }

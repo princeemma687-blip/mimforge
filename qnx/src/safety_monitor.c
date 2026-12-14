@@ -75,7 +75,25 @@ void sm_check_heartbeat(sm_t *sm, uint64_t now_ns) {
                  "(last %llu ns ago, deadline %llu ns)",
                  (unsigned long long)(now_ns - sm->last_heartbeat_ns),
                  (unsigned long long)sm->heartbeat_deadline_ns);
-        sm_latch_stop(sm, MF_STOP_HEARTBEAT_LOST);
+        if (sm->state == MF_MON_MOVING) {
+            /* Heartbeat loss mid-motion is the safety event: the
+             * thing moving the machine may be dead, so latch. */
+            sm_latch_stop(sm, MF_STOP_HEARTBEAT_LOST);
+        } else {
+            /* No motion active (READY after a clean MOTION_END, or
+             * registered but never started): the controller exited
+             * idle. Latching here would spuriously stop a healthy
+             * system and feed the respawn supervisor an endless
+             * respawn -> complete -> idle-exit loop (run 13 hang
+             * class). Deregister instead: QUERY_STATE shows
+             * NO_CONTROLLER, and no motion is possible until a
+             * fresh HELLO + MOTION_START. */
+            sm->registered = false;
+            sm->state = MF_MON_NO_CONTROLLER;
+            sm->current_speed_um_s = 0;
+            plat_log("safety_monitor: controller idle-exit "
+                     "(no motion active); deregistered, no stop latched");
+        }
     }
 }
 
