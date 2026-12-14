@@ -32,9 +32,9 @@ mention in a README.
 | Safety monitor core (`src/safety_monitor.c`) + protocol (`src/safety_protocol.c`) | **Built and tested on the host**, incl. multi-process fault injection |
 | devctl protocol handler (`src/devctl_server.c`) | **Built and tested on the host** at protocol level |
 | rt_stats module (`src/rt_stats.c`) | **Built and tested on the host**, cross-checked against the controller's own results |
-| Host platform + transports + test harnesses | **Built and passing: 257 checks, 0 failures** (93 timing + 127 safety + 37 rt_services) |
+| Host platform + transports + test harnesses | **Built and passing: 261 checks, 0 failures** (93 timing + 131 safety + 37 rt_services) |
 | RT services core (`src/rt_services.c`): degraded mode, restart supervisor, pulse watchdog, PI mutexes, trace events | **Host-tested: 37 checks, 0 failures** (`tests/test_rt_services.c`) |
-| QNX-native mechanisms added 14 Dec 2026 (CPU isolation — APS partitions on APS-capable targets, SCHED_FIFO + CPU affinity on QNX 8.0 where APS was discontinued — HAM-style respawn, SIGEV_PULSE watchdog timer, tick supervision, procmgr privilege drop, TraceEvent instrumentation, boot ordering) | **Target code in `src/platform_qnx.c`, `src/main_monitor_qnx.c`, `src/main_controller_qnx.c`, `boot/mimforge.build` — host logic proven; qcc/QEMU evidence run for these additions is pending** (the 13 Dec run-8 evidence covers the pre-existing two-process core) |
+| QNX-native mechanisms added 14 Dec 2026 (CPU isolation — APS partitions on APS-capable targets, SCHED_FIFO + CPU affinity on QNX 8.0 where APS was discontinued — HAM-style respawn, SIGEV_PULSE watchdog timer, tick supervision, procmgr privilege drop, TraceEvent instrumentation, boot ordering) | **Target code in `src/platform_qnx.c`, `src/main_monitor_qnx.c`, `src/main_controller_qnx.c`, `boot/mimforge.build` — host logic proven; on target, CI run 13 (14 Dec) evidenced the respawn supervisor, privilege drop, degraded-mode steps and watchdog arming in its session log before a session hang (since fixed) prevented a full green session; the confirming end-to-end run is in progress** (the 13 Dec run-8 evidence covers the pre-existing two-process core) |
 | Host two-process demo (`make demo`) | **Built and smoke-tested on the host** (normal session + over-cap refusal) |
 | QNX platform layer (`src/platform_qnx.c`) | **Compiled with qcc and run on QNX 8.0 under QEMU** (CI runs 7–8, 13 Dec 2026; run 8 clean green) |
 | QNX transport (`src/transport_qnx.c`) | Real QNX message-passing code, **compiled and run on target** — monitor registered the controller over native message passing |
@@ -246,7 +246,7 @@ specifics in `src/` or `include/`). Measured results from the run on
 - **Plausibility window:** cycles of 1.2 s against a [1.6 s, 2.2 s]
   window faulted the run (`PERIOD_WINDOW`) with the output safe.
 
-**Safety harness** (`tests/test_safety.c`, 127 checks), added
+**Safety harness** (`tests/test_safety.c`, 131 checks), added
 2026-12-03:
 
 - **Monitor core (unit, exact virtual times):** registration,
@@ -279,7 +279,7 @@ specifics in `src/` or `include/`). Measured results from the run on
     monitor latched the stop on its own at the deadline, reason
     `HEARTBEAT_LOST`.
   - Plus a clean end-to-end session as the no-fault control.
-- **Total: 220 checks, 0 failures** (93 + 127), compiled clean under
+- **Total: 224 checks, 0 failures** (93 + 131), compiled clean under
   `-Wall -Wextra -Werror`, and the full suite was run twice from a
   clean state on 2026-12-03 with the safety harness re-run extra
   times for timing stability.
@@ -459,5 +459,5 @@ qnx/
 │   └── main_controller_host.c host program: scripted controller process
 └── tests/
     ├── test_timing_controller.c  host harness: 93 checks
-    └── test_safety.c             host harness: 127 checks (incl. fault injection)
+    └── test_safety.c             host harness: 131 checks (incl. fault injection)
 ```

@@ -267,7 +267,7 @@ if [ "$SSH_UP" -ne 1 ]; then
   cat *.log 2>/dev/null || echo "(no qnximage logs)"
   exit 1
 fi
-ssh "${SSH_OPTS[@]}" "root@$QNX_IP" 'uname -a; echo ---; pidin info' \
+timeout 60 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" 'uname -a; echo ---; pidin info' \
   | tee ../evidence/qemu-uname.txt
 
 echo "Transferring Mimforge QNX binaries ..."
@@ -291,20 +291,20 @@ if [ -z "$BIN_DIR" ]; then
 fi
 echo "Using Mimforge QNX binaries from $BIN_DIR"
 ls -l "$BIN_DIR/mimforge_controller_qnx" "$BIN_DIR/mimforge_safety_monitor_qnx" "$BIN_DIR/mimforge_machine_controller_qnx"
-if ! scp -O "${SSH_OPTS[@]}" \
+if ! timeout 300 scp -O "${SSH_OPTS[@]}" \
   "$BIN_DIR/mimforge_controller_qnx" \
   "$BIN_DIR/mimforge_safety_monitor_qnx" \
   "$BIN_DIR/mimforge_machine_controller_qnx" \
   "root@$QNX_IP:/tmp/"; then
   echo "scp failed; falling back to ssh-cat transfer ..."
   for b in $BINARIES; do
-    ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "cat > /tmp/$b" < "$BIN_DIR/$b"
+    timeout 120 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "cat > /tmp/$b" < "$BIN_DIR/$b"
   done
 fi
 echo "Verifying transferred sizes ..."
 for b in $BINARIES; do
   host_size=$(stat -c%s "$BIN_DIR/$b")
-  guest_size=$(ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "wc -c < /tmp/$b" | tr -d ' \r')
+  guest_size=$(timeout 60 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "wc -c < /tmp/$b" | tr -d ' \r')
   echo "$b host=$host_size guest=$guest_size"
   if [ "$host_size" != "$guest_size" ]; then
     echo "TRANSFER SIZE MISMATCH for $b"
@@ -312,10 +312,32 @@ for b in $BINARIES; do
   fi
 done
 
-ssh "${SSH_OPTS[@]}" "root@$QNX_IP" 'sh -s' > ../evidence/qemu-session.log 2>&1 <<'EOS'
+# Bounded session: run 13 hung inside the guest session after the
+# fault-injection stop latched (monitor2.log ends at "watchdog pulse
+# expiry #1", no SESSION OK) and the unbounded ssh burned the whole
+# 120-minute job budget before GitHub cancelled step 10. The session
+# normally takes ~4 minutes (guest clock ~2x slow); 900 s is a
+# generous bound. On timeout, dump guest process state + logs so the
+# hang is diagnosable from the artifact, then fail fast.
+SESSION_RC=0
+timeout 900 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" 'sh -s' > ../evidence/qemu-session.log 2>&1 <<'EOS' || SESSION_RC=$?
 cd /tmp
 DEV="${MIMFORGE_DEV:-/dev/mimforge}"
 chmod +x mimforge_controller_qnx mimforge_safety_monitor_qnx mimforge_machine_controller_qnx
+# Bounded process stop (run 13: an unbounded kill/wait on the
+# fault-injection monitor never returned). TERM first, SIGKILL after
+# a 10 s grace via a watchdog subshell, so wait always returns.
+stop_bounded() {
+  _pid="$1"
+  _name="$2"
+  kill "$_pid" 2>/dev/null
+  ( sleep 10; kill -9 "$_pid" 2>/dev/null ) &
+  _wpid=$!
+  wait "$_pid" 2>/dev/null
+  _rc=$?
+  kill "$_wpid" 2>/dev/null
+  echo "$_name stopped (wait rc $_rc)"
+}
 echo "=== Normal two-process session ==="
 ./mimforge_safety_monitor_qnx > monitor.log 2>&1 &
 MONPID=$!
@@ -340,8 +362,7 @@ echo "--- controller.log ---"
 cat controller.log
 echo "--- monitor.log ---"
 cat monitor.log
-kill $MONPID 2>/dev/null
-wait $MONPID 2>/dev/null
+stop_bounded $MONPID "monitor"
 echo "monitor stopped (name freed for fault-injection monitor)"
 echo "=== Fault injection: kill controller mid-run ==="
 ./mimforge_safety_monitor_qnx > monitor2.log 2>&1 &
@@ -357,8 +378,31 @@ echo "--- controller2.log ---"
 cat controller2.log
 echo "--- monitor2.log (expect latched stop after heartbeat loss) ---"
 cat monitor2.log
-kill $MONPID 2>/dev/null
-wait $MONPID 2>/dev/null
+# Give the bounded respawn supervisor a bounded window to act and
+# prove it in the log (run 13's log stopped before any respawn
+# line). Poll for the respawn evidence, then dump the final log.
+echo "--- waiting (bounded, 20 s) for respawn evidence ---"
+i=0
+while [ $i -lt 20 ]; do
+  if grep -q "controller respawned" monitor2.log 2>/dev/null; then break; fi
+  if grep -q "stop latch cleared for respawned controller" monitor2.log 2>/dev/null; then break; fi
+  sleep 1
+  i=$((i + 1))
+done
+echo "respawn wait finished after $i s"
+echo "--- monitor2.log (final) ---"
+cat monitor2.log
+# Stop any respawned controller first (it is the monitor's child,
+# not this shell's job, and must not outlive the session or hold
+# the ssh channel open), then stop the monitor bounded.
+slay -9 mimforge_machine_controller_qnx 2>/dev/null
+sleep 1
+stop_bounded $MONPID "fault-injection monitor"
+# The monitor may have spawned restart #2 between the slay above
+# and its own exit; clear any late respawn so no stray controller
+# outlives the session.
+slay -9 mimforge_machine_controller_qnx 2>/dev/null
+sleep 1
 echo "=== Standalone controller demo ==="
 ./mimforge_controller_qnx 2.0 > standalone.log 2>&1 &
 CPID=$!
@@ -384,4 +428,18 @@ fi
 echo "SESSION OK: normal session completed 20 cycles, /dev/mimforge served, fault stop latched, standalone completed"
 EOS
 cat ../evidence/qemu-session.log
+if [ "$SESSION_RC" -eq 124 ]; then
+  echo "SESSION TIMEOUT: guest session exceeded 900 s (run-13 hang class); dumping guest state ..."
+  timeout 30 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" \
+    'echo "=== pidin ==="; pidin; echo "=== monitor2.log ==="; cat /tmp/monitor2.log 2>/dev/null; echo "=== controller2.log ==="; cat /tmp/controller2.log 2>/dev/null; echo "=== standalone.log ==="; cat /tmp/standalone.log 2>/dev/null' \
+    > ../evidence/qemu-timeout-diagnostics.log 2>&1 || true
+  cat ../evidence/qemu-timeout-diagnostics.log
+  echo "SESSION FAILED: timeout (see evidence/qemu-timeout-diagnostics.log)"
+  exit 1
+fi
+if [ "$SESSION_RC" -ne 0 ]; then
+  echo "SESSION FAILED: guest session exit code $SESSION_RC (see evidence/qemu-session.log)"
+  exit 1
+fi
+echo "Guest session completed with exit code 0"
 } 2>&1 | tee ../evidence/qemu-boot.log

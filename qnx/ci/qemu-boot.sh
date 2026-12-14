@@ -267,7 +267,7 @@ if [ "$SSH_UP" -ne 1 ]; then
   cat *.log 2>/dev/null || echo "(no qnximage logs)"
   exit 1
 fi
-ssh "${SSH_OPTS[@]}" "root@$QNX_IP" 'uname -a; echo ---; pidin info' \
+timeout 60 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" 'uname -a; echo ---; pidin info' \
   | tee ../evidence/qemu-uname.txt
 
 echo "Transferring Mimforge QNX binaries ..."
@@ -291,20 +291,20 @@ if [ -z "$BIN_DIR" ]; then
 fi
 echo "Using Mimforge QNX binaries from $BIN_DIR"
 ls -l "$BIN_DIR/mimforge_controller_qnx" "$BIN_DIR/mimforge_safety_monitor_qnx" "$BIN_DIR/mimforge_machine_controller_qnx"
-if ! scp -O "${SSH_OPTS[@]}" \
+if ! timeout 300 scp -O "${SSH_OPTS[@]}" \
   "$BIN_DIR/mimforge_controller_qnx" \
   "$BIN_DIR/mimforge_safety_monitor_qnx" \
   "$BIN_DIR/mimforge_machine_controller_qnx" \
   "root@$QNX_IP:/tmp/"; then
   echo "scp failed; falling back to ssh-cat transfer ..."
   for b in $BINARIES; do
-    ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "cat > /tmp/$b" < "$BIN_DIR/$b"
+    timeout 120 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "cat > /tmp/$b" < "$BIN_DIR/$b"
   done
 fi
 echo "Verifying transferred sizes ..."
 for b in $BINARIES; do
   host_size=$(stat -c%s "$BIN_DIR/$b")
-  guest_size=$(ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "wc -c < /tmp/$b" | tr -d ' \r')
+  guest_size=$(timeout 60 ssh "${SSH_OPTS[@]}" "root@$QNX_IP" "wc -c < /tmp/$b" | tr -d ' \r')
   echo "$b host=$host_size guest=$guest_size"
   if [ "$host_size" != "$guest_size" ]; then
     echo "TRANSFER SIZE MISMATCH for $b"
@@ -398,6 +398,11 @@ cat monitor2.log
 slay -9 mimforge_machine_controller_qnx 2>/dev/null
 sleep 1
 stop_bounded $MONPID "fault-injection monitor"
+# The monitor may have spawned restart #2 between the slay above
+# and its own exit; clear any late respawn so no stray controller
+# outlives the session.
+slay -9 mimforge_machine_controller_qnx 2>/dev/null
+sleep 1
 echo "=== Standalone controller demo ==="
 ./mimforge_controller_qnx 2.0 > standalone.log 2>&1 &
 CPID=$!

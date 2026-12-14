@@ -321,14 +321,11 @@ static timer_t g_wd_timer;
 
 uint32_t plat_supervision_tick(void) {
     if (g_wd_chid < 0) {
-        /* NONBLOCK channel: the pulse drain below must never block.
-         * Run 13's monitor stopped progressing right after its
-         * first watchdog-expiry log line and never respawned or
-         * answered SIGTERM; a drain that can block on a zero
-         * TimerTimeout is the prime suspect. With a non-blocking
-         * channel MsgReceivePulse returns ETIMEDOUT the moment the
-         * queue is empty, unconditionally. */
-        g_wd_chid = ChannelCreate(_NTO_CHF_NONBLOCK);
+        /* Plain channel: QNX has no non-blocking channel flag
+         * (run 14 proved no such flag exists in SDP 8.0).
+         * The drain below stays non-blocking the documented way:
+         * a zero TimerTimeout before every MsgReceivePulse. */
+        g_wd_chid = ChannelCreate(0);
         if (g_wd_chid < 0) return 0;
         struct sigevent ev;
         SIGEV_PULSE_INIT(&ev, ConnectAttach(0, 0, g_wd_chid, 0, 0),
@@ -351,14 +348,16 @@ uint32_t plat_supervision_tick(void) {
     }
     uint32_t drained = 0;
     struct _pulse pulse;
-    for (;;) {
-        /* Non-blocking drain: the channel is _NTO_CHF_NONBLOCK, so
-         * this returns ETIMEDOUT as soon as the queue is empty and
-         * can never park the monitor loop (run 13). The iteration
-         * cap is belt-and-braces against a pulse flood. */
+    const uint64_t zero_ns = 0;
+    for (int iter = 0; iter < 64; iter++) {
+        /* Non-blocking drain: zero receive timeout makes
+         * MsgReceivePulse return ETIMEDOUT the moment the queue
+         * is empty, so the monitor loop can never park here
+         * (run 13). The iteration cap bounds a pulse flood. */
+        (void)TimerTimeout(CLOCK_REALTIME, _NTO_TIMEOUT_RECEIVE,
+                           NULL, &zero_ns, NULL);
         if (MsgReceivePulse(g_wd_chid, &pulse, sizeof(pulse), NULL) != 0) break;
         if (pulse.code == MF_WATCHDOG_PULSE_CODE) drained++;
-        if (drained >= 64) break;
     }
     return drained;
 }
