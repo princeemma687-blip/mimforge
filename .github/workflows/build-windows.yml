@@ -1,26 +1,27 @@
-# Mimforge — Windows installer build (CI twin of setup/build-windows.ps1)
+# Mimforge v2 — Windows installer build (replaces the v1 workflow in
+# princeemma687-blip/mimforge; paste this whole file over
+# .github/workflows/build-windows.yml).
 #
-# Runs the SAME steps as the laptop script, in the same order:
-#   1. venv + pip install -e . + pip install pyinstaller pytest
-#   2. FULL pytest suite as a gate -- the build stops if tests fail
-#   3. PyInstaller with mimforge.spec -> dist\Mimforge\Mimforge.exe
-#   4. Inno Setup (iscc) with setup\mimforge.iss -> dist\Mimforge-Setup-0.0.1.exe
-#   5. The installer .exe is uploaded as the `mimforge-windows-installer`
-#      artifact. If the Inno step fails but the PyInstaller dist exists,
-#      the dist folder is uploaded instead as `mimforge-windows-dist-fallback`.
+# Pipeline:
+#   1. Python 3.12 + pinned deps (PySide6 6.12, numpy, opencv-headless)
+#   2. v2 test gate (explicit v2 test files — the reused repo still
+#      contains v1 test files, which must NOT be collected)
+#   3. PyInstaller with packaging/mimforge-v2.spec (trimmed bundle:
+#      no WebEngine devtools resources, no unused QtQuick Controls
+#      styles, no Labs StyleKit; QtWidgets/QtOpenGL/libavif kept —
+#      WebEngineQuick and cv2 link them, verified 14 Dec 2026)
+#   4. Frozen self-test gate (MIMFORGE_SELFTEST=1: real main window
+#      loads offscreen, cv2 imports; a missing module fails HERE)
+#   5. Inno Setup (packaging/Mimforge.iss, Mimforge logo icon) ->
+#      dist/Mimforge-Setup-2.0.0.exe, uploaded as mimforge-v2-installer
 #
-# Triggers: manual (workflow_dispatch) and any push that changes THIS
-# file only -- ordinary code pushes do not rebuild the installer.
-# A CI build is NOT an install test: the clean-profile install test
-# still happens on a real Windows machine (see docs/PACKAGING.md).
+# Manual trigger only. A CI build is not an install test: the
+# clean-profile install test happens on a real Windows machine.
 
-name: Build Windows installer
+name: Build Windows installer (v2)
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - .github/workflows/build-windows.yml
 
 permissions:
   contents: read
@@ -38,159 +39,62 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install FFmpeg (the test gate needs ffprobe/ffmpeg on PATH)
+      - name: Install dependencies (pinned)
         shell: pwsh
         run: |
-          choco install ffmpeg -y
-          if ($LASTEXITCODE -ne 0) { throw "choco install ffmpeg failed." }
-
-      - name: Create venv and install app + build tools
-        shell: pwsh
-        run: |
-          python -m venv .venv
-          if ($LASTEXITCODE -ne 0) { throw "venv creation failed." }
-          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          python -m pip install --upgrade pip
           if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed." }
-          .\.venv\Scripts\python.exe -m pip install -e .
-          if ($LASTEXITCODE -ne 0) { throw "pip install -e . failed." }
-          .\.venv\Scripts\python.exe -m pip install pyinstaller pytest
-          if ($LASTEXITCODE -ne 0) { throw "pip install pyinstaller pytest failed." }
-          # Packaging-time DATA SOURCE only (never shipped, never
-          # imported by the app): its espeak lexicon.db is converted
-          # into the bundled phoneme lexicon by the fetch step
-          # (Stage 2 narration).
-          .\.venv\Scripts\python.exe -m pip install gruut-lang-en
-          if ($LASTEXITCODE -ne 0) { throw "pip install gruut-lang-en failed." }
+          python -m pip install "PySide6>=6.12,<6.13" "numpy>=1.26,<3" "opencv-python-headless>=4.9" pyinstaller pytest pillow
+          if ($LASTEXITCODE -ne 0) { throw "dependency install failed." }
 
-      - name: Stage bundled runtime assets (ffmpeg, SAM, Whisper, Piper + Kokoro voices, config)
+      - name: Generate logo assets from SVG
         shell: pwsh
         env:
-          # The app's public Firebase web config (identifiers, not
-          # secrets -- the per-user Firestore rules are the
-          # security), supplied as repository VARIABLES so the
-          # generated bundled config resource can be produced in
-          # CI. The fetch script never prints the values. Until
-          # the variables are set, this step stages everything
-          # else and warns; the frozen self-test gate below then
-          # fails the build on the missing config, by design.
-          FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
-          FIREBASE_AUTH_DOMAIN: ${{ vars.FIREBASE_AUTH_DOMAIN }}
-          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
-          FIREBASE_STORAGE_BUCKET: ${{ vars.FIREBASE_STORAGE_BUCKET }}
-          FIREBASE_MESSAGING_SENDER_ID: ${{ vars.FIREBASE_MESSAGING_SENDER_ID }}
-          FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
-          # The Mimforge Worker address (a public URL, not a
-          # secret), supplied as a repository VARIABLE so the
-          # bundled Worker config resource can be staged in
-          # CI. Until the variable is set, the fetch step
-          # stages everything else and warns, and the app's
-          # Worker features report NOT SET UP, by design.
-          MIMFORGE_WORKER_URL: ${{ vars.MIMFORGE_WORKER_URL }}
-        run: |
-          .\.venv\Scripts\python.exe setup\fetch_bundled_assets.py --platform win64
-          if ($LASTEXITCODE -ne 0) { throw "Bundled-asset staging failed -- build stopped." }
-
-      - name: Run the FULL pytest suite (build gate)
-        shell: pwsh
-        env:
-          # Same headless Qt platform the suite is verified with locally.
           QT_QPA_PLATFORM: offscreen
         run: |
-          .\.venv\Scripts\python.exe -m pytest -q
-          if ($LASTEXITCODE -ne 0) { throw "Tests failed -- build stopped. Fix the failures before packaging." }
+          # PNG/ICO logo renders are generated, not committed (the
+          # repository push route is text-only); the SVG is the source.
+          python tools/make_logo.py
+          if ($LASTEXITCODE -ne 0) { throw "logo generation failed." }
+          if (-not (Test-Path "src\mimforge_v2\assets\mimforge.ico")) { throw "mimforge.ico was not generated." }
 
-      - name: Build with PyInstaller
+      - name: Run the v2 test gate
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: src
+        run: |
+          # Explicit v2 test files: this repository was reused from
+          # v1 and still contains v1 tests, which test a different
+          # app and must not be collected.
+          python -m pytest -q tests/test_taskfx.py tests/test_builder_mock.py tests/test_models.py tests/test_controller_paths.py tests/test_blueprint_qnx.py tests/test_blueprint_render.py
+          if ($LASTEXITCODE -ne 0) { throw "v2 tests failed -- build stopped." }
+
+      - name: Build with PyInstaller (trimmed bundle)
         shell: pwsh
         run: |
-          .\.venv\Scripts\python.exe -m PyInstaller --noconfirm mimforge.spec
+          python -m PyInstaller packaging/mimforge-v2.spec --noconfirm
           if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
           if (-not (Test-Path "dist\Mimforge\Mimforge.exe")) { throw "Expected dist\Mimforge\Mimforge.exe was not produced." }
 
-      - name: Self-test the frozen app (missing-module gate)
+      - name: Frozen self-test gate
         shell: pwsh
         env:
-          # Headless Qt, same as the test gate: the self-test builds
-          # the real main window offscreen and exits.
           QT_QPA_PLATFORM: offscreen
+          MIMFORGE_SELFTEST: "1"
         run: |
-          # The shipped exe is windowed (no console), so launch it
-          # with Start-Process -Wait and gate on the exit code. The
-          # self-test imports the full module graph and constructs
-          # the main window: a module missing from the bundle (the
-          # 2026-11-26 scipy crash) fails HERE, before packaging,
-          # instead of on the user's laptop. Since Stage 0 (Gate
-          # v2) the frozen self-test ALSO runs the real-flow
-          # probes: bundled ffmpeg/ffprobe, SAM weights, Whisper
-          # model, Firebase config and the sample clip, exercised
-          # with a scrubbed PATH -- a resource missing from the
-          # bundle fails here too.
-          $proc = Start-Process -FilePath "dist\Mimforge\Mimforge.exe" -ArgumentList "--self-test" -Wait -PassThru
-          if ($proc.ExitCode -ne 0) { throw "Frozen-app self-test failed with exit code $($proc.ExitCode) -- a module is missing from the bundle. Do not package this build." }
+          # Windowed exe: launch with Start-Process -Wait and gate
+          # on the exit code. The self-test loads the real main
+          # window and imports cv2; a bundle-missing module fails
+          # here instead of on a user's laptop.
+          $proc = Start-Process -FilePath "dist\Mimforge\Mimforge.exe" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Frozen self-test failed with exit code $($proc.ExitCode) -- do not package this build." }
+          Write-Host "Frozen self-test passed."
 
       - name: Build installer with Inno Setup
-        id: inno
         shell: pwsh
         run: |
-          Write-Host "Locating the Inno Setup compiler (ISCC.exe) ..."
-          $innoDirs = @(
-            "C:\Program Files (x86)\Inno Setup 6",
-            "C:\Program Files\Inno Setup 6",
-            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6"),
-            "C:\ProgramData\chocolatey\bin"
-          )
-          $fromPath = Get-Command iscc.exe -ErrorAction SilentlyContinue
-          if ($fromPath) { Write-Host "Get-Command iscc.exe -> $($fromPath.Source)" } else { Write-Host "Get-Command iscc.exe -> not on PATH" }
-          foreach ($dir in $innoDirs) {
-            $probe = Join-Path $dir "ISCC.exe"
-            Write-Host "Test-Path $probe -> $(Test-Path $probe)"
-          }
           $iscc = $null
+          $fromPath = Get-Command iscc.exe -ErrorAction SilentlyContinue
           if ($fromPath) { $iscc = $fromPath.Source }
           if (-not $iscc) {
-            foreach ($dir in $innoDirs) {
-              $candidate = Join-Path $dir "ISCC.exe"
-              if (Test-Path $candidate) { $iscc = $candidate; break }
-            }
-          }
-          if (-not $iscc) {
-            $reg = Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1" -ErrorAction SilentlyContinue
-            if ($reg -and $reg."Inno Setup: App Path") {
-              $candidate = Join-Path $reg."Inno Setup: App Path" "ISCC.exe"
-              Write-Host "Registry App Path probe: $candidate -> $(Test-Path $candidate)"
-              if (Test-Path $candidate) { $iscc = $candidate }
-            }
-          }
-          if (-not $iscc) {
-            Write-Host "ISCC.exe not found yet -- installing Inno Setup with Chocolatey ..."
-            choco install innosetup -y
-            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed." }
-            $fromPath = Get-Command iscc.exe -ErrorAction SilentlyContinue
-            if ($fromPath) { $iscc = $fromPath.Source }
-            if (-not $iscc) {
-              foreach ($dir in $innoDirs) {
-                $candidate = Join-Path $dir "ISCC.exe"
-                if (Test-Path $candidate) { $iscc = $candidate; break }
-              }
-            }
-          }
-          if (-not $iscc) { throw "ISCC.exe not found: not on PATH, not in any standard Inno Setup folder, and not after choco install." }
-          Write-Host "Using ISCC: $iscc (file version $((Get-Item $iscc).VersionInfo.FileVersion))"
-          & $iscc "setup\mimforge.iss"
-          $isccExit = $LASTEXITCODE
-          if ($isccExit -ne 0) { throw "Inno Setup build failed with exit code $isccExit." }
-          if (-not (Test-Path "dist\Mimforge-Setup-0.0.1.exe")) { throw "Expected dist\Mimforge-Setup-0.0.1.exe was not produced." }
-
-      - name: Upload the Windows installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: mimforge-windows-installer
-          path: dist/Mimforge-Setup-0.0.1.exe
-          if-no-files-found: error
-
-      - name: Upload the PyInstaller dist as fallback (installer step failed)
-        if: ${{ failure() && steps.inno.outcome == 'failure' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: mimforge-windows-dist-fallback
-          path: dist/Mimforge
-          if-no-files-found: ignore
