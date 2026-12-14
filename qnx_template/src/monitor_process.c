@@ -19,6 +19,7 @@
  */
 #include "monitor_process.h"
 
+#include <pthread.h>
 #include <signal.h>
 #include <stddef.h>
 
@@ -32,6 +33,32 @@ static volatile sig_atomic_t g_want_stop = 0;
 static void on_stop_signal(int sig) {
     (void)sig;
     g_want_stop = 1;
+}
+
+/* Respawn spawn runs on a dedicated thread (run 15, 14 Dec 2026:
+ * the monitor called plat_spawn_controller() inline in this loop;
+ * the timeout pidin showed the monitor REPLY-blocked inside spawn
+ * while the loading respawned controller was SEND-blocked to the
+ * monitor — a circular wait: the single-threaded monitor could not
+ * receive while spawn had not returned, and neither the respawned
+ * nor the failed line was ever logged. The spawn thread owns only
+ * the plat_spawn_controller() call; all rs_/sm_ state stays on the
+ * monitor loop thread, which keeps receiving (HELLO from the
+ * respawned controller included) while the spawn handshake runs.
+ * The spawn thread also never arms the loop's per-receive
+ * TimerTimeout, so no receive timeout can leak into spawn's
+ * internal receives. */
+/* GCC __atomic builtins, not <stdatomic.h>: the QNX build uses
+ * -std=gnu99, and run 14 showed a header/flag assumption breaking
+ * the qcc build; the builtins are part of the compiler itself. */
+static int g_spawn_state = 0; /* 0 idle, 1 running, 2 ok, 3 failed */
+static uint64_t g_spawn_started_ns = 0;
+
+static void *spawn_thread(void *unused) {
+    (void)unused;
+    int rc = plat_spawn_controller();
+    __atomic_store_n(&g_spawn_state, rc == 0 ? 2 : 3, __ATOMIC_RELEASE);
+    return NULL;
 }
 
 int monitor_process_run(const char *transport_name,
@@ -118,11 +145,50 @@ int monitor_process_run(const char *transport_name,
         if (plat_supervision_tick() > 0)
             sm_check_heartbeat(&sm, now_fn());
         rs_tick(&rs, now_fn());
-        if (rs_restart_due(&rs, now_fn())) {
-            if (plat_spawn_controller() == 0) {
+        /* Collect a finished respawn spawn (state stays loop-owned). */
+        {
+            int st = __atomic_load_n(&g_spawn_state, __ATOMIC_ACQUIRE);
+            if (st == 2) {
+                __atomic_store_n(&g_spawn_state, 0, __ATOMIC_RELEASE);
                 rs_on_restart_spawned(&rs, now_fn());
+            } else if (st == 3) {
+                __atomic_store_n(&g_spawn_state, 0, __ATOMIC_RELEASE);
+                /* A failed spawn consumes restart budget (bounded
+                 * retries with backoff, then latch) instead of
+                 * retrying every loop iteration. */
+                rs_on_restart_spawned(&rs, now_fn());
+                if (rs_on_controller_lost(&rs, now_fn()) ==
+                    RS_ACTION_LATCH) {
+                    sm_latch_stop(&sm, MF_STOP_CONTROLLER_LOST);
+                }
+            } else if (st == 1 &&
+                       now_fn() - __atomic_load_n(&g_spawn_started_ns, __ATOMIC_ACQUIRE) >
+                           30000000000ULL) {
+                /* Evidence, once per 30 s: a spawn handshake still
+                 * blocked (run 15's failure mode) is visible in the
+                 * log instead of silent. The stop stays latched and
+                 * supervision continues meanwhile. */
+                __atomic_store_n(&g_spawn_started_ns, now_fn(), __ATOMIC_RELEASE);
+                plat_log("spawn: respawn spawn() still blocked after "
+                         "30 s; monitor loop continues, stop latched");
+            }
+        }
+        if (rs_restart_due(&rs, now_fn()) &&
+            __atomic_load_n(&g_spawn_state, __ATOMIC_ACQUIRE) == 0) {
+            pthread_t thr;
+            __atomic_store_n(&g_spawn_started_ns, now_fn(), __ATOMIC_RELEASE);
+            __atomic_store_n(&g_spawn_state, 1, __ATOMIC_RELEASE);
+            if (pthread_create(&thr, NULL, spawn_thread, NULL) == 0) {
+                pthread_detach(thr);
             } else {
-                sm_latch_stop(&sm, MF_STOP_CONTROLLER_LOST);
+                __atomic_store_n(&g_spawn_state, 0, __ATOMIC_RELEASE);
+                plat_log("spawn: cannot create respawn thread; "
+                         "consuming restart budget");
+                rs_on_restart_spawned(&rs, now_fn());
+                if (rs_on_controller_lost(&rs, now_fn()) ==
+                    RS_ACTION_LATCH) {
+                    sm_latch_stop(&sm, MF_STOP_CONTROLLER_LOST);
+                }
             }
         }
     }

@@ -325,18 +325,38 @@ cd /tmp
 DEV="${MIMFORGE_DEV:-/dev/mimforge}"
 chmod +x mimforge_controller_qnx mimforge_safety_monitor_qnx mimforge_machine_controller_qnx
 # Bounded process stop (run 13: an unbounded kill/wait on the
-# fault-injection monitor never returned). TERM first, SIGKILL after
-# a 10 s grace via a watchdog subshell, so wait always returns.
+# fault-injection monitor never returned; run 15: the monitor was
+# REPLY-blocked inside spawn with a loading child SEND-blocked to
+# it, and wait never returned even after SIGKILL grace, burning
+# the 900 s session timeout). TERM first, SIGKILL after a 10 s
+# grace, then poll for exit for at most 30 s; if the process
+# still has not exited, log it and proceed — teardown of one
+# process must never burn the whole session. Polling uses
+# kill -0 plus a pidin zombie/dead check (a zombie still answers
+# kill -0, but wait on a zombie returns instantly, so the final
+# wait is only taken once the process is zombie or gone).
 stop_bounded() {
   _pid="$1"
   _name="$2"
   kill "$_pid" 2>/dev/null
   ( sleep 10; kill -9 "$_pid" 2>/dev/null ) &
   _wpid=$!
-  wait "$_pid" 2>/dev/null
-  _rc=$?
+  _exited=0
+  _i=0
+  while [ $_i -lt 30 ]; do
+    if ! kill -0 "$_pid" 2>/dev/null; then _exited=1; break; fi
+    if pidin -p "$_pid" 2>/dev/null | grep -qiE "zombie|dead"; then _exited=1; break; fi
+    sleep 1
+    _i=$((_i + 1))
+  done
   kill "$_wpid" 2>/dev/null
-  echo "$_name stopped (wait rc $_rc)"
+  if [ "$_exited" -eq 1 ]; then
+    wait "$_pid" 2>/dev/null
+    echo "$_name stopped (wait rc $?)"
+  else
+    echo "WARNING: $_name (pid $_pid) did not exit within 30 s of TERM/SIGKILL; proceeding without wait (run-15 teardown bound)"
+    pidin -p "$_pid" 2>/dev/null || pidin 2>/dev/null | grep -E " $_pid |mimforge|Loading" || true
+  fi
 }
 echo "=== Normal two-process session ==="
 ./mimforge_safety_monitor_qnx > monitor.log 2>&1 &
