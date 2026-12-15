@@ -1,0 +1,1190 @@
+{
+ "title": "Sweeping Robot Test",
+ "video_path": "/home/hatch/workspace/mimforge-audit/v2-proof/random-run1/sweeping-task.webm",
+ "video_sha256": "32e57c42b0c39b1bbf23cb1ddda5a132aff49c1d190b43e282661561a820034f",
+ "task_name": "Sweeping a yard",
+ "task_summary": "Person grasps broom and repeatedly sweeps dirt ground while moving across the yard",
+ "apparatus": [
+  "broom"
+ ],
+ "steps": [
+  {
+   "title": "Grasp the broom",
+   "detail": "Machine must grasp the straw broom handle in one hand",
+   "cause_effect": "broom is held",
+   "action": "grasp",
+   "start_s": 0.0,
+   "end_s": 3.2,
+   "confidence": 0.9,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "9508bf07cdb2"
+  },
+  {
+   "title": "Sweep the ground",
+   "detail": "Machine must move the broom back and forth over the dirt surface",
+   "cause_effect": "dust rises and debris shifts",
+   "action": "oscillate",
+   "start_s": 3.2,
+   "end_s": 6.4,
+   "confidence": 0.9,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "d30da7dd8db1"
+  },
+  {
+   "title": "Move across the workspace",
+   "detail": "Machine must step forward across the yard while continuing to hold the broom",
+   "cause_effect": "position in yard changes",
+   "action": "translate",
+   "start_s": 6.4,
+   "end_s": 9.7,
+   "confidence": 0.9,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "4d2ecc5ec7cd"
+  },
+  {
+   "title": "Continue sweeping",
+   "detail": "Machine must resume repeated sweeping strokes on new area of ground",
+   "cause_effect": "dust rises and ground surface becomes clean",
+   "action": "oscillate",
+   "start_s": 9.7,
+   "end_s": 12.9,
+   "confidence": 0.9,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "22a634b67e07"
+  }
+ ],
+ "cannot_identify": "",
+ "design": {
+  "analysis": {
+   "apparatus": [
+    {
+     "name": "broom",
+     "quantity": 1,
+     "notes": "hand-held straw broom"
+    }
+   ],
+   "materials": [
+    {
+     "name": "dirt ground",
+     "notes": "outdoor earthen yard being swept"
+    }
+   ],
+   "hazards": [],
+   "actions": [
+    {
+     "t_seconds": 0.53,
+     "label": "grasp"
+    },
+    {
+     "t_seconds": 1.6,
+     "label": "oscillate"
+    },
+    {
+     "t_seconds": 5.87,
+     "label": "oscillate"
+    },
+    {
+     "t_seconds": 6.97,
+     "label": "translate"
+    },
+    {
+     "t_seconds": 8.03,
+     "label": "oscillate"
+    },
+    {
+     "t_seconds": 11.23,
+     "label": "oscillate"
+    }
+   ],
+   "sequence": "Person grasps broom and repeatedly sweeps dirt ground while moving across the yard",
+   "quantities": {},
+   "confidence": {
+    "apparatus": 0.95,
+    "materials": 0.9,
+    "actions": 0.85,
+    "overall": 0.9
+   },
+   "practical_title": "Sweeping a yard",
+   "subject": "",
+   "procedure_steps": [
+    {
+     "title": "Grasp the broom",
+     "detail": "Machine must grasp the straw broom handle in one hand",
+     "action": "grasp",
+     "effect": "broom is held"
+    },
+    {
+     "title": "Sweep the ground",
+     "detail": "Machine must move the broom back and forth over the dirt surface",
+     "action": "oscillate",
+     "effect": "dust rises and debris shifts"
+    },
+    {
+     "title": "Move across the workspace",
+     "detail": "Machine must step forward across the yard while continuing to hold the broom",
+     "action": "translate",
+     "effect": "position in yard changes"
+    },
+    {
+     "title": "Continue sweeping",
+     "detail": "Machine must resume repeated sweeping strokes on new area of ground",
+     "action": "oscillate",
+     "effect": "dust rises and ground surface becomes clean"
+    }
+   ],
+   "measured_quantities": [],
+   "variation_axes": [],
+   "readings": [],
+   "readability": {
+    "readable": true,
+    "reasons": [
+     "task is not a school science practical but a visible yard-sweeping procedure"
+    ]
+   },
+   "meta": {
+    "dropped": {
+     "apparatus": 0,
+     "materials": 0,
+     "hazards": 0,
+     "actions": 0,
+     "procedure_steps": 0,
+     "measured_quantities": 0,
+     "variation_axes": 0,
+     "readings": 0
+    }
+   }
+  },
+  "design": {
+   "modules": [
+    "foot_left",
+    "foot_right",
+    "upright_left",
+    "upright_right",
+    "carriage",
+    "pivot",
+    "length_adjust",
+    "sensor_bracket",
+    "controller",
+    "emergency_stop"
+   ],
+   "end_effector": "two_prong_gripper",
+   "dimensions_mm": {
+    "bench_w": 600,
+    "bench_d": 500,
+    "arm_reach": 380
+   },
+   "script_steps": [
+    {
+     "title": "Grasp the broom",
+     "action": "grasp",
+     "detail": "grasp broom handle"
+    },
+    {
+     "title": "Sweep the ground",
+     "action": "oscillate",
+     "detail": "sweep back forth"
+    },
+    {
+     "title": "Move across the workspace",
+     "action": "translate",
+     "detail": "roll to new patch"
+    },
+    {
+     "title": "Continue sweeping",
+     "action": "oscillate",
+     "detail": "sweep new area"
+    }
+   ],
+   "notes": [
+    "brush holds straw broom",
+    "mobile base repositions"
+   ],
+   "robot": {
+    "name": "yard_sweeper",
+    "summary": "mobile broom sweeping yard patches",
+    "station": {
+     "bench_mm": {
+      "w": 600,
+      "d": 500,
+      "h": 40
+     },
+     "objects": [
+      {
+       "name": "dirt_patch_a",
+       "kind": "generic",
+       "position_mm": [
+        -100,
+        5,
+        80
+       ],
+       "size_mm": [
+        220,
+        10,
+        180
+       ],
+       "color": "#8a6b4a"
+      },
+      {
+       "name": "dirt_patch_b",
+       "kind": "generic",
+       "position_mm": [
+        110,
+        5,
+        60
+       ],
+       "size_mm": [
+        220,
+        10,
+        180
+       ],
+       "color": "#7d6244"
+      },
+      {
+       "name": "broom",
+       "kind": "generic",
+       "position_mm": [
+        -100,
+        40,
+        80
+       ],
+       "size_mm": [
+        30,
+        120,
+        30
+       ],
+       "color": "#c9a86a"
+      },
+      {
+       "name": "dust_pile",
+       "kind": "tray",
+       "position_mm": [
+        0,
+        10,
+        140
+       ],
+       "size_mm": [
+        100,
+        15,
+        60
+       ],
+       "color": "#a08055"
+      }
+     ]
+    },
+    "arm": {
+     "base_position_mm": [
+      0,
+      0,
+      -120
+     ],
+     "link_lengths_mm": [
+      200,
+      180,
+      120
+     ],
+     "joint_limits_deg": {
+      "base_yaw": [
+       -180,
+       180
+      ],
+      "shoulder": [
+       -30,
+       60
+      ],
+      "elbow": [
+       -120,
+       0
+      ],
+      "wrist": [
+       -90,
+       90
+      ]
+     }
+    },
+    "end_effector_spec": {
+     "type": "brush",
+     "description": "clamp holding straw broom"
+    },
+    "parts": [
+     {
+      "name": "mobile_base",
+      "primitive": "box",
+      "size_mm": [
+       300,
+       60,
+       300
+      ],
+      "attach": "base",
+      "color": "#333333",
+      "material": "steel",
+      "mass_g": 4200
+     },
+     {
+      "name": "pedestal",
+      "primitive": "cylinder",
+      "size_mm": [
+       80,
+       120,
+       80
+      ],
+      "attach": "base",
+      "color": "#555555",
+      "material": "steel",
+      "mass_g": 1800
+     },
+     {
+      "name": "link1_arm",
+      "primitive": "box",
+      "size_mm": [
+       60,
+       200,
+       60
+      ],
+      "attach": "link1",
+      "color": "#ff8800",
+      "material": "aluminum",
+      "mass_g": 900
+     },
+     {
+      "name": "shoulder_joint",
+      "primitive": "cylinder",
+      "size_mm": [
+       70,
+       60,
+       70
+      ],
+      "attach": "link1",
+      "color": "#222222",
+      "material": "steel",
+      "mass_g": 600
+     },
+     {
+      "name": "link2_arm",
+      "primitive": "box",
+      "size_mm": [
+       50,
+       180,
+       50
+      ],
+      "attach": "link2",
+      "color": "#ff8800",
+      "material": "aluminum",
+      "mass_g": 750
+     },
+     {
+      "name": "elbow_joint",
+      "primitive": "cylinder",
+      "size_mm": [
+       60,
+       50,
+       60
+      ],
+      "attach": "link2",
+      "color": "#222222",
+      "material": "steel",
+      "mass_g": 450
+     },
+     {
+      "name": "link3_wrist",
+      "primitive": "box",
+      "size_mm": [
+       40,
+       120,
+       40
+      ],
+      "attach": "link3",
+      "color": "#ffcc33",
+      "material": "aluminum",
+      "mass_g": 400
+     },
+     {
+      "name": "gripper_clamp",
+      "primitive": "box",
+      "size_mm": [
+       60,
+       40,
+       50
+      ],
+      "attach": "effector",
+      "color": "#111111",
+      "material": "plastic",
+      "mass_g": 300
+     },
+     {
+      "name": "broom_head",
+      "primitive": "box",
+      "size_mm": [
+       120,
+       30,
+       40
+      ],
+      "attach": "effector",
+      "color": "#d9b96a",
+      "material": "straw",
+      "mass_g": 500
+     },
+     {
+      "name": "yard_frame",
+      "primitive": "box",
+      "size_mm": [
+       600,
+       40,
+       500
+      ],
+      "attach": "base",
+      "color": "#6b4f35",
+      "material": "wood",
+      "mass_g": 5000
+     }
+    ],
+    "motions": [
+     {
+      "step_title": "Grasp the broom",
+      "duration_s": 2,
+      "cause_effect": "grip closes->broom held",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 40,
+        "shoulder": 35,
+        "elbow": -70,
+        "wrist": -10,
+        "gripper": 0,
+        "note": "reach above broom"
+       },
+       {
+        "t": 0.6,
+        "base_yaw": 63.4,
+        "shoulder": 15,
+        "elbow": -65,
+        "wrist": -15,
+        "gripper": 0,
+        "note": "lower to broom"
+       },
+       {
+        "t": 1,
+        "base_yaw": 63.4,
+        "shoulder": 12,
+        "elbow": -62,
+        "wrist": -12,
+        "gripper": 1,
+        "note": "grasp broom handle"
+       }
+      ]
+     },
+     {
+      "step_title": "Sweep the ground",
+      "duration_s": 4,
+      "cause_effect": "oscillation->dust rises debris shifts",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 50,
+        "shoulder": -5,
+        "elbow": -55,
+        "wrist": -20,
+        "gripper": 1,
+        "note": "broom to left of patch A"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 71,
+        "shoulder": -8,
+        "elbow": -52,
+        "wrist": -18,
+        "gripper": 1,
+        "note": "sweep right across dirt"
+       },
+       {
+        "t": 1,
+        "base_yaw": 52,
+        "shoulder": -6,
+        "elbow": -54,
+        "wrist": -20,
+        "gripper": 1,
+        "note": "return stroke patch A"
+       }
+      ]
+     },
+     {
+      "step_title": "Move across the workspace",
+      "duration_s": 3,
+      "cause_effect": "base rolls->position changes",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 63.4,
+        "shoulder": 20,
+        "elbow": -60,
+        "wrist": 0,
+        "gripper": 1,
+        "note": "lift broom from patch A"
+       },
+       {
+        "t": 1,
+        "base_yaw": 119,
+        "shoulder": 18,
+        "elbow": -58,
+        "wrist": 0,
+        "gripper": 1,
+        "note": "reposition to patch B"
+       }
+      ]
+     },
+     {
+      "step_title": "Continue sweeping",
+      "duration_s": 4,
+      "cause_effect": "oscillation->ground clean",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 108,
+        "shoulder": -5,
+        "elbow": -55,
+        "wrist": -20,
+        "gripper": 1,
+        "note": "broom to left of patch B"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 128,
+        "shoulder": -8,
+        "elbow": -52,
+        "wrist": -18,
+        "gripper": 1,
+        "note": "sweep right across dirt"
+       },
+       {
+        "t": 1,
+        "base_yaw": 110,
+        "shoulder": -6,
+        "elbow": -54,
+        "wrist": -20,
+        "gripper": 1,
+        "note": "return stroke patch B"
+       }
+      ]
+     }
+    ],
+    "safety": {
+     "max_tool_speed_mm_s": 200,
+     "workspace_mm": [
+      600,
+      400,
+      500
+     ],
+     "estop": "red button on controller",
+     "limits": [
+      "yaw -180 to 180",
+      "speed limited 200mm/s"
+     ]
+    }
+   },
+   "meta": {
+    "dropped_steps": 0,
+    "dropped_modules": 0,
+    "robot_present": true
+   }
+  }
+ },
+ "robot": {
+  "name": "yard_sweeper",
+  "summary": "mobile broom sweeping yard patches",
+  "bench_mm": {
+   "w": 600.0,
+   "d": 500.0,
+   "h": 40.0
+  },
+  "objects": [
+   {
+    "name": "dirt_patch_a",
+    "kind": "generic",
+    "position_mm": [
+     -100.0,
+     5.0,
+     80.0
+    ],
+    "size_mm": [
+     220.0,
+     10.0,
+     180.0
+    ],
+    "color": "#8a6b4a"
+   },
+   {
+    "name": "dirt_patch_b",
+    "kind": "generic",
+    "position_mm": [
+     110.0,
+     5.0,
+     60.0
+    ],
+    "size_mm": [
+     220.0,
+     10.0,
+     180.0
+    ],
+    "color": "#7d6244"
+   },
+   {
+    "name": "broom",
+    "kind": "generic",
+    "position_mm": [
+     -100.0,
+     40.0,
+     80.0
+    ],
+    "size_mm": [
+     30.0,
+     120.0,
+     30.0
+    ],
+    "color": "#c9a86a"
+   }
+  ],
+  "base_position_mm": [
+   0.0,
+   0.0,
+   -120.0
+  ],
+  "link_lengths_mm": [
+   200.0,
+   180.0,
+   120.0
+  ],
+  "joint_limits_deg": {
+   "base_yaw": [
+    -180.0,
+    180.0
+   ],
+   "shoulder": [
+    -30.0,
+    60.0
+   ],
+   "elbow": [
+    -120.0,
+    0.0
+   ],
+   "wrist": [
+    -90.0,
+    90.0
+   ]
+  },
+  "effector_type": "brush",
+  "effector_description": "clamp holding straw broom",
+  "parts": [
+   {
+    "name": "mobile_base",
+    "primitive": "box",
+    "size_mm": [
+     300.0,
+     60.0,
+     300.0
+    ],
+    "attach": "base",
+    "color": "#333333",
+    "material": "steel",
+    "mass_g": 4200.0
+   },
+   {
+    "name": "pedestal",
+    "primitive": "cylinder",
+    "size_mm": [
+     80.0,
+     120.0,
+     80.0
+    ],
+    "attach": "base",
+    "color": "#555555",
+    "material": "steel",
+    "mass_g": 1800.0
+   },
+   {
+    "name": "link1_arm",
+    "primitive": "box",
+    "size_mm": [
+     60.0,
+     200.0,
+     60.0
+    ],
+    "attach": "link1",
+    "color": "#ff8800",
+    "material": "aluminum",
+    "mass_g": 900.0
+   },
+   {
+    "name": "shoulder_joint",
+    "primitive": "cylinder",
+    "size_mm": [
+     70.0,
+     60.0,
+     70.0
+    ],
+    "attach": "link1",
+    "color": "#222222",
+    "material": "steel",
+    "mass_g": 600.0
+   },
+   {
+    "name": "link2_arm",
+    "primitive": "box",
+    "size_mm": [
+     50.0,
+     180.0,
+     50.0
+    ],
+    "attach": "link2",
+    "color": "#ff8800",
+    "material": "aluminum",
+    "mass_g": 750.0
+   },
+   {
+    "name": "elbow_joint",
+    "primitive": "cylinder",
+    "size_mm": [
+     60.0,
+     50.0,
+     60.0
+    ],
+    "attach": "link2",
+    "color": "#222222",
+    "material": "steel",
+    "mass_g": 450.0
+   },
+   {
+    "name": "link3_wrist",
+    "primitive": "box",
+    "size_mm": [
+     40.0,
+     120.0,
+     40.0
+    ],
+    "attach": "link3",
+    "color": "#ffcc33",
+    "material": "aluminum",
+    "mass_g": 400.0
+   },
+   {
+    "name": "gripper_clamp",
+    "primitive": "box",
+    "size_mm": [
+     60.0,
+     40.0,
+     50.0
+    ],
+    "attach": "effector",
+    "color": "#111111",
+    "material": "plastic",
+    "mass_g": 300.0
+   },
+   {
+    "name": "broom_head",
+    "primitive": "box",
+    "size_mm": [
+     120.0,
+     30.0,
+     40.0
+    ],
+    "attach": "effector",
+    "color": "#d9b96a",
+    "material": "straw",
+    "mass_g": 500.0
+   },
+   {
+    "name": "yard_frame",
+    "primitive": "box",
+    "size_mm": [
+     600.0,
+     40.0,
+     500.0
+    ],
+    "attach": "base",
+    "color": "#6b4f35",
+    "material": "wood",
+    "mass_g": 5000.0
+   },
+   {
+    "name": "mobile base",
+    "primitive": "box",
+    "size_mm": [
+     320,
+     70,
+     320
+    ],
+    "attach": "base",
+    "color": "#5a646e",
+    "material": "aluminium + DC gear motors",
+    "mass_g": 2400
+   }
+  ],
+  "motions": [
+   {
+    "step_title": "Grasp the broom",
+    "duration_s": 2.0,
+    "cause_effect": "broom is held",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -90.60649798109239,
+      "wrist": -70.6472133670376,
+      "gripper": 0,
+      "note": "reach above broom"
+     },
+     {
+      "t": 0.6,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -105.05934799310275,
+      "wrist": -52.344592283901804,
+      "gripper": 0,
+      "note": "lower to broom"
+     },
+     {
+      "t": 1,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -96.21810981205779,
+      "wrist": -64.28293937694133,
+      "gripper": 1,
+      "note": "grasp broom handle"
+     }
+    ]
+   },
+   {
+    "step_title": "Sweep the ground",
+    "duration_s": 4.0,
+    "cause_effect": "dust rises and debris shifts",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -90.60649798109239,
+      "wrist": -70.6472133670376,
+      "gripper": 1,
+      "note": "broom to left of patch A"
+     },
+     {
+      "t": 0.35,
+      "base_yaw": 51.2743345570818,
+      "shoulder": 60.0,
+      "elbow": -88.29123847066917,
+      "wrist": -56.1035921758198,
+      "gripper": 1.0,
+      "note": "sweep stroke \u2014 brush contacts dirt_patch_a"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -105.05934799310275,
+      "wrist": -52.344592283901804,
+      "gripper": 1,
+      "note": "sweep right across dirt"
+     },
+     {
+      "t": 0.55,
+      "base_yaw": 80.93349726018383,
+      "shoulder": 60.0,
+      "elbow": -114.9740658813378,
+      "wrist": -51.76996761652879,
+      "gripper": 1.0,
+      "note": "sweep stroke \u2014 brush contacts dirt_patch_a"
+     },
+     {
+      "t": 0.75,
+      "base_yaw": 60.52411099675425,
+      "shoulder": 60.0,
+      "elbow": -91.13669283167918,
+      "wrist": -55.298463887739985,
+      "gripper": 1.0,
+      "note": "sweep stroke \u2014 brush contacts dirt_patch_a"
+     },
+     {
+      "t": 1,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -96.21810981205779,
+      "wrist": -64.28293937694133,
+      "gripper": 1,
+      "note": "return stroke patch A"
+     }
+    ]
+   },
+   {
+    "step_title": "Move across the workspace",
+    "duration_s": 3.0,
+    "cause_effect": "position in yard changes",
+    "keyframes": [
+     {
+      "t": 0.0,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -71.57899744494512,
+      "wrist": -63.04932871173896,
+      "gripper": 1.0,
+      "note": "lift tool clear of the surface"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -91.57899744494512,
+      "wrist": -63.04932871173896,
+      "gripper": 1.0,
+      "note": "base repositioning to the next patch"
+     },
+     {
+      "t": 1.0,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -76.57899744494512,
+      "wrist": -63.04932871173896,
+      "gripper": 1.0,
+      "note": "arrived at fresh patch"
+     }
+    ]
+   },
+   {
+    "step_title": "Continue sweeping",
+    "duration_s": 4.0,
+    "cause_effect": "dust rises and ground surface becomes clean",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -90.60649798109239,
+      "wrist": -70.6472133670376,
+      "gripper": 1,
+      "note": "broom to left of patch B"
+     },
+     {
+      "t": 0.35,
+      "base_yaw": 51.2743345570818,
+      "shoulder": 60.0,
+      "elbow": -88.29123847066917,
+      "wrist": -56.1035921758198,
+      "gripper": 1.0,
+      "note": "sweep stroke \u2014 brush contacts dirt_patch_a"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -105.05934799310275,
+      "wrist": -52.344592283901804,
+      "gripper": 1,
+      "note": "sweep right across dirt"
+     },
+     {
+      "t": 0.55,
+      "base_yaw": 80.93349726018383,
+      "shoulder": 60.0,
+      "elbow": -114.9740658813378,
+      "wrist": -51.76996761652879,
+      "gripper": 1.0,
+      "note": "sweep stroke \u2014 brush contacts dirt_patch_a"
+     },
+     {
+      "t": 0.75,
+      "base_yaw": 60.52411099675425,
+      "shoulder": 60.0,
+      "elbow": -91.13669283167918,
+      "wrist": -55.298463887739985,
+      "gripper": 1.0,
+      "note": "sweep stroke \u2014 brush contacts dirt_patch_a"
+     },
+     {
+      "t": 1,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 60.0,
+      "elbow": -96.21810981205779,
+      "wrist": -64.28293937694133,
+      "gripper": 1,
+      "note": "return stroke patch B"
+     }
+    ]
+   }
+  ],
+  "safety": {
+   "max_tool_speed_mm_s": 200.0,
+   "workspace_mm": [
+    600.0,
+    400.0,
+    500.0
+   ],
+   "estop": "red button on controller",
+   "limits": [
+    "yaw -180 to 180",
+    "speed limited 200mm/s"
+   ]
+  },
+  "source": "muse",
+  "mobile_base": {
+   "type": "wheeled mobile base",
+   "travel_mm": 260,
+   "patches": 3,
+   "source": "app-added from translate evidence in the analysis"
+  }
+ },
+ "rating": 8.7,
+ "rating_notes": [
+  "design station includes dust_pile tray not evidenced in structured materials or frames"
+ ],
+ "blueprint_html": "",
+ "exports": {
+  "render": {
+   "method": "qtquick3d",
+   "gif": "action.gif",
+   "gif_bytes": 532807,
+   "frames": 30,
+   "note": "Rendered by Mimforge's QtQuick3D simulation (the same scene and motion path as the in-app 3D view) from this project's robot spec.",
+   "total_duration_s": 13.0,
+   "stills": [
+    {
+     "title": "Grasp the broom",
+     "cause_effect": "broom is held",
+     "t": 0.76,
+     "step_index": 0,
+     "moment": 1,
+     "caption": "Grasp the broom",
+     "file": "still-00.jpg",
+     "bytes": 26004
+    },
+    {
+     "title": "Grasp the broom",
+     "cause_effect": "broom is held",
+     "t": 1.16,
+     "step_index": 0,
+     "moment": 2,
+     "caption": "Grasp the broom",
+     "file": "still-01.jpg",
+     "bytes": 25992
+    },
+    {
+     "title": "Grasp the broom",
+     "cause_effect": "broom is held",
+     "t": 1.52,
+     "step_index": 0,
+     "moment": 3,
+     "caption": "Grasp the broom",
+     "file": "still-02.jpg",
+     "bytes": 26023
+    },
+    {
+     "title": "Sweep the ground",
+     "cause_effect": "dust rises and debris shifts",
+     "t": 3.52,
+     "step_index": 1,
+     "moment": 1,
+     "caption": "Sweeping the dirt patch a \u2014 dust and debris moving across the surface",
+     "file": "still-03.jpg",
+     "bytes": 29140
+    },
+    {
+     "title": "Sweep the ground",
+     "cause_effect": "dust rises and debris shifts",
+     "t": 4.32,
+     "step_index": 1,
+     "moment": 2,
+     "caption": "Sweeping the dirt patch a \u2014 dust and debris moving across the surface",
+     "file": "still-04.jpg",
+     "bytes": 28877
+    },
+    {
+     "title": "Sweep the ground",
+     "cause_effect": "dust rises and debris shifts",
+     "t": 5.04,
+     "step_index": 1,
+     "moment": 3,
+     "caption": "Sweeping the dirt patch a \u2014 dust and debris moving across the surface",
+     "file": "still-05.jpg",
+     "bytes": 28879
+    },
+    {
+     "title": "Move across the workspace",
+     "cause_effect": "position in yard changes",
+     "t": 7.14,
+     "step_index": 2,
+     "moment": 1,
+     "caption": "Moving to the next patch \u2014 base repositioning",
+     "file": "still-06.jpg",
+     "bytes": 28258
+    },
+    {
+     "title": "Move across the workspace",
+     "cause_effect": "position in yard changes",
+     "t": 7.74,
+     "step_index": 2,
+     "moment": 2,
+     "caption": "Moving to the next patch \u2014 base repositioning",
+     "file": "still-07.jpg",
+     "bytes": 28243
+    },
+    {
+     "title": "Move across the workspace",
+     "cause_effect": "position in yard changes",
+     "t": 8.28,
+     "step_index": 2,
+     "moment": 3,
+     "caption": "Moving to the next patch \u2014 base repositioning",
+     "file": "still-08.jpg",
+     "bytes": 28793
+    },
+    {
+     "title": "Continue sweeping",
+     "cause_effect": "dust rises and ground surface becomes clean",
+     "t": 10.52,
+     "step_index": 3,
+     "moment": 1,
+     "caption": "Sweeping the dirt patch a \u2014 dust and debris moving across the surface",
+     "file": "still-09.jpg",
+     "bytes": 29431
+    },
+    {
+     "title": "Continue sweeping",
+     "cause_effect": "dust rises and ground surface becomes clean",
+     "t": 11.32,
+     "step_index": 3,
+     "moment": 2,
+     "caption": "Sweeping the dirt patch a \u2014 dust and debris moving across the surface",
+     "file": "still-10.jpg",
+     "bytes": 29082
+    },
+    {
+     "title": "Continue sweeping",
+     "cause_effect": "dust rises and ground surface becomes clean",
+     "t": 12.04,
+     "step_index": 3,
+     "moment": 3,
+     "caption": "Sweeping the dirt patch a \u2014 dust and debris moving across the surface",
+     "file": "still-11.jpg",
+     "bytes": 29575
+    }
+   ]
+  },
+  "blueprint": "/home/hatch/workspace/mimforge-audit/v2-proof/random-run2/exports/blueprint.html",
+  "qnx_package": "/home/hatch/workspace/mimforge-audit/v2-proof/random-run2/exports/qnx-package",
+  "qnx_host_check": {
+   "ok": true,
+   "stage": "run",
+   "output": "robot_task: steps=4 keyframes=18 validate=0\nROBOT_TASK OK"
+  },
+  "source_video": "sweeping-task.webm",
+  "source_run": "random-run2"
+ },
+ "id": "853db7cd0b22",
+ "created_at": 1797237519.3642375,
+ "updated_at": 1797237651.3809767
+}

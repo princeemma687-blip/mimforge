@@ -1,0 +1,82 @@
+{
+ "version": 1,
+ "practicals": [
+  {
+   "slug": "dishwashing",
+   "title": "Dishwashing Robot Test",
+   "task": "Washing dishes",
+   "robot": "Dishwash Mimforge",
+   "rating": 8.05,
+   "source_run": "dishwashing-run7",
+   "source_video": "dishwashing-task.mp4",
+   "run_id": "20261214-083539",
+   "bytes": 1729782
+  },
+  {
+   "slug": "yard-sweeping",
+   "title": "Sweeping Robot Test",
+   "task": "Sweeping a yard",
+   "robot": "yard_sweeper",
+   "rating": 8.7,
+   "source_run": "random-run2",
+   "source_video": "sweeping-task.webm",
+   "run_id": "20261214-083837",
+   "bytes": 1965670
+  },
+  {
+   "slug": "chai-pouring",
+   "title": "Chai Pouring Practical",
+   "task": "Making pulled milk tea",
+   "robot": "TehTarik Puller",
+   "rating": 7.45,
+   "source_run": "chai-lib1",
+   "source_video": "chai-pouring-task.mp4",
+   "run_id": "20261215-000410",
+   "bytes": 2092941
+  },
+  {
+   "slug": "ironing",
+   "title": "Ironing Practical",
+   "task": "Ironing a dress",
+   "robot": "dress_iron_bot",
+   "rating": 7.8,
+   "source_run": "ironing-lib1",
+   "source_video": "ironing-task.mp4",
+   "run_id": "20261214-235731",
+   "bytes": 2104351
+  },
+  {
+   "slug": "football-juggling",
+   "title": "Football Juggling Practical",
+   "task": "Football passing drill",
+   "robot": "Pass Drill Bot",
+   "rating": 7.0,
+   "source_run": "football-lib1",
+   "source_video": "football-task.mp4",
+   "run_id": "20261215-000606",
+   "bytes": 1731056
+  },
+  {
+   "slug": "hammering-a-nail",
+   "title": "Hammering a Nail Practical",
+   "task": "Hammering a nail into wood",
+   "robot": "NailHammer Bot",
+   "rating": 8.3,
+   "source_run": "hammer-lib1",
+   "source_video": "hammer-uhd.mp4",
+   "run_id": "20261215-000010",
+   "bytes": 1897880
+  },
+  {
+   "slug": "ballistic-pendulum",
+   "title": "Ballistic Pendulum Practical",
+   "task": "Ballistisches Pendel",
+   "robot": "Pendel Bot",
+   "rating": 7.55,
+   "source_run": "pendulum-lib1",
+   "source_video": "ballistic-pendulum.mp4",
+   "run_id": "20261215-000153",
+   "bytes": 1574107
+  }
+ ]
+}

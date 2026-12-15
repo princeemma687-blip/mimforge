@@ -1,0 +1,80 @@
+{
+ "run_id": "20261214-083837",
+ "video": "/home/hatch/workspace/mimforge-audit/v2-proof/random-run1/sweeping-task.webm",
+ "video_sha256": "32e57c42b0c39b1bbf23cb1ddda5a132aff49c1d190b43e282661561a820034f",
+ "project_id": "853db7cd0b22",
+ "project_title": "Sweeping Robot Test",
+ "task_name": "Sweeping a yard",
+ "steps": [
+  {
+   "title": "Grasp the broom",
+   "effect": "broom is held",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Sweep the ground",
+   "effect": "dust rises and debris shifts",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Move across the workspace",
+   "effect": "position in yard changes",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Continue sweeping",
+   "effect": "dust rises and ground surface becomes clean",
+   "label": "recovered from video"
+  }
+ ],
+ "robot_name": "yard_sweeper",
+ "robot_source": "muse",
+ "rating": 8.7,
+ "rating_notes": [
+  "design station includes dust_pile tray not evidenced in structured materials or frames"
+ ],
+ "fitted_candidates": [],
+ "qnx_host_check": {
+  "ok": true,
+  "stage": "run",
+  "output": "robot_task: steps=4 keyframes=18 validate=0\nROBOT_TASK OK"
+ },
+ "timings_s": {
+  "analyse_s": 56.9,
+  "build_s": 74.2,
+  "export_s": 0.9
+ },
+ "total_s": 133.6,
+ "station_calls": [
+  {
+   "ts": "2026-12-14T08:39:36+0000",
+   "event": "station_call",
+   "route": "/ai/analyse-video",
+   "status": 200,
+   "latency_s": 7.09,
+   "request": "frames=12 duration_s=12.87",
+   "response_sha256_16": "38f609ebbbffe1dd",
+   "response_excerpt": "{\"apparatus\": [{\"name\": \"broom\", \"quantity\": 1, \"notes\": \"hand-held straw broom\"}], \"materials\": [{\"name\": \"dirt ground\", \"notes\": \"outdoor earthen yard being swept\"}], \"hazards\": [], \"actions\": [{\"t_seconds\": 0.53, \"label\": \"grasp\"}, {\"t_seconds\": 1.6, \"label\": \"oscillate\"}, {\"t_seconds\": 5.87, \"label\": \"oscillate\"}, {\"t_seconds\": 6.97, \"label\": \"translate\"}, {\"t_seconds\": 8.03, \"label\": \"oscilla"
+  },
+  {
+   "ts": "2026-12-14T08:39:55+0000",
+   "event": "station_call",
+   "route": "/ai/design",
+   "status": 200,
+   "latency_s": 19.31,
+   "request": "steps=4",
+   "response_sha256_16": "f0cbf3bd0924ea45",
+   "response_excerpt": "{\"modules\": [\"foot_left\", \"foot_right\", \"upright_left\", \"upright_right\", \"carriage\", \"pivot\", \"length_adjust\", \"sensor_bracket\", \"controller\", \"emergency_stop\"], \"end_effector\": \"two_prong_gripper\", \"dimensions_mm\": {\"bench_w\": 600, \"bench_d\": 500, \"arm_reach\": 380}, \"script_steps\": [{\"title\": \"Grasp the broom\", \"action\": \"grasp\", \"detail\": \"grasp broom handle\"}, {\"title\": \"Sweep the ground\", \"act"
+  },
+  {
+   "ts": "2026-12-14T08:40:05+0000",
+   "event": "station_call",
+   "route": "/ai/rate-blueprint",
+   "status": 200,
+   "latency_s": 10.0,
+   "request": "round=1",
+   "response_sha256_16": "4e7afbfb06dfa9b3",
+   "response_excerpt": "{\"rating\": {\"overall\": 8.7, \"dimension_scores\": {\"step_fidelity\": 9, \"cause_effect\": 8, \"readings\": 10, \"apparatus\": 7, \"hazards\": 10, \"design_fit\": 8, \"completeness\": 9}, \"dimension_notes\": {\"step_fidelity\": \"4 blueprint steps match structured procedure_steps in content and order, all evidenced by frames t=0.53s to t=12.3s showing grasp, oscillate, translate.\", \"cause_effect\": \"Each step states v"
+  }
+ ]
+}
