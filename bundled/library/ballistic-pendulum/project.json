@@ -1,0 +1,1271 @@
+{
+ "title": "Ballistic Pendulum Practical",
+ "owner_email": "",
+ "video_path": "/home/hatch/workspace/your_files/mimforge-test-videos/ballistic-pendulum.mp4",
+ "video_sha256": "7ed2f5be787a10501ab0ddf9633d6b4b2ad1db42d634aa5f2bd4183930779bc5",
+ "task_name": "Ballistisches Pendel",
+ "task_summary": "Place steel ball on ramp at set roll distance, release to hit pendulum catcher, pendulum swings, read vertical lift height and record for 10, 20, 30 cm roll distances",
+ "apparatus": [
+  "wooden roll-down ramp (Wurfrutsche)",
+  "ballistic pendulum catcher tube on strings",
+  "paper scale for vertical lift height",
+  "chalkboard with chalk table"
+ ],
+ "steps": [
+  {
+   "title": "Place ball on ramp",
+   "detail": "Machine must grasp steel ball and position it on the roll-down ramp at marked Anrollh\u00f6he",
+   "cause_effect": "ball held on ramp",
+   "action": "grasp",
+   "start_s": 0.0,
+   "end_s": 12.6,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "638aeeea1c27"
+  },
+  {
+   "title": "Release ball into pendulum catcher",
+   "detail": "Machine must release ball to roll down ramp into suspended catcher tube",
+   "cause_effect": "ball caught and pendulum swings with dust/debris shifting, catcher displaced",
+   "action": "release",
+   "start_s": 12.6,
+   "end_s": 25.2,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "b8568011ce22"
+  },
+  {
+   "title": "Read pendulum lift height",
+   "detail": "Machine must hold catcher still then read vertical lift on paper scale",
+   "cause_effect": "lift value obtained and recorded in table",
+   "action": "read",
+   "start_s": 25.2,
+   "end_s": 37.8,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "b32545a000de"
+  },
+  {
+   "title": "Repeat for next roll distance",
+   "detail": "Machine must translate to next Anrollh\u00f6he position and repeat roll and reading",
+   "cause_effect": "new Pendelhub values appear in table (1.5, 2.8, 4.8 cm)",
+   "action": "translate",
+   "start_s": 37.8,
+   "end_s": 50.5,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "dd0bd81a5959"
+  }
+ ],
+ "cannot_identify": "",
+ "design": {
+  "analysis": {
+   "apparatus": [
+    {
+     "name": "wooden roll-down ramp (Wurfrutsche)",
+     "quantity": 1,
+     "notes": "curved track mounted on chalkboard for rolling ball"
+    },
+    {
+     "name": "ballistic pendulum catcher tube on strings",
+     "quantity": 1,
+     "notes": "suspended catching tube, 6.5 g empty mass"
+    },
+    {
+     "name": "paper scale for vertical lift height",
+     "quantity": 1,
+     "notes": "pinned behind pendulum for reading pendulum lift"
+    },
+    {
+     "name": "chalkboard with chalk table",
+     "quantity": 1,
+     "notes": "records Anrollh\u00f6he and Pendelhub in cm"
+    }
+   ],
+   "materials": [
+    {
+     "name": "steel ball",
+     "notes": "8.44 g, 13 mm diameter"
+    }
+   ],
+   "hazards": [],
+   "actions": [
+    {
+     "t_seconds": 18.91,
+     "label": "grasp"
+    },
+    {
+     "t_seconds": 23.12,
+     "label": "hold"
+    },
+    {
+     "t_seconds": 27.32,
+     "label": "oscillate"
+    },
+    {
+     "t_seconds": 31.53,
+     "label": "release"
+    },
+    {
+     "t_seconds": 35.73,
+     "label": "read"
+    }
+   ],
+   "sequence": "Place steel ball on ramp at set roll distance, release to hit pendulum catcher, pendulum swings, read vertical lift height and record for 10, 20, 30 cm roll distances",
+   "quantities": {
+    "steel ball mass": {
+     "value": 8.44,
+     "unit": "g"
+    },
+    "catcher empty mass": {
+     "value": 6.5,
+     "unit": "g"
+    },
+    "ball diameter": {
+     "value": 13,
+     "unit": "mm"
+    }
+   },
+   "confidence": {
+    "apparatus": 0.85,
+    "materials": 0.9,
+    "actions": 0.6,
+    "overall": 0.75
+   },
+   "practical_title": "Ballistisches Pendel",
+   "subject": "Physics",
+   "procedure_steps": [
+    {
+     "title": "Place ball on ramp",
+     "detail": "Machine must grasp steel ball and position it on the roll-down ramp at marked Anrollh\u00f6he",
+     "action": "grasp",
+     "effect": "ball held on ramp"
+    },
+    {
+     "title": "Release ball into pendulum catcher",
+     "detail": "Machine must release ball to roll down ramp into suspended catcher tube",
+     "action": "release",
+     "effect": "ball caught and pendulum swings with dust/debris shifting, catcher displaced"
+    },
+    {
+     "title": "Read pendulum lift height",
+     "detail": "Machine must hold catcher still then read vertical lift on paper scale",
+     "action": "read",
+     "effect": "lift value obtained and recorded in table"
+    },
+    {
+     "title": "Repeat for next roll distance",
+     "detail": "Machine must translate to next Anrollh\u00f6he position and repeat roll and reading",
+     "action": "translate",
+     "effect": "new Pendelhub values appear in table (1.5, 2.8, 4.8 cm)"
+    }
+   ],
+   "measured_quantities": [
+    {
+     "name": "Pendelhub",
+     "unit": "cm",
+     "role": "dependent output read from scale"
+    },
+    {
+     "name": "Anrollh\u00f6he",
+     "unit": "cm",
+     "role": "independent input set on ramp"
+    }
+   ],
+   "variation_axes": [
+    {
+     "name": "Anrollh\u00f6he",
+     "unit": "cm",
+     "values_seen": [
+      10,
+      20,
+      30,
+      40
+     ]
+    }
+   ],
+   "readings": [
+    {
+     "label": "steel ball mass",
+     "value": 8.44,
+     "unit": "g",
+     "source": "seen"
+    },
+    {
+     "label": "steel ball diameter",
+     "value": 13,
+     "unit": "mm",
+     "source": "seen"
+    },
+    {
+     "label": "catcher empty mass",
+     "value": 6.5,
+     "unit": "g",
+     "source": "seen"
+    },
+    {
+     "label": "Pendelhub for 10 cm",
+     "value": 1.5,
+     "unit": "cm",
+     "source": "seen"
+    },
+    {
+     "label": "Pendelhub for 20 cm",
+     "value": 2.8,
+     "unit": "cm",
+     "source": "seen"
+    },
+    {
+     "label": "Pendelhub for 30 cm",
+     "value": 4.8,
+     "unit": "cm",
+     "source": "seen"
+    }
+   ],
+   "readability": {
+    "readable": true,
+    "reasons": [
+     "procedure of rolling ball into ballistic pendulum and reading lift is visible, though some release moments are inferred from table entries"
+    ]
+   },
+   "meta": {
+    "dropped": {
+     "apparatus": 0,
+     "materials": 0,
+     "hazards": 0,
+     "actions": 0,
+     "procedure_steps": 0,
+     "measured_quantities": 0,
+     "variation_axes": 0,
+     "readings": 0
+    }
+   }
+  },
+  "design": {
+   "modules": [
+    "foot_left",
+    "foot_right",
+    "upright_left",
+    "carriage",
+    "pivot",
+    "sensor_bracket",
+    "optical_scale",
+    "controller",
+    "emergency_stop"
+   ],
+   "end_effector": "two_prong_gripper",
+   "dimensions_mm": {
+    "bench_w": 600,
+    "bench_d": 400,
+    "ramp_len": 300
+   },
+   "script_steps": [
+    {
+     "title": "Place ball on ramp",
+     "action": "grasp",
+     "detail": "grasp ball to ramp"
+    },
+    {
+     "title": "Release ball into catcher",
+     "action": "release",
+     "detail": "release roll to catcher"
+    },
+    {
+     "title": "Read pendulum lift",
+     "action": "read",
+     "detail": "read lift on scale"
+    },
+    {
+     "title": "Repeat next distance",
+     "action": "translate",
+     "detail": "move to next height"
+    }
+   ],
+   "notes": [
+    "13mm 8.44g ball",
+    "6.5g catcher",
+    "hub 1.5-4.8cm"
+   ],
+   "robot": {
+    "name": "Pendel Bot",
+    "summary": "rolls ball into catcher reads lift",
+    "station": {
+     "bench_mm": {
+      "w": 600,
+      "d": 400,
+      "h": 30
+     },
+     "objects": [
+      {
+       "name": "steel_ball",
+       "kind": "cup",
+       "position_mm": [
+        -180,
+        7,
+        30
+       ],
+       "size_mm": [
+        13,
+        13,
+        13
+       ],
+       "color": "#c0c0c0"
+      },
+      {
+       "name": "ramp",
+       "kind": "rack",
+       "position_mm": [
+        -120,
+        30,
+        0
+       ],
+       "size_mm": [
+        280,
+        20,
+        60
+       ],
+       "color": "#8b5a2b"
+      },
+      {
+       "name": "catcher_tube",
+       "kind": "cup",
+       "position_mm": [
+        0,
+        110,
+        0
+       ],
+       "size_mm": [
+        40,
+        80,
+        40
+       ],
+       "color": "#d0d0d0"
+      },
+      {
+       "name": "paper_scale",
+       "kind": "rack",
+       "position_mm": [
+        -40,
+        50,
+        0
+       ],
+       "size_mm": [
+        20,
+        100,
+        40
+       ],
+       "color": "#ffffff"
+      },
+      {
+       "name": "chalkboard",
+       "kind": "tray",
+       "position_mm": [
+        -90,
+        80,
+        -20
+       ],
+       "size_mm": [
+        100,
+        80,
+        10
+       ],
+       "color": "#2a4a2a"
+      }
+     ]
+    },
+    "arm": {
+     "base_position_mm": [
+      0,
+      0,
+      -150
+     ],
+     "link_lengths_mm": [
+      180,
+      160,
+      80
+     ],
+     "joint_limits_deg": {
+      "base_yaw": [
+       -90,
+       90
+      ],
+      "shoulder": [
+       -10,
+       70
+      ],
+      "elbow": [
+       -90,
+       0
+      ],
+      "wrist": [
+       -60,
+       60
+      ]
+     }
+    },
+    "end_effector_spec": {
+     "type": "two_finger",
+     "description": "small fingers for 13mm ball"
+    },
+    "parts": [
+     {
+      "name": "base_plate",
+      "primitive": "box",
+      "size_mm": [
+       120,
+       20,
+       120
+      ],
+      "attach": "base",
+      "color": "#404040",
+      "material": "steel",
+      "mass_g": 800
+     },
+     {
+      "name": "pedestal",
+      "primitive": "cylinder",
+      "size_mm": [
+       60,
+       80,
+       60
+      ],
+      "attach": "base",
+      "color": "#606060",
+      "material": "steel",
+      "mass_g": 600
+     },
+     {
+      "name": "upper_arm",
+      "primitive": "box",
+      "size_mm": [
+       40,
+       180,
+       40
+      ],
+      "attach": "link1",
+      "color": "#1e90ff",
+      "material": "aluminum",
+      "mass_g": 400
+     },
+     {
+      "name": "elbow_joint",
+      "primitive": "cylinder",
+      "size_mm": [
+       50,
+       50,
+       50
+      ],
+      "attach": "link1",
+      "color": "#303030",
+      "material": "steel",
+      "mass_g": 250
+     },
+     {
+      "name": "forearm",
+      "primitive": "box",
+      "size_mm": [
+       30,
+       160,
+       30
+      ],
+      "attach": "link2",
+      "color": "#1e90ff",
+      "material": "aluminum",
+      "mass_g": 300
+     },
+     {
+      "name": "wrist_joint",
+      "primitive": "sphere",
+      "size_mm": [
+       30,
+       30,
+       30
+      ],
+      "attach": "link2",
+      "color": "#303030",
+      "material": "steel",
+      "mass_g": 150
+     },
+     {
+      "name": "tool_link",
+      "primitive": "box",
+      "size_mm": [
+       20,
+       80,
+       20
+      ],
+      "attach": "link3",
+      "color": "#a0a0a0",
+      "material": "aluminum",
+      "mass_g": 120
+     },
+     {
+      "name": "fingers",
+      "primitive": "box",
+      "size_mm": [
+       30,
+       20,
+       15
+      ],
+      "attach": "effector",
+      "color": "#ffcc00",
+      "material": "plastic",
+      "mass_g": 80
+     },
+     {
+      "name": "ramp_fix",
+      "primitive": "box",
+      "size_mm": [
+       280,
+       20,
+       60
+      ],
+      "attach": "base",
+      "color": "#8b5a2b",
+      "material": "wood",
+      "mass_g": 900
+     },
+     {
+      "name": "frame",
+      "primitive": "box",
+      "size_mm": [
+       120,
+       200,
+       20
+      ],
+      "attach": "base",
+      "color": "#505050",
+      "material": "steel",
+      "mass_g": 700
+     }
+    ],
+    "motions": [
+     {
+      "step_title": "Place ball on ramp",
+      "duration_s": 4,
+      "cause_effect": "grasp holds ball on ramp",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 45,
+        "shoulder": 20,
+        "elbow": -25,
+        "wrist": -10,
+        "gripper": 0,
+        "note": "reach steel_ball"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 45,
+        "shoulder": 10,
+        "elbow": -35,
+        "wrist": 0,
+        "gripper": 1,
+        "note": "grasp steel_ball"
+       },
+       {
+        "t": 1,
+        "base_yaw": 51.3,
+        "shoulder": 25,
+        "elbow": -40,
+        "wrist": -5,
+        "gripper": 1,
+        "note": "place at ramp"
+       }
+      ]
+     },
+     {
+      "step_title": "Release ball into catcher",
+      "duration_s": 3,
+      "cause_effect": "release rolls catcher swings",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 51.3,
+        "shoulder": 25,
+        "elbow": -40,
+        "wrist": -5,
+        "gripper": 1,
+        "note": "hold at ramp"
+       },
+       {
+        "t": 1,
+        "base_yaw": 51.3,
+        "shoulder": 28,
+        "elbow": -30,
+        "wrist": 0,
+        "gripper": 0,
+        "note": "release to ramp"
+       }
+      ]
+     },
+     {
+      "step_title": "Read pendulum lift",
+      "duration_s": 3.5,
+      "cause_effect": "hold still read gives value",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 90,
+        "shoulder": 30,
+        "elbow": -35,
+        "wrist": -5,
+        "gripper": 0,
+        "note": "reach catcher_tube"
+       },
+       {
+        "t": 0.6,
+        "base_yaw": 75.1,
+        "shoulder": 28,
+        "elbow": -30,
+        "wrist": 0,
+        "gripper": 0,
+        "note": "read paper_scale"
+       },
+       {
+        "t": 1,
+        "base_yaw": 75.1,
+        "shoulder": 30,
+        "elbow": -28,
+        "wrist": 0,
+        "gripper": 0,
+        "note": "hold paper_scale"
+       }
+      ]
+     },
+     {
+      "step_title": "Repeat next distance",
+      "duration_s": 4,
+      "cause_effect": "move gives new hub values",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 45,
+        "shoulder": 20,
+        "elbow": -25,
+        "wrist": -10,
+        "gripper": 0,
+        "note": "reach steel_ball"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 51.3,
+        "shoulder": 30,
+        "elbow": -35,
+        "wrist": -5,
+        "gripper": 1,
+        "note": "move at ramp"
+       },
+       {
+        "t": 1,
+        "base_yaw": 55.3,
+        "shoulder": 25,
+        "elbow": -30,
+        "wrist": 0,
+        "gripper": 0,
+        "note": "log at chalkboard"
+       }
+      ]
+     }
+    ],
+    "safety": {
+     "max_tool_speed_mm_s": 200,
+     "workspace_mm": [
+      600,
+      400,
+      400
+     ],
+     "estop": "front button",
+     "limits": [
+      "yaw clamp",
+      "speed cap"
+     ]
+    }
+   },
+   "meta": {
+    "dropped_steps": 0,
+    "dropped_modules": 0,
+    "robot_present": true
+   }
+  }
+ },
+ "robot": {
+  "name": "Pendel Bot",
+  "summary": "rolls ball into catcher reads lift",
+  "bench_mm": {
+   "w": 600.0,
+   "d": 400.0,
+   "h": 30.0
+  },
+  "objects": [
+   {
+    "name": "steel_ball",
+    "kind": "cup",
+    "position_mm": [
+     -180.0,
+     7.0,
+     30.0
+    ],
+    "size_mm": [
+     13.0,
+     13.0,
+     13.0
+    ],
+    "color": "#c0c0c0"
+   },
+   {
+    "name": "ramp",
+    "kind": "rack",
+    "position_mm": [
+     -120.0,
+     30.0,
+     0.0
+    ],
+    "size_mm": [
+     280.0,
+     20.0,
+     60.0
+    ],
+    "color": "#8b5a2b"
+   },
+   {
+    "name": "catcher_tube",
+    "kind": "cup",
+    "position_mm": [
+     0.0,
+     110.0,
+     0.0
+    ],
+    "size_mm": [
+     40.0,
+     80.0,
+     40.0
+    ],
+    "color": "#d0d0d0"
+   },
+   {
+    "name": "paper_scale",
+    "kind": "rack",
+    "position_mm": [
+     -40.0,
+     50.0,
+     0.0
+    ],
+    "size_mm": [
+     20.0,
+     100.0,
+     40.0
+    ],
+    "color": "#ffffff"
+   },
+   {
+    "name": "chalkboard",
+    "kind": "tray",
+    "position_mm": [
+     -90.0,
+     80.0,
+     -20.0
+    ],
+    "size_mm": [
+     100.0,
+     80.0,
+     10.0
+    ],
+    "color": "#2a4a2a"
+   }
+  ],
+  "base_position_mm": [
+   0.0,
+   0.0,
+   -150.0
+  ],
+  "link_lengths_mm": [
+   180.0,
+   160.0,
+   80.0
+  ],
+  "joint_limits_deg": {
+   "base_yaw": [
+    -90.0,
+    90.0
+   ],
+   "shoulder": [
+    -10.0,
+    70.0
+   ],
+   "elbow": [
+    -90.0,
+    0.0
+   ],
+   "wrist": [
+    -60.0,
+    60.0
+   ]
+  },
+  "effector_type": "two_finger",
+  "effector_description": "small fingers for 13mm ball",
+  "parts": [
+   {
+    "name": "base_plate",
+    "primitive": "box",
+    "size_mm": [
+     120.0,
+     20.0,
+     120.0
+    ],
+    "attach": "base",
+    "color": "#404040",
+    "material": "steel",
+    "mass_g": 800.0
+   },
+   {
+    "name": "pedestal",
+    "primitive": "cylinder",
+    "size_mm": [
+     60.0,
+     80.0,
+     60.0
+    ],
+    "attach": "base",
+    "color": "#606060",
+    "material": "steel",
+    "mass_g": 600.0
+   },
+   {
+    "name": "upper_arm",
+    "primitive": "box",
+    "size_mm": [
+     40.0,
+     180.0,
+     40.0
+    ],
+    "attach": "link1",
+    "color": "#1e90ff",
+    "material": "aluminum",
+    "mass_g": 400.0
+   },
+   {
+    "name": "elbow_joint",
+    "primitive": "cylinder",
+    "size_mm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "attach": "link1",
+    "color": "#303030",
+    "material": "steel",
+    "mass_g": 250.0
+   },
+   {
+    "name": "forearm",
+    "primitive": "box",
+    "size_mm": [
+     30.0,
+     160.0,
+     30.0
+    ],
+    "attach": "link2",
+    "color": "#1e90ff",
+    "material": "aluminum",
+    "mass_g": 300.0
+   },
+   {
+    "name": "wrist_joint",
+    "primitive": "sphere",
+    "size_mm": [
+     30.0,
+     30.0,
+     30.0
+    ],
+    "attach": "link2",
+    "color": "#303030",
+    "material": "steel",
+    "mass_g": 150.0
+   },
+   {
+    "name": "tool_link",
+    "primitive": "box",
+    "size_mm": [
+     20.0,
+     80.0,
+     20.0
+    ],
+    "attach": "link3",
+    "color": "#a0a0a0",
+    "material": "aluminum",
+    "mass_g": 120.0
+   },
+   {
+    "name": "fingers",
+    "primitive": "box",
+    "size_mm": [
+     30.0,
+     20.0,
+     15.0
+    ],
+    "attach": "effector",
+    "color": "#ffcc00",
+    "material": "plastic",
+    "mass_g": 80.0
+   },
+   {
+    "name": "ramp_fix",
+    "primitive": "box",
+    "size_mm": [
+     280.0,
+     20.0,
+     60.0
+    ],
+    "attach": "base",
+    "color": "#8b5a2b",
+    "material": "wood",
+    "mass_g": 900.0
+   },
+   {
+    "name": "frame",
+    "primitive": "box",
+    "size_mm": [
+     120.0,
+     200.0,
+     20.0
+    ],
+    "attach": "base",
+    "color": "#505050",
+    "material": "steel",
+    "mass_g": 700.0
+   }
+  ],
+  "motions": [
+   {
+    "step_title": "Place ball on ramp",
+    "duration_s": 4.0,
+    "cause_effect": "ball held on ramp",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 45.0,
+      "shoulder": 65.62748743827092,
+      "elbow": -69.81547177613554,
+      "wrist": -60.0,
+      "gripper": 0,
+      "note": "reach steel_ball"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 51.34019174590991,
+      "shoulder": 70.0,
+      "elbow": -90.0,
+      "wrist": -60.0,
+      "gripper": 1,
+      "note": "grasp steel_ball"
+     },
+     {
+      "t": 1,
+      "base_yaw": 51.34019174590991,
+      "shoulder": 70.0,
+      "elbow": -90.0,
+      "wrist": -60.0,
+      "gripper": 1,
+      "note": "place at ramp"
+     }
+    ]
+   },
+   {
+    "step_title": "Release ball into pendulum catcher",
+    "duration_s": 3.0,
+    "cause_effect": "ball caught and pendulum swings with dust/debris shifting, catcher displaced",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 51.34019174590991,
+      "shoulder": 70.0,
+      "elbow": -85.42166136405415,
+      "wrist": -60.0,
+      "gripper": 1,
+      "note": "hold at ramp"
+     },
+     {
+      "t": 1,
+      "base_yaw": 51.34019174590991,
+      "shoulder": 70.0,
+      "elbow": -90.0,
+      "wrist": -60.0,
+      "gripper": 0,
+      "note": "release to ramp"
+     }
+    ]
+   },
+   {
+    "step_title": "Read pendulum lift height",
+    "duration_s": 3.5,
+    "cause_effect": "lift value obtained and recorded in table",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 90.0,
+      "shoulder": 70.0,
+      "elbow": -34.2262553904675,
+      "wrist": -60.0,
+      "gripper": 0,
+      "note": "reach catcher_tube"
+     },
+     {
+      "t": 0.6,
+      "base_yaw": 75.06858282186245,
+      "shoulder": 70.0,
+      "elbow": -79.14405921358907,
+      "wrist": -60.0,
+      "gripper": 0,
+      "note": "read paper_scale"
+     },
+     {
+      "t": 1,
+      "base_yaw": 75.06858282186245,
+      "shoulder": 70.0,
+      "elbow": -59.89923806765592,
+      "wrist": -60.0,
+      "gripper": 0,
+      "note": "hold paper_scale"
+     }
+    ]
+   },
+   {
+    "step_title": "Repeat for next roll distance",
+    "duration_s": 4.0,
+    "cause_effect": "new Pendelhub values appear in table (1.5, 2.8, 4.8 cm)",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 45.0,
+      "shoulder": 65.62748743827092,
+      "elbow": -69.81547177613554,
+      "wrist": -60.0,
+      "gripper": 0,
+      "note": "reach steel_ball"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 51.34019174590991,
+      "shoulder": 70.0,
+      "elbow": -90.0,
+      "wrist": -55.449574061185075,
+      "gripper": 1,
+      "note": "move at ramp"
+     },
+     {
+      "t": 1,
+      "base_yaw": 55.30484646876604,
+      "shoulder": 70.0,
+      "elbow": -52.56320817716016,
+      "wrist": -60.0,
+      "gripper": 0,
+      "note": "log at chalkboard"
+     }
+    ]
+   }
+  ],
+  "safety": {
+   "max_tool_speed_mm_s": 200.0,
+   "workspace_mm": [
+    600.0,
+    400.0,
+    400.0
+   ],
+   "estop": "front button",
+   "limits": [
+    "yaw clamp",
+    "speed cap"
+   ]
+  },
+  "source": "muse",
+  "mobile_base": {}
+ },
+ "rating": 7.55,
+ "rating_notes": [
+  "40 cm trial with / result not accounted for in blueprint steps/effects"
+ ],
+ "rating_dimensions": {
+  "step_fidelity": {
+   "score": 8.0,
+   "note": "4 steps match evidenced sequence place-release-read-repeat; order matches frames t=18.91,27.32,23.12,31.53-35.73"
+  },
+  "cause_effect": {
+   "score": 7.0,
+   "note": "Effects state ball held, caught/swings, lift obtained; phrase dust/debris shifting has no clear frame referent but mirrors analysis"
+  },
+  "readings": {
+   "score": 7.0,
+   "note": "Pendelhub 1.5,2.8,4.8 cm legible in frames t=23.12,t=31.53,t=35.73 and masses 8.44g/13mm/6.5g in frame t=6.3/t=10.51; 40cm trial result not carried"
+  },
+  "apparatus": {
+   "score": 8.0,
+   "note": "Objects steel ball, ramp, catcher tube, paper scale, chalkboard all evidenced in frames; kept separate, no filming gear"
+  },
+  "hazards": {
+   "score": 9.0,
+   "note": "Structured analysis lists no hazards and frames show no visible hazard; draft records none, correct"
+  },
+  "design_fit": {
+   "score": 8.0,
+   "note": "Arm with two_finger gripper, motions for grasp/release/read/translate and safety limits support required motions; no impossibility"
+  },
+  "completeness": {
+   "score": 6.0,
+   "note": "Covers steps/readings/apparatus but omits 40cm Anrollh\u00f6he trial seen as / in frame t=35.73 and variation_axes 40"
+  }
+ },
+ "blueprint_html": "",
+ "exports": {
+  "render": {
+   "method": "qtquick3d",
+   "gif": "action.gif",
+   "gif_bytes": 452339,
+   "frames": 30,
+   "note": "Rendered by Mimforge's QtQuick3D simulation (the same scene and motion path as the in-app 3D view) from this project's robot spec.",
+   "total_duration_s": 14.5,
+   "stills": [
+    {
+     "title": "Place ball on ramp",
+     "cause_effect": "ball held on ramp",
+     "t": 1.52,
+     "step_index": 0,
+     "moment": 1,
+     "caption": "Placing the steel ball in the ramp",
+     "file": "still-00.jpg",
+     "bytes": 24626
+    },
+    {
+     "title": "Place ball on ramp",
+     "cause_effect": "ball held on ramp",
+     "t": 2.32,
+     "step_index": 0,
+     "moment": 2,
+     "caption": "Placing the steel ball in the ramp",
+     "file": "still-01.jpg",
+     "bytes": 24620
+    },
+    {
+     "title": "Place ball on ramp",
+     "cause_effect": "ball held on ramp",
+     "t": 3.04,
+     "step_index": 0,
+     "moment": 3,
+     "caption": "Placing the steel ball in the ramp",
+     "file": "still-02.jpg",
+     "bytes": 24644
+    },
+    {
+     "title": "Release ball into pendulum catcher",
+     "cause_effect": "ball caught and pendulum swings with dust/debris shifting, catcher displaced",
+     "t": 5.14,
+     "step_index": 1,
+     "moment": 1,
+     "caption": "Holding the steel ball",
+     "file": "still-03.jpg",
+     "bytes": 25583
+    },
+    {
+     "title": "Release ball into pendulum catcher",
+     "cause_effect": "ball caught and pendulum swings with dust/debris shifting, catcher displaced",
+     "t": 5.74,
+     "step_index": 1,
+     "moment": 2,
+     "caption": "Release ball into pendulum catcher",
+     "file": "still-04.jpg",
+     "bytes": 25873
+    },
+    {
+     "title": "Release ball into pendulum catcher",
+     "cause_effect": "ball caught and pendulum swings with dust/debris shifting, catcher displaced",
+     "t": 6.28,
+     "step_index": 1,
+     "moment": 3,
+     "caption": "Release ball into pendulum catcher",
+     "file": "still-05.jpg",
+     "bytes": 25854
+    },
+    {
+     "title": "Read pendulum lift height",
+     "cause_effect": "lift value obtained and recorded in table",
+     "t": 8.33,
+     "step_index": 2,
+     "moment": 1,
+     "caption": "Read pendulum lift height",
+     "file": "still-06.jpg",
+     "bytes": 25429
+    },
+    {
+     "title": "Read pendulum lift height",
+     "cause_effect": "lift value obtained and recorded in table",
+     "t": 9.03,
+     "step_index": 2,
+     "moment": 2,
+     "caption": "Read pendulum lift height",
+     "file": "still-07.jpg",
+     "bytes": 25262
+    },
+    {
+     "title": "Read pendulum lift height",
+     "cause_effect": "lift value obtained and recorded in table",
+     "t": 9.66,
+     "step_index": 2,
+     "moment": 3,
+     "caption": "Read pendulum lift height",
+     "file": "still-08.jpg",
+     "bytes": 25352
+    },
+    {
+     "title": "Repeat for next roll distance",
+     "cause_effect": "new Pendelhub values appear in table (1.5, 2.8, 4.8 cm)",
+     "t": 12.02,
+     "step_index": 3,
+     "moment": 1,
+     "caption": "Holding the steel ball",
+     "file": "still-09.jpg",
+     "bytes": 25047
+    },
+    {
+     "title": "Repeat for next roll distance",
+     "cause_effect": "new Pendelhub values appear in table (1.5, 2.8, 4.8 cm)",
+     "t": 12.82,
+     "step_index": 3,
+     "moment": 2,
+     "caption": "Holding the steel ball",
+     "file": "still-10.jpg",
+     "bytes": 25002
+    },
+    {
+     "title": "Repeat for next roll distance",
+     "cause_effect": "new Pendelhub values appear in table (1.5, 2.8, 4.8 cm)",
+     "t": 13.54,
+     "step_index": 3,
+     "moment": 3,
+     "caption": "Holding the steel ball",
+     "file": "still-11.jpg",
+     "bytes": 25290
+    }
+   ]
+  },
+  "blueprint": "/home/hatch/workspace/mimforge-audit/v2-proof/pendulum-lib1/exports/blueprint.html",
+  "qnx_package": "/home/hatch/workspace/mimforge-audit/v2-proof/pendulum-lib1/exports/qnx-package",
+  "qnx_host_check": {
+   "ok": true,
+   "stage": "run",
+   "output": "robot_task: steps=4 keyframes=11 validate=0\nROBOT_TASK OK"
+  },
+  "source_video": "ballistic-pendulum.mp4",
+  "source_run": "pendulum-lib1"
+ },
+ "id": "615bb38baf62",
+ "created_at": 1797292914.9254296,
+ "updated_at": 1797293048.092406
+}

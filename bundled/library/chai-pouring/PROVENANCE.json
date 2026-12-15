@@ -1,0 +1,89 @@
+{
+ "run_id": "20261215-000410",
+ "video": "/home/hatch/workspace/proactivity/mimforge-second-test-2026-12-13/chai-pouring-task.mp4",
+ "video_sha256": "9db3c88c7e4d3e09b91b9daf412a5ff0086d5ed2c88f1fa4ee8e0dabc9bc23e7",
+ "project_id": "873641a5dd00",
+ "project_title": "Chai Pouring Practical",
+ "task_name": "Making pulled milk tea",
+ "steps": [
+  {
+   "title": "Grasp cups",
+   "effect": "tool held in hands",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Pull-pour to mix",
+   "effect": "stream forms between vessels and froth appears",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Translate across workspace",
+   "effect": "pour height changes while stream continues",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Place finished drink",
+   "effect": "cups held together ready to serve",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Set down the metal jug",
+   "effect": "the metal jug rests clear of the work area",
+   "label": "recovered from video"
+  }
+ ],
+ "robot_name": "TehTarik Puller",
+ "robot_source": "muse",
+ "rating": 7.45,
+ "rating_notes": [
+  "Set down the metal jug step invented; jug never lifted in frames, analysis sequence is cup-to-cup/jug-to-cup pour then hold",
+  "drip tray object in robot/station has no frame referent",
+  "Invented jug set-down and drip tray presented as recovered, not marked not identified or fitted"
+ ],
+ "fitted_candidates": [
+  "Set down jug"
+ ],
+ "qnx_host_check": {
+  "ok": true,
+  "stage": "run",
+  "output": "robot_task: steps=5 keyframes=14 validate=0\nROBOT_TASK OK"
+ },
+ "timings_s": {
+  "analyse_s": 32.8,
+  "build_s": 76.7,
+  "export_s": 0.3
+ },
+ "total_s": 113.8,
+ "station_calls": [
+  {
+   "ts": "2026-12-15T00:04:47+0000",
+   "event": "station_call",
+   "route": "/ai/analyse-video",
+   "status": 200,
+   "latency_s": 27.11,
+   "request": "frames=12 duration_s=26.69",
+   "response_sha256_16": "4dd8541a904d0f84",
+   "response_excerpt": "{\"apparatus\": [{\"name\": \"metal jug\", \"quantity\": 1, \"notes\": \"large vessel on counter holding light liquid\"}, {\"name\": \"metal tumbler cup\", \"quantity\": 2, \"notes\": \"small cups used to hold and pour liquid between hands\"}], \"materials\": [{\"name\": \"milk tea liquid\", \"notes\": \"light brown-white liquid poured between vessels\"}], \"hazards\": [], \"actions\": [{\"t_seconds\": 1.1, \"label\": \"pour\"}, {\"t_secon"
+  },
+  {
+   "ts": "2026-12-15T00:05:23+0000",
+   "event": "station_call",
+   "route": "/ai/design",
+   "status": 200,
+   "latency_s": 35.87,
+   "request": "steps=5",
+   "response_sha256_16": "2ce9a86d7b7714fa",
+   "response_excerpt": "{\"modules\": [\"upright_left\", \"upright_right\", \"top_beam\", \"carriage\", \"pivot\", \"sensor_bracket\", \"controller\", \"emergency_stop\"], \"end_effector\": \"two_prong_gripper\", \"dimensions_mm\": {\"height\": 520, \"reach\": 380, \"width\": 220}, \"script_steps\": [{\"title\": \"Grasp cups\", \"action\": \"grasp\", \"detail\": \"grasp tumblers\"}, {\"title\": \"Pull-pour to mix\", \"action\": \"pour\", \"detail\": \"high pour mix\"}, {\"titl"
+  },
+  {
+   "ts": "2026-12-15T00:05:36+0000",
+   "event": "station_call",
+   "route": "/ai/rate-blueprint",
+   "status": 200,
+   "latency_s": 13.05,
+   "request": "round=1",
+   "response_sha256_16": "e5021e870caf738b",
+   "response_excerpt": "{\"rating\": {\"overall\": 7.45, \"dimension_scores\": {\"step_fidelity\": 6, \"cause_effect\": 8, \"readings\": 10, \"apparatus\": 6, \"hazards\": 9, \"design_fit\": 7, \"completeness\": 6}, \"dimension_notes\": {\"step_fidelity\": \"First 4 steps match analysis procedure_steps and frame evidence of grasping tumblers and high pull-pour (frame t=10.01s, t=21.12s, t=23.36s). 5th step Set down the metal jug has no frame sup"
+  }
+ ]
+}

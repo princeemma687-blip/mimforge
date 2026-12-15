@@ -1,0 +1,1297 @@
+{
+ "title": "Chai Pouring Practical",
+ "owner_email": "",
+ "video_path": "/home/hatch/workspace/proactivity/mimforge-second-test-2026-12-13/chai-pouring-task.mp4",
+ "video_sha256": "9db3c88c7e4d3e09b91b9daf412a5ff0086d5ed2c88f1fa4ee8e0dabc9bc23e7",
+ "task_name": "Making pulled milk tea",
+ "task_summary": "pick up small cups, pour liquid between jug and cups with high pulling pour to mix and aerate, then hold finished cups",
+ "apparatus": [
+  "metal jug",
+  "metal tumbler cup"
+ ],
+ "steps": [
+  {
+   "title": "Grasp cups",
+   "detail": "Machine must grasp the small metal tumblers from the counter",
+   "cause_effect": "tool held in hands",
+   "action": "grasp",
+   "start_s": 0.0,
+   "end_s": 6.7,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "e6981e90ca3c"
+  },
+  {
+   "title": "Pull-pour to mix",
+   "detail": "Machine must pour liquid repeatedly in a high stream between vessels",
+   "cause_effect": "stream forms between vessels and froth appears",
+   "action": "pour",
+   "start_s": 6.7,
+   "end_s": 13.3,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "41c193830e6c"
+  },
+  {
+   "title": "Translate across workspace",
+   "detail": "Machine must move cups between low position at counter and raised position while pouring",
+   "cause_effect": "pour height changes while stream continues",
+   "action": "translate",
+   "start_s": 13.3,
+   "end_s": 20.0,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "f9bf156cd9aa"
+  },
+  {
+   "title": "Place finished drink",
+   "detail": "Machine must hold both filled cups together to finish",
+   "cause_effect": "cups held together ready to serve",
+   "action": "hold",
+   "start_s": 20.0,
+   "end_s": 26.7,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "d22c37cc0c6a"
+  },
+  {
+   "title": "Set down the metal jug",
+   "detail": "Release the metal jug at the end of the task",
+   "cause_effect": "the metal jug rests clear of the work area",
+   "action": "place",
+   "start_s": 24.6,
+   "end_s": 26.7,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "0dfabf0b767e"
+  }
+ ],
+ "cannot_identify": "",
+ "design": {
+  "analysis": {
+   "apparatus": [
+    {
+     "name": "metal jug",
+     "quantity": 1,
+     "notes": "large vessel on counter holding light liquid"
+    },
+    {
+     "name": "metal tumbler cup",
+     "quantity": 2,
+     "notes": "small cups used to hold and pour liquid between hands"
+    }
+   ],
+   "materials": [
+    {
+     "name": "milk tea liquid",
+     "notes": "light brown-white liquid poured between vessels"
+    }
+   ],
+   "hazards": [],
+   "actions": [
+    {
+     "t_seconds": 1.1,
+     "label": "pour"
+    },
+    {
+     "t_seconds": 3.34,
+     "label": "release"
+    },
+    {
+     "t_seconds": 5.54,
+     "label": "grasp"
+    },
+    {
+     "t_seconds": 7.77,
+     "label": "pour"
+    },
+    {
+     "t_seconds": 10.01,
+     "label": "pour"
+    },
+    {
+     "t_seconds": 12.21,
+     "label": "grasp"
+    },
+    {
+     "t_seconds": 14.45,
+     "label": "pour"
+    },
+    {
+     "t_seconds": 18.89,
+     "label": "pour"
+    },
+    {
+     "t_seconds": 21.12,
+     "label": "pour"
+    },
+    {
+     "t_seconds": 23.36,
+     "label": "pour"
+    },
+    {
+     "t_seconds": 25.56,
+     "label": "hold"
+    }
+   ],
+   "sequence": "pick up small cups, pour liquid between jug and cups with high pulling pour to mix and aerate, then hold finished cups",
+   "quantities": {},
+   "confidence": {
+    "apparatus": 0.8,
+    "materials": 0.7,
+    "actions": 0.8,
+    "overall": 0.75
+   },
+   "practical_title": "Making pulled milk tea",
+   "subject": "",
+   "procedure_steps": [
+    {
+     "title": "Grasp cups",
+     "detail": "Machine must grasp the small metal tumblers from the counter",
+     "action": "grasp",
+     "effect": "tool held in hands"
+    },
+    {
+     "title": "Pull-pour to mix",
+     "detail": "Machine must pour liquid repeatedly in a high stream between vessels",
+     "action": "pour",
+     "effect": "stream forms between vessels and froth appears"
+    },
+    {
+     "title": "Translate across workspace",
+     "detail": "Machine must move cups between low position at counter and raised position while pouring",
+     "action": "translate",
+     "effect": "pour height changes while stream continues"
+    },
+    {
+     "title": "Place finished drink",
+     "detail": "Machine must hold both filled cups together to finish",
+     "action": "hold",
+     "effect": "cups held together ready to serve"
+    }
+   ],
+   "measured_quantities": [],
+   "variation_axes": [],
+   "readings": [],
+   "readability": {
+    "readable": true,
+    "reasons": [
+     "cooking street-food task with visible procedure, not a school science practical"
+    ]
+   },
+   "meta": {
+    "dropped": {
+     "apparatus": 0,
+     "materials": 0,
+     "hazards": 0,
+     "actions": 0,
+     "procedure_steps": 0,
+     "measured_quantities": 0,
+     "variation_axes": 0,
+     "readings": 0
+    }
+   }
+  },
+  "design": {
+   "modules": [
+    "upright_left",
+    "upright_right",
+    "top_beam",
+    "carriage",
+    "pivot",
+    "sensor_bracket",
+    "controller",
+    "emergency_stop"
+   ],
+   "end_effector": "two_prong_gripper",
+   "dimensions_mm": {
+    "height": 520,
+    "reach": 380,
+    "width": 220
+   },
+   "script_steps": [
+    {
+     "title": "Grasp cups",
+     "action": "grasp",
+     "detail": "grasp tumblers"
+    },
+    {
+     "title": "Pull-pour to mix",
+     "action": "pour",
+     "detail": "high pour mix"
+    },
+    {
+     "title": "Translate across workspace",
+     "action": "translate",
+     "detail": "move low to high"
+    },
+    {
+     "title": "Place finished drink",
+     "action": "hold",
+     "detail": "hold cups serve"
+    },
+    {
+     "title": "Set down jug",
+     "action": "release",
+     "detail": "release jug"
+    }
+   ],
+   "notes": [
+    "pour station",
+    "high pull"
+   ],
+   "robot": {
+    "name": "TehTarik Puller",
+    "summary": "high pours tea jug to tumblers",
+    "station": {
+     "bench_mm": {
+      "w": 600,
+      "d": 400,
+      "h": 40
+     },
+     "objects": [
+      {
+       "name": "metal jug",
+       "kind": "pot",
+       "position_mm": [
+        -120,
+        60,
+        80
+       ],
+       "size_mm": [
+        90,
+        120,
+        90
+       ],
+       "color": "#c0c0c0"
+      },
+      {
+       "name": "tumbler A",
+       "kind": "cup",
+       "position_mm": [
+        120,
+        45,
+        80
+       ],
+       "size_mm": [
+        70,
+        90,
+        70
+       ],
+       "color": "#d0d0d0"
+      },
+      {
+       "name": "tumbler B",
+       "kind": "cup",
+       "position_mm": [
+        40,
+        45,
+        140
+       ],
+       "size_mm": [
+        70,
+        90,
+        70
+       ],
+       "color": "#aaaaaa"
+      },
+      {
+       "name": "drip tray",
+       "kind": "tray",
+       "position_mm": [
+        0,
+        10,
+        100
+       ],
+       "size_mm": [
+        350,
+        20,
+        180
+       ],
+       "color": "#404040"
+      }
+     ]
+    },
+    "arm": {
+     "base_position_mm": [
+      0,
+      0,
+      -120
+     ],
+     "link_lengths_mm": [
+      180,
+      160,
+      80
+     ],
+     "joint_limits_deg": {
+      "base_yaw": [
+       -120,
+       120
+      ],
+      "shoulder": [
+       -10,
+       80
+      ],
+      "elbow": [
+       -120,
+       0
+      ],
+      "wrist": [
+       -90,
+       90
+      ]
+     }
+    },
+    "end_effector_spec": {
+     "type": "two_finger",
+     "description": "grips jug tumblers for pour"
+    },
+    "parts": [
+     {
+      "name": "base",
+      "primitive": "cylinder",
+      "size_mm": [
+       120,
+       60,
+       120
+      ],
+      "attach": "base",
+      "color": "#333333",
+      "material": "steel",
+      "mass_g": 1200
+     },
+     {
+      "name": "link1",
+      "primitive": "box",
+      "size_mm": [
+       60,
+       180,
+       60
+      ],
+      "attach": "link1",
+      "color": "#ff8800",
+      "material": "aluminum",
+      "mass_g": 600
+     },
+     {
+      "name": "joint1",
+      "primitive": "cylinder",
+      "size_mm": [
+       70,
+       50,
+       70
+      ],
+      "attach": "link1",
+      "color": "#222222",
+      "material": "steel",
+      "mass_g": 300
+     },
+     {
+      "name": "link2",
+      "primitive": "box",
+      "size_mm": [
+       50,
+       160,
+       50
+      ],
+      "attach": "link2",
+      "color": "#ff8800",
+      "material": "aluminum",
+      "mass_g": 500
+     },
+     {
+      "name": "joint2",
+      "primitive": "cylinder",
+      "size_mm": [
+       60,
+       40,
+       60
+      ],
+      "attach": "link2",
+      "color": "#222222",
+      "material": "steel",
+      "mass_g": 250
+     },
+     {
+      "name": "link3",
+      "primitive": "box",
+      "size_mm": [
+       40,
+       80,
+       40
+      ],
+      "attach": "link3",
+      "color": "#ffaa33",
+      "material": "aluminum",
+      "mass_g": 200
+     },
+     {
+      "name": "finger L",
+      "primitive": "box",
+      "size_mm": [
+       10,
+       70,
+       30
+      ],
+      "attach": "effector",
+      "color": "#888888",
+      "material": "steel",
+      "mass_g": 80
+     },
+     {
+      "name": "finger R",
+      "primitive": "box",
+      "size_mm": [
+       10,
+       70,
+       30
+      ],
+      "attach": "effector",
+      "color": "#888888",
+      "material": "steel",
+      "mass_g": 80
+     },
+     {
+      "name": "tray",
+      "primitive": "box",
+      "size_mm": [
+       350,
+       20,
+       180
+      ],
+      "attach": "base",
+      "color": "#404040",
+      "material": "plastic",
+      "mass_g": 400
+     },
+     {
+      "name": "holder",
+      "primitive": "cylinder",
+      "size_mm": [
+       100,
+       20,
+       100
+      ],
+      "attach": "base",
+      "color": "#666666",
+      "material": "rubber",
+      "mass_g": 150
+     }
+    ],
+    "motions": [
+     {
+      "step_title": "Grasp cups",
+      "duration_s": 3,
+      "cause_effect": "tool held in hands",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 90,
+        "shoulder": 55,
+        "elbow": -60,
+        "wrist": 70,
+        "gripper": 0,
+        "note": "reach above tumbler A"
+       },
+       {
+        "t": 0.6,
+        "base_yaw": 121,
+        "shoulder": 50,
+        "elbow": -55,
+        "wrist": 70,
+        "gripper": 0,
+        "note": "at tumbler A"
+       },
+       {
+        "t": 1,
+        "base_yaw": 121,
+        "shoulder": 50,
+        "elbow": -55,
+        "wrist": 70,
+        "gripper": 1,
+        "note": "grasp tumbler A"
+       }
+      ]
+     },
+     {
+      "step_title": "Pull-pour to mix",
+      "duration_s": 5,
+      "cause_effect": "stream forms froth appears",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 59,
+        "shoulder": 60,
+        "elbow": -65,
+        "wrist": 75,
+        "gripper": 1,
+        "note": "lift jug high"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 75,
+        "shoulder": 55,
+        "elbow": -60,
+        "wrist": 40,
+        "gripper": 1,
+        "note": "tilt jug pour stream"
+       },
+       {
+        "t": 1,
+        "base_yaw": 75,
+        "shoulder": 55,
+        "elbow": -60,
+        "wrist": 70,
+        "gripper": 1,
+        "note": "stop pour jug"
+       }
+      ]
+     },
+     {
+      "step_title": "Translate across workspace",
+      "duration_s": 4,
+      "cause_effect": "pour height changes stream continues",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 75,
+        "shoulder": 55,
+        "elbow": -60,
+        "wrist": 70,
+        "gripper": 1,
+        "note": "low at tray"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 99,
+        "shoulder": 60,
+        "elbow": -65,
+        "wrist": 75,
+        "gripper": 1,
+        "note": "raise to tumbler B"
+       },
+       {
+        "t": 1,
+        "base_yaw": 99,
+        "shoulder": 50,
+        "elbow": -55,
+        "wrist": 70,
+        "gripper": 1,
+        "note": "lower over tumbler B"
+       }
+      ]
+     },
+     {
+      "step_title": "Place finished drink",
+      "duration_s": 3,
+      "cause_effect": "cups held ready to serve",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 99,
+        "shoulder": 50,
+        "elbow": -55,
+        "wrist": 70,
+        "gripper": 1,
+        "note": "at tumbler B"
+       },
+       {
+        "t": 1,
+        "base_yaw": 110,
+        "shoulder": 52,
+        "elbow": -58,
+        "wrist": 70,
+        "gripper": 1,
+        "note": "hold cups together"
+       }
+      ]
+     },
+     {
+      "step_title": "Set down the metal jug",
+      "duration_s": 3,
+      "cause_effect": "jug rests clear",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 90,
+        "shoulder": 55,
+        "elbow": -60,
+        "wrist": 70,
+        "gripper": 1,
+        "note": "carry over tray"
+       },
+       {
+        "t": 0.6,
+        "base_yaw": 59,
+        "shoulder": 50,
+        "elbow": -55,
+        "wrist": 70,
+        "gripper": 1,
+        "note": "at jug spot"
+       },
+       {
+        "t": 1,
+        "base_yaw": 59,
+        "shoulder": 50,
+        "elbow": -55,
+        "wrist": 70,
+        "gripper": 0,
+        "note": "release jug"
+       }
+      ]
+     }
+    ],
+    "safety": {
+     "max_tool_speed_mm_s": 200,
+     "workspace_mm": [
+      600,
+      500,
+      400
+     ],
+     "estop": "top button",
+     "limits": [
+      "reach limit",
+      "speed limit"
+     ]
+    }
+   },
+   "meta": {
+    "dropped_steps": 0,
+    "dropped_modules": 0,
+    "robot_present": true
+   }
+  }
+ },
+ "robot": {
+  "name": "TehTarik Puller",
+  "summary": "high pours tea jug to tumblers",
+  "bench_mm": {
+   "w": 600.0,
+   "d": 400.0,
+   "h": 40.0
+  },
+  "objects": [
+   {
+    "name": "metal jug",
+    "kind": "pot",
+    "position_mm": [
+     -120.0,
+     60.0,
+     80.0
+    ],
+    "size_mm": [
+     90.0,
+     120.0,
+     90.0
+    ],
+    "color": "#c0c0c0"
+   },
+   {
+    "name": "tumbler A",
+    "kind": "cup",
+    "position_mm": [
+     120.0,
+     45.0,
+     80.0
+    ],
+    "size_mm": [
+     70.0,
+     90.0,
+     70.0
+    ],
+    "color": "#d0d0d0"
+   },
+   {
+    "name": "tumbler B",
+    "kind": "cup",
+    "position_mm": [
+     40.0,
+     45.0,
+     140.0
+    ],
+    "size_mm": [
+     70.0,
+     90.0,
+     70.0
+    ],
+    "color": "#aaaaaa"
+   },
+   {
+    "name": "drip tray",
+    "kind": "tray",
+    "position_mm": [
+     0.0,
+     10.0,
+     100.0
+    ],
+    "size_mm": [
+     350.0,
+     20.0,
+     180.0
+    ],
+    "color": "#404040"
+   }
+  ],
+  "base_position_mm": [
+   0.0,
+   0.0,
+   -120.0
+  ],
+  "link_lengths_mm": [
+   180.0,
+   160.0,
+   80.0
+  ],
+  "joint_limits_deg": {
+   "base_yaw": [
+    -120.0,
+    120.0
+   ],
+   "shoulder": [
+    -10.0,
+    80.0
+   ],
+   "elbow": [
+    -120.0,
+    0.0
+   ],
+   "wrist": [
+    -90.0,
+    90.0
+   ]
+  },
+  "effector_type": "two_finger",
+  "effector_description": "grips jug tumblers for pour",
+  "parts": [
+   {
+    "name": "base",
+    "primitive": "cylinder",
+    "size_mm": [
+     120.0,
+     60.0,
+     120.0
+    ],
+    "attach": "base",
+    "color": "#333333",
+    "material": "steel",
+    "mass_g": 1200.0
+   },
+   {
+    "name": "link1",
+    "primitive": "box",
+    "size_mm": [
+     60.0,
+     180.0,
+     60.0
+    ],
+    "attach": "link1",
+    "color": "#ff8800",
+    "material": "aluminum",
+    "mass_g": 600.0
+   },
+   {
+    "name": "joint1",
+    "primitive": "cylinder",
+    "size_mm": [
+     70.0,
+     50.0,
+     70.0
+    ],
+    "attach": "link1",
+    "color": "#222222",
+    "material": "steel",
+    "mass_g": 300.0
+   },
+   {
+    "name": "link2",
+    "primitive": "box",
+    "size_mm": [
+     50.0,
+     160.0,
+     50.0
+    ],
+    "attach": "link2",
+    "color": "#ff8800",
+    "material": "aluminum",
+    "mass_g": 500.0
+   },
+   {
+    "name": "joint2",
+    "primitive": "cylinder",
+    "size_mm": [
+     60.0,
+     40.0,
+     60.0
+    ],
+    "attach": "link2",
+    "color": "#222222",
+    "material": "steel",
+    "mass_g": 250.0
+   },
+   {
+    "name": "link3",
+    "primitive": "box",
+    "size_mm": [
+     40.0,
+     80.0,
+     40.0
+    ],
+    "attach": "link3",
+    "color": "#ffaa33",
+    "material": "aluminum",
+    "mass_g": 200.0
+   },
+   {
+    "name": "finger L",
+    "primitive": "box",
+    "size_mm": [
+     10.0,
+     70.0,
+     30.0
+    ],
+    "attach": "effector",
+    "color": "#888888",
+    "material": "steel",
+    "mass_g": 80.0
+   },
+   {
+    "name": "finger R",
+    "primitive": "box",
+    "size_mm": [
+     10.0,
+     70.0,
+     30.0
+    ],
+    "attach": "effector",
+    "color": "#888888",
+    "material": "steel",
+    "mass_g": 80.0
+   },
+   {
+    "name": "tray",
+    "primitive": "box",
+    "size_mm": [
+     350.0,
+     20.0,
+     180.0
+    ],
+    "attach": "base",
+    "color": "#404040",
+    "material": "plastic",
+    "mass_g": 400.0
+   },
+   {
+    "name": "holder",
+    "primitive": "cylinder",
+    "size_mm": [
+     100.0,
+     20.0,
+     100.0
+    ],
+    "attach": "base",
+    "color": "#666666",
+    "material": "rubber",
+    "mass_g": 150.0
+   }
+  ],
+  "motions": [
+   {
+    "step_title": "Grasp cups",
+    "duration_s": 3.0,
+    "cause_effect": "tool held in hands",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 120.0,
+      "shoulder": 67.58432071290434,
+      "elbow": -34.22625539046754,
+      "wrist": -90.0,
+      "gripper": 0,
+      "note": "reach above tumbler A"
+     },
+     {
+      "t": 0.6,
+      "base_yaw": 120.0,
+      "shoulder": 71.35692079725035,
+      "elbow": -56.98332210579264,
+      "wrist": -89.37359869145772,
+      "gripper": 0,
+      "note": "at tumbler A"
+     },
+     {
+      "t": 1,
+      "base_yaw": 120.0,
+      "shoulder": 65.3964193188291,
+      "elbow": -34.226255390467536,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "grasp tumbler A"
+     }
+    ]
+   },
+   {
+    "step_title": "Pull-pour to mix",
+    "duration_s": 5.0,
+    "cause_effect": "stream forms between vessels and froth appears",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 120.0,
+      "shoulder": 67.58432071290434,
+      "elbow": -34.22625539046754,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "lift jug high"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 120.0,
+      "shoulder": 65.11240022594885,
+      "elbow": -34.226255390467514,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "tilt jug pour stream"
+     },
+     {
+      "t": 1,
+      "base_yaw": 120.0,
+      "shoulder": 65.3964193188291,
+      "elbow": -34.226255390467536,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "stop pour jug"
+     }
+    ]
+   },
+   {
+    "step_title": "Translate across workspace",
+    "duration_s": 4.0,
+    "cause_effect": "pour height changes while stream continues",
+    "keyframes": [
+     {
+      "t": 0.0,
+      "base_yaw": 90.0,
+      "shoulder": 80.0,
+      "elbow": -77.78374943086001,
+      "wrist": -76.33175266735536,
+      "gripper": 1.0,
+      "note": "lift tool clear of the surface"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 90.0,
+      "shoulder": 80.0,
+      "elbow": -97.78374943086001,
+      "wrist": -76.33175266735536,
+      "gripper": 1.0,
+      "note": "base repositioning to the next patch"
+     },
+     {
+      "t": 1.0,
+      "base_yaw": 90.0,
+      "shoulder": 80.0,
+      "elbow": -82.78374943086001,
+      "wrist": -76.33175266735536,
+      "gripper": 1.0,
+      "note": "arrived at fresh patch"
+     }
+    ]
+   },
+   {
+    "step_title": "Place finished drink",
+    "duration_s": 3.0,
+    "cause_effect": "cups held together ready to serve",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 98.74616226255522,
+      "shoulder": 63.87506369918877,
+      "elbow": -34.226255390467514,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "at tumbler B"
+     },
+     {
+      "t": 1,
+      "base_yaw": 120.0,
+      "shoulder": 65.3964193188291,
+      "elbow": -34.226255390467536,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "hold cups together"
+     }
+    ]
+   },
+   {
+    "step_title": "Set down the metal jug",
+    "duration_s": 3.0,
+    "cause_effect": "the metal jug rests clear of the work area",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 59.03624346792648,
+      "shoulder": 71.83648828391291,
+      "elbow": -34.22625539046751,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "carry over tray"
+     },
+     {
+      "t": 0.6,
+      "base_yaw": 59.03624346792648,
+      "shoulder": 66.29592320594013,
+      "elbow": -34.22625539046752,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "at jug spot"
+     },
+     {
+      "t": 1,
+      "base_yaw": 59.03624346792648,
+      "shoulder": 70.05206905810287,
+      "elbow": -34.226255390467536,
+      "wrist": -90.0,
+      "gripper": 0,
+      "note": "release jug"
+     }
+    ]
+   }
+  ],
+  "safety": {
+   "max_tool_speed_mm_s": 200.0,
+   "workspace_mm": [
+    600.0,
+    500.0,
+    400.0
+   ],
+   "estop": "top button",
+   "limits": [
+    "reach limit",
+    "speed limit"
+   ]
+  },
+  "source": "muse",
+  "mobile_base": {}
+ },
+ "rating": 7.45,
+ "rating_notes": [
+  "Set down the metal jug step invented; jug never lifted in frames, analysis sequence is cup-to-cup/jug-to-cup pour then hold",
+  "drip tray object in robot/station has no frame referent",
+  "Invented jug set-down and drip tray presented as recovered, not marked not identified or fitted"
+ ],
+ "rating_dimensions": {
+  "step_fidelity": {
+   "score": 6.0,
+   "note": "First 4 steps match analysis procedure_steps and frame evidence of grasping tumblers and high pull-pour (frame t=10.01s, t=21.12s, t=23.36s). 5th step Set down the metal jug has no frame support - jug remains static on counter in all frames, sequence is jug to cups to cup-to-cup pour."
+  },
+  "cause_effect": {
+   "score": 8.0,
+   "note": "Effects stream forms/froth appears, pour height changes, cups held describe visible outcomes in frames t=10.01s, t=21.12s, t=25.56s. Generic tool held phrase weak but other effects grounded."
+  },
+  "readings": {
+   "score": 10.0,
+   "note": "Structured analysis readings=[] and readability notes no school science practical. No transcript, no legible instrument in frames. Blueprint correctly records no readings."
+  },
+  "apparatus": {
+   "score": 6.0,
+   "note": "Metal jug and 2x metal tumblers evidenced in frames and analysis. Drip tray in robot objects/station has no frame referent - counter/stall only. Materials vs apparatus kept separate in analysis."
+  },
+  "hazards": {
+   "score": 9.0,
+   "note": "Structured hazards=[] . No sharp, flame, chemical hazard clearly visible in frames beyond hot liquid which analysis did not label. Draft records no task hazard, correct against evidence."
+  },
+  "design_fit": {
+   "score": 7.0,
+   "note": "Arm with base_yaw/shoulder/elbow/wrist and two_finger gripper manifest supports grasp, high pour, translate motions evidenced. Dimensions and keyframes provided for all 5 script steps. No physical impossibility flagged, no fitted alternative needed."
+  },
+  "completeness": {
+   "score": 6.0,
+   "note": "Covers evidenced grasp, pull-pour, translate, hold. Extra jug set-down claimed as recovered and extra drip tray object not marked as not-identified/fitted, reducing honesty."
+  }
+ },
+ "blueprint_html": "",
+ "exports": {
+  "render": {
+   "method": "qtquick3d",
+   "gif": "action.gif",
+   "gif_bytes": 551970,
+   "frames": 30,
+   "note": "Rendered by Mimforge's QtQuick3D simulation (the same scene and motion path as the in-app 3D view) from this project's robot spec.",
+   "total_duration_s": 18.0,
+   "stills": [
+    {
+     "title": "Grasp cups",
+     "cause_effect": "tool held in hands",
+     "t": 1.14,
+     "step_index": 0,
+     "moment": 1,
+     "caption": "Grasp cups",
+     "file": "still-00.jpg",
+     "bytes": 24488
+    },
+    {
+     "title": "Grasp cups",
+     "cause_effect": "tool held in hands",
+     "t": 1.74,
+     "step_index": 0,
+     "moment": 2,
+     "caption": "Grasp cups",
+     "file": "still-01.jpg",
+     "bytes": 24599
+    },
+    {
+     "title": "Grasp cups",
+     "cause_effect": "tool held in hands",
+     "t": 2.28,
+     "step_index": 0,
+     "moment": 3,
+     "caption": "Grasp cups",
+     "file": "still-02.jpg",
+     "bytes": 24535
+    },
+    {
+     "title": "Pull-pour to mix",
+     "cause_effect": "stream forms between vessels and froth appears",
+     "t": 4.9,
+     "step_index": 1,
+     "moment": 1,
+     "caption": "Stirring the tumbler A",
+     "file": "still-03.jpg",
+     "bytes": 25234
+    },
+    {
+     "title": "Pull-pour to mix",
+     "cause_effect": "stream forms between vessels and froth appears",
+     "t": 5.9,
+     "step_index": 1,
+     "moment": 2,
+     "caption": "Stirring the tumbler A",
+     "file": "still-04.jpg",
+     "bytes": 25231
+    },
+    {
+     "title": "Pull-pour to mix",
+     "cause_effect": "stream forms between vessels and froth appears",
+     "t": 6.8,
+     "step_index": 1,
+     "moment": 3,
+     "caption": "Stirring the tumbler A",
+     "file": "still-05.jpg",
+     "bytes": 25212
+    },
+    {
+     "title": "Translate across workspace",
+     "cause_effect": "pour height changes while stream continues",
+     "t": 9.52,
+     "step_index": 2,
+     "moment": 1,
+     "caption": "Pouring into the tumbler A \u2014 level rising",
+     "file": "still-06.jpg",
+     "bytes": 27113
+    },
+    {
+     "title": "Translate across workspace",
+     "cause_effect": "pour height changes while stream continues",
+     "t": 10.32,
+     "step_index": 2,
+     "moment": 2,
+     "caption": "Pouring into the tumbler A \u2014 level rising",
+     "file": "still-07.jpg",
+     "bytes": 27048
+    },
+    {
+     "title": "Translate across workspace",
+     "cause_effect": "pour height changes while stream continues",
+     "t": 11.04,
+     "step_index": 2,
+     "moment": 3,
+     "caption": "Pouring into the tumbler A \u2014 level rising",
+     "file": "still-08.jpg",
+     "bytes": 27207
+    },
+    {
+     "title": "Place finished drink",
+     "cause_effect": "cups held together ready to serve",
+     "t": 13.14,
+     "step_index": 3,
+     "moment": 1,
+     "caption": "Placing the tumbler A in the drip tray",
+     "file": "still-09.jpg",
+     "bytes": 26549
+    },
+    {
+     "title": "Place finished drink",
+     "cause_effect": "cups held together ready to serve",
+     "t": 13.74,
+     "step_index": 3,
+     "moment": 2,
+     "caption": "Placing the tumbler A in the drip tray",
+     "file": "still-10.jpg",
+     "bytes": 26210
+    },
+    {
+     "title": "Place finished drink",
+     "cause_effect": "cups held together ready to serve",
+     "t": 14.28,
+     "step_index": 3,
+     "moment": 3,
+     "caption": "Placing the tumbler A in the drip tray",
+     "file": "still-11.jpg",
+     "bytes": 26104
+    },
+    {
+     "title": "Set down the metal jug",
+     "cause_effect": "the metal jug rests clear of the work area",
+     "t": 16.14,
+     "step_index": 4,
+     "moment": 1,
+     "caption": "Placing the metal jug in the drip tray",
+     "file": "still-12.jpg",
+     "bytes": 27906
+    },
+    {
+     "title": "Set down the metal jug",
+     "cause_effect": "the metal jug rests clear of the work area",
+     "t": 16.74,
+     "step_index": 4,
+     "moment": 2,
+     "caption": "Placing the metal jug in the drip tray",
+     "file": "still-13.jpg",
+     "bytes": 27985
+    },
+    {
+     "title": "Set down the metal jug",
+     "cause_effect": "the metal jug rests clear of the work area",
+     "t": 17.28,
+     "step_index": 4,
+     "moment": 3,
+     "caption": "Placing the metal jug in the drip tray",
+     "file": "still-14.jpg",
+     "bytes": 27961
+    }
+   ]
+  },
+  "blueprint": "/home/hatch/workspace/mimforge-audit/v2-proof/chai-lib1/exports/blueprint.html",
+  "qnx_package": "/home/hatch/workspace/mimforge-audit/v2-proof/chai-lib1/exports/qnx-package",
+  "qnx_host_check": {
+   "ok": true,
+   "stage": "run",
+   "output": "robot_task: steps=5 keyframes=14 validate=0\nROBOT_TASK OK"
+  },
+  "source_video": "chai-pouring-task.mp4",
+  "source_run": "chai-lib1"
+ },
+ "id": "873641a5dd00",
+ "created_at": 1797293054.188979,
+ "updated_at": 1797293164.073525
+}

@@ -1,0 +1,84 @@
+{
+ "run_id": "20261215-000153",
+ "video": "/home/hatch/workspace/your_files/mimforge-test-videos/ballistic-pendulum.mp4",
+ "video_sha256": "7ed2f5be787a10501ab0ddf9633d6b4b2ad1db42d634aa5f2bd4183930779bc5",
+ "project_id": "615bb38baf62",
+ "project_title": "Ballistic Pendulum Practical",
+ "task_name": "Ballistisches Pendel",
+ "steps": [
+  {
+   "title": "Place ball on ramp",
+   "effect": "ball held on ramp",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Release ball into pendulum catcher",
+   "effect": "ball caught and pendulum swings with dust/debris shifting, catcher displaced",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Read pendulum lift height",
+   "effect": "lift value obtained and recorded in table",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Repeat for next roll distance",
+   "effect": "new Pendelhub values appear in table (1.5, 2.8, 4.8 cm)",
+   "label": "recovered from video"
+  }
+ ],
+ "robot_name": "Pendel Bot",
+ "robot_source": "muse",
+ "rating": 7.55,
+ "rating_notes": [
+  "40 cm trial with / result not accounted for in blueprint steps/effects"
+ ],
+ "fitted_candidates": [
+  "Release ball into catcher",
+  "Read pendulum lift",
+  "Repeat next distance"
+ ],
+ "qnx_host_check": {
+  "ok": true,
+  "stage": "run",
+  "output": "robot_task: steps=4 keyframes=11 validate=0\nROBOT_TASK OK"
+ },
+ "timings_s": {
+  "analyse_s": 53.4,
+  "build_s": 79.5,
+  "export_s": 0.3
+ },
+ "total_s": 134.7,
+ "station_calls": [
+  {
+   "ts": "2026-12-15T00:02:48+0000",
+   "event": "station_call",
+   "route": "/ai/analyse-video",
+   "status": 200,
+   "latency_s": 25.32,
+   "request": "frames=12 duration_s=50.45",
+   "response_sha256_16": "7f492447677a1461",
+   "response_excerpt": "{\"apparatus\": [{\"name\": \"wooden roll-down ramp (Wurfrutsche)\", \"quantity\": 1, \"notes\": \"curved track mounted on chalkboard for rolling ball\"}, {\"name\": \"ballistic pendulum catcher tube on strings\", \"quantity\": 1, \"notes\": \"suspended catching tube, 6.5 g empty mass\"}, {\"name\": \"paper scale for vertical lift height\", \"quantity\": 1, \"notes\": \"pinned behind pendulum for reading pendulum lift\"}, {\"name"
+  },
+  {
+   "ts": "2026-12-15T00:03:26+0000",
+   "event": "station_call",
+   "route": "/ai/design",
+   "status": 200,
+   "latency_s": 38.3,
+   "request": "steps=4",
+   "response_sha256_16": "222a31d5c367961d",
+   "response_excerpt": "{\"modules\": [\"foot_left\", \"foot_right\", \"upright_left\", \"carriage\", \"pivot\", \"sensor_bracket\", \"optical_scale\", \"controller\", \"emergency_stop\"], \"end_effector\": \"two_prong_gripper\", \"dimensions_mm\": {\"bench_w\": 600, \"bench_d\": 400, \"ramp_len\": 300}, \"script_steps\": [{\"title\": \"Place ball on ramp\", \"action\": \"grasp\", \"detail\": \"grasp ball to ramp\"}, {\"title\": \"Release ball into catcher\", \"action\": "
+  },
+  {
+   "ts": "2026-12-15T00:03:38+0000",
+   "event": "station_call",
+   "route": "/ai/rate-blueprint",
+   "status": 200,
+   "latency_s": 12.11,
+   "request": "round=1",
+   "response_sha256_16": "8eab876ab72b56e7",
+   "response_excerpt": "{\"rating\": {\"overall\": 7.55, \"dimension_scores\": {\"step_fidelity\": 8, \"cause_effect\": 7, \"readings\": 7, \"apparatus\": 8, \"hazards\": 9, \"design_fit\": 8, \"completeness\": 6}, \"dimension_notes\": {\"step_fidelity\": \"4 steps match evidenced sequence place-release-read-repeat; order matches frames t=18.91,27.32,23.12,31.53-35.73\", \"cause_effect\": \"Effects state ball held, caught/swings, lift obtained; phra"
+  }
+ ]
+}
