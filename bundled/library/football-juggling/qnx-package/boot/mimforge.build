@@ -1,0 +1,40 @@
+# mimforge.build - QNX 8.0 IFS buildfile fragment for the Mimforge
+# machine-control system (x86_64 QEMU target; adapt the boot section
+# for real hardware).
+#
+# Build:  mkifs mimforge.build mimforge.ifs
+#         qemu-system-x86_64 -kernel mimforge.ifs ...
+#
+# Boot/startup ordering is a safety property of this system: the
+# independent safety monitor starts FIRST and the machine controller
+# is only launched after the monitor's name is registered. The
+# controller refuses to run unsupervised (it exits if the monitor is
+# unreachable), so this ordering is defence in depth, not the only
+# guard. CPU budgets: QNX 8.0 removed APS (sched_aps buildfile
+# directives no longer exist), so each process applies its own POSIX
+# SCHED_SPORADIC budget at startup (safety 20%, control 30%) on top
+# of SCHED_FIFO priority separation (monitor 60, heartbeat 51,
+# control 50) - see plat_aps_setup_safety() in platform_qnx.c.
+
+[virtual=x86_64,bios +compress] boot = {
+    startup-x86_64 -v
+    PATH=/proc/boot procnto-smp-instr
+}
+
+[+script] .script = {
+    # --- 1. Safety monitor first ----------------------------------
+    # It applies its SCHED_SPORADIC 20% CPU budget itself at startup
+    # (QNX 8.0 has no sched_aps buildfile directives).
+    mimforge_safety_monitor_qnx &
+
+    # --- 2. Wait until the monitor has registered its name ---------
+    waitfor /dev/name/local/mimforge_monitor 10
+
+    # --- 3. Only then launch the machine controller ----------------
+    # It applies its SCHED_SPORADIC 30% CPU budget itself at startup.
+    mimforge_machine_controller_qnx 2.0
+}
+
+# Binaries (built with Makefile.qnx, SDP 8.0 / qcc gcc_ntox86_64)
+mimforge_safety_monitor_qnx
+mimforge_machine_controller_qnx

@@ -1,0 +1,1087 @@
+{
+ "title": "Football Juggling Practical",
+ "owner_email": "",
+ "video_path": "/home/hatch/workspace/your_files/mimforge-test-videos/football-task.mp4",
+ "video_sha256": "21a2e43498e1cab784eb13863f22eb9a868045864337e3b0c8b4c0dfa5532291",
+ "task_name": "Football passing drill",
+ "task_summary": "Players stand in a circle on a football pitch and repeatedly pass footballs to each other using feet and head, moving the ball around the group.",
+ "apparatus": [
+  "football",
+  "training marker cone"
+ ],
+ "steps": [
+  {
+   "title": "Stand in circle formation",
+   "detail": "Machine must position players in a loose circle on the pitch facing inward.",
+   "cause_effect": "players are spaced around the workspace",
+   "action": "translate",
+   "start_s": 0.0,
+   "end_s": 7.7,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "df7160c18959"
+  },
+  {
+   "title": "Kick ball to next player",
+   "detail": "Machine must kick the football with the foot toward another player in the circle.",
+   "cause_effect": "ball travels across the grass to another player",
+   "action": "translate",
+   "start_s": 7.7,
+   "end_s": 15.3,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "1b12ae71a9f2"
+  },
+  {
+   "title": "Control and return pass",
+   "detail": "Machine must receive the incoming ball with foot or body and pass it on to another player.",
+   "cause_effect": "ball moves continuously between players",
+   "action": "translate",
+   "start_s": 15.3,
+   "end_s": 23.0,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "b17d2ff87754"
+  },
+  {
+   "title": "Head the ball in play",
+   "detail": "Machine must head the high ball to keep it in play within the circle.",
+   "cause_effect": "ball stays airborne and remains in the drill",
+   "action": "hold",
+   "start_s": 23.0,
+   "end_s": 30.6,
+   "confidence": 0.75,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "3eea4cb2b837"
+  }
+ ],
+ "cannot_identify": "",
+ "design": {
+  "analysis": {
+   "apparatus": [
+    {
+     "name": "football",
+     "quantity": 3,
+     "notes": "white footballs seen being kicked and headed between players"
+    },
+    {
+     "name": "training marker cone",
+     "quantity": 4,
+     "notes": "small yellow markers on grass marking drill area"
+    }
+   ],
+   "materials": [],
+   "hazards": [],
+   "actions": [
+    {
+     "t_seconds": 6.36,
+     "label": "translate"
+    },
+    {
+     "t_seconds": 8.93,
+     "label": "translate"
+    },
+    {
+     "t_seconds": 14.03,
+     "label": "translate"
+    },
+    {
+     "t_seconds": 16.57,
+     "label": "translate"
+    },
+    {
+     "t_seconds": 19.14,
+     "label": "translate"
+    },
+    {
+     "t_seconds": 21.67,
+     "label": "translate"
+    },
+    {
+     "t_seconds": 29.35,
+     "label": "hold"
+    }
+   ],
+   "sequence": "Players stand in a circle on a football pitch and repeatedly pass footballs to each other using feet and head, moving the ball around the group.",
+   "quantities": {},
+   "confidence": {
+    "apparatus": 0.85,
+    "materials": 1,
+    "actions": 0.6,
+    "overall": 0.75
+   },
+   "practical_title": "Football passing drill",
+   "subject": "",
+   "procedure_steps": [
+    {
+     "title": "Stand in circle formation",
+     "detail": "Machine must position players in a loose circle on the pitch facing inward.",
+     "action": "translate",
+     "effect": "players are spaced around the workspace"
+    },
+    {
+     "title": "Kick ball to next player",
+     "detail": "Machine must kick the football with the foot toward another player in the circle.",
+     "action": "translate",
+     "effect": "ball travels across the grass to another player"
+    },
+    {
+     "title": "Control and return pass",
+     "detail": "Machine must receive the incoming ball with foot or body and pass it on to another player.",
+     "action": "translate",
+     "effect": "ball moves continuously between players"
+    },
+    {
+     "title": "Head the ball in play",
+     "detail": "Machine must head the high ball to keep it in play within the circle.",
+     "action": "hold",
+     "effect": "ball stays airborne and remains in the drill"
+    }
+   ],
+   "measured_quantities": [],
+   "variation_axes": [],
+   "readings": [],
+   "readability": {
+    "readable": true,
+    "reasons": [
+     "task is a sports drill, not a school science practical, but procedure is clearly visible"
+    ]
+   },
+   "meta": {
+    "dropped": {
+     "apparatus": 0,
+     "materials": 0,
+     "hazards": 0,
+     "actions": 0,
+     "procedure_steps": 0,
+     "measured_quantities": 0,
+     "variation_axes": 0,
+     "readings": 0
+    }
+   }
+  },
+  "design": {
+   "modules": [
+    "foot_left",
+    "foot_right",
+    "carriage",
+    "controller",
+    "emergency_stop"
+   ],
+   "end_effector": "two_prong_gripper",
+   "dimensions_mm": {
+    "bench_w": 1200,
+    "bench_d": 800,
+    "reach": 540
+   },
+   "script_steps": [
+    {
+     "title": "Stand in circle formation",
+     "action": "translate",
+     "detail": "Move to circle spot"
+    },
+    {
+     "title": "Kick ball to next player",
+     "action": "translate",
+     "detail": "Kick ball across"
+    },
+    {
+     "title": "Control and return pass",
+     "action": "translate",
+     "detail": "Receive and pass on"
+    },
+    {
+     "title": "Head the ball in play",
+     "action": "hold",
+     "detail": "Hold head pose"
+    }
+   ],
+   "notes": [
+    "circle drill",
+    "kick pass",
+    "keep ball moving"
+   ],
+   "robot": {
+    "name": "Pass Drill Bot",
+    "summary": "Kicking bot for circle pass drill",
+    "station": {
+     "bench_mm": {
+      "w": 1200,
+      "d": 800,
+      "h": 40
+     },
+     "objects": [
+      {
+       "name": "football",
+       "kind": "bowl",
+       "position_mm": [
+        150,
+        60,
+        0
+       ],
+       "size_mm": [
+        220,
+        220,
+        220
+       ],
+       "color": "#ffffff"
+      },
+      {
+       "name": "cone_left",
+       "kind": "generic",
+       "position_mm": [
+        -200,
+        20,
+        -100
+       ],
+       "size_mm": [
+        100,
+        150,
+        100
+       ],
+       "color": "#ff6600"
+      },
+      {
+       "name": "cone_right",
+       "kind": "generic",
+       "position_mm": [
+        200,
+        20,
+        -100
+       ],
+       "size_mm": [
+        100,
+        150,
+        100
+       ],
+       "color": "#ff6600"
+      },
+      {
+       "name": "pass_zone",
+       "kind": "tray",
+       "position_mm": [
+        -150,
+        10,
+        50
+       ],
+       "size_mm": [
+        150,
+        20,
+        150
+       ],
+       "color": "#00aa00"
+      }
+     ]
+    },
+    "arm": {
+     "base_position_mm": [
+      0,
+      0,
+      -250
+     ],
+     "link_lengths_mm": [
+      300,
+      280,
+      120
+     ],
+     "joint_limits_deg": {
+      "base_yaw": [
+       -180,
+       180
+      ],
+      "shoulder": [
+       -20,
+       80
+      ],
+      "elbow": [
+       -120,
+       0
+      ],
+      "wrist": [
+       -90,
+       90
+      ]
+     }
+    },
+    "end_effector_spec": {
+     "type": "generic_gripper",
+     "description": "Flat foot kicker"
+    },
+    "parts": [
+     {
+      "name": "base",
+      "primitive": "box",
+      "size_mm": [
+       200,
+       80,
+       200
+      ],
+      "attach": "base",
+      "color": "#333333",
+      "material": "steel",
+      "mass_g": 2500
+     },
+     {
+      "name": "turret",
+      "primitive": "cylinder",
+      "size_mm": [
+       120,
+       100,
+       120
+      ],
+      "attach": "base",
+      "color": "#555555",
+      "material": "steel",
+      "mass_g": 1200
+     },
+     {
+      "name": "upper_arm",
+      "primitive": "box",
+      "size_mm": [
+       80,
+       300,
+       80
+      ],
+      "attach": "link1",
+      "color": "#0066ff",
+      "material": "aluminum",
+      "mass_g": 900
+     },
+     {
+      "name": "elbow_j",
+      "primitive": "cylinder",
+      "size_mm": [
+       90,
+       90,
+       90
+      ],
+      "attach": "link1",
+      "color": "#222222",
+      "material": "steel",
+      "mass_g": 600
+     },
+     {
+      "name": "forearm",
+      "primitive": "box",
+      "size_mm": [
+       60,
+       280,
+       60
+      ],
+      "attach": "link2",
+      "color": "#0099ff",
+      "material": "aluminum",
+      "mass_g": 700
+     },
+     {
+      "name": "wrist_j",
+      "primitive": "sphere",
+      "size_mm": [
+       70,
+       70,
+       70
+      ],
+      "attach": "link2",
+      "color": "#222222",
+      "material": "steel",
+      "mass_g": 400
+     },
+     {
+      "name": "shank",
+      "primitive": "box",
+      "size_mm": [
+       50,
+       120,
+       50
+      ],
+      "attach": "link3",
+      "color": "#cccccc",
+      "material": "plastic",
+      "mass_g": 300
+     },
+     {
+      "name": "foot_pad",
+      "primitive": "box",
+      "size_mm": [
+       120,
+       40,
+       80
+      ],
+      "attach": "effector",
+      "color": "#ff0000",
+      "material": "rubber",
+      "mass_g": 350
+     }
+    ],
+    "motions": [
+     {
+      "step_title": "Stand in circle formation",
+      "duration_s": 3,
+      "cause_effect": "Move so players spaced",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 37,
+        "shoulder": 45,
+        "elbow": -80,
+        "wrist": -30,
+        "gripper": 0,
+        "note": "face cone_left"
+       },
+       {
+        "t": 1,
+        "base_yaw": 45,
+        "shoulder": 40,
+        "elbow": -70,
+        "wrist": -25,
+        "gripper": 0,
+        "note": "turn inward"
+       }
+      ]
+     },
+     {
+      "step_title": "Kick ball to next player",
+      "duration_s": 2.5,
+      "cause_effect": "Kick so ball travels",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 121,
+        "shoulder": 50,
+        "elbow": -85,
+        "wrist": -30,
+        "gripper": 0,
+        "note": "reach football"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 121,
+        "shoulder": 30,
+        "elbow": -50,
+        "wrist": -15,
+        "gripper": 0,
+        "note": "kick football"
+       },
+       {
+        "t": 1,
+        "base_yaw": 121,
+        "shoulder": 45,
+        "elbow": -75,
+        "wrist": -25,
+        "gripper": 0,
+        "note": "follow football"
+       }
+      ]
+     },
+     {
+      "step_title": "Control and return pass",
+      "duration_s": 2.5,
+      "cause_effect": "Trap so ball moves on",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 63,
+        "shoulder": 45,
+        "elbow": -75,
+        "wrist": -25,
+        "gripper": 0,
+        "note": "reach pass_zone"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 143,
+        "shoulder": 32,
+        "elbow": -55,
+        "wrist": -15,
+        "gripper": 0,
+        "note": "pass to cone_right"
+       },
+       {
+        "t": 1,
+        "base_yaw": 143,
+        "shoulder": 45,
+        "elbow": -75,
+        "wrist": -25,
+        "gripper": 0,
+        "note": "withdraw"
+       }
+      ]
+     },
+     {
+      "step_title": "Head the ball in play",
+      "duration_s": 2,
+      "cause_effect": "Lift so ball stays in play",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 121,
+        "shoulder": 60,
+        "elbow": -40,
+        "wrist": 10,
+        "gripper": 0,
+        "note": "rise to football"
+       },
+       {
+        "t": 1,
+        "base_yaw": 121,
+        "shoulder": 62,
+        "elbow": -42,
+        "wrist": 10,
+        "gripper": 0,
+        "note": "hold high ball"
+       }
+      ]
+     }
+    ],
+    "safety": {
+     "max_tool_speed_mm_s": 250,
+     "workspace_mm": [
+      1200,
+      800,
+      600
+     ],
+     "estop": "top button",
+     "limits": [
+      "joint clamp",
+      "speed cap"
+     ]
+    }
+   },
+   "meta": {
+    "dropped_steps": 0,
+    "dropped_modules": 0,
+    "robot_present": true
+   }
+  }
+ },
+ "robot": {
+  "name": "Pass Drill Bot",
+  "summary": "Kicking bot for circle pass drill",
+  "bench_mm": {
+   "w": 1200.0,
+   "d": 800.0,
+   "h": 40.0
+  },
+  "objects": [
+   {
+    "name": "football",
+    "kind": "bowl",
+    "position_mm": [
+     150.0,
+     60.0,
+     0.0
+    ],
+    "size_mm": [
+     220.0,
+     220.0,
+     220.0
+    ],
+    "color": "#ffffff"
+   },
+   {
+    "name": "cone_left",
+    "kind": "generic",
+    "position_mm": [
+     -200.0,
+     20.0,
+     -100.0
+    ],
+    "size_mm": [
+     100.0,
+     150.0,
+     100.0
+    ],
+    "color": "#ff6600"
+   },
+   {
+    "name": "cone_right",
+    "kind": "generic",
+    "position_mm": [
+     200.0,
+     20.0,
+     -100.0
+    ],
+    "size_mm": [
+     100.0,
+     150.0,
+     100.0
+    ],
+    "color": "#ff6600"
+   },
+   {
+    "name": "pass_zone",
+    "kind": "tray",
+    "position_mm": [
+     -150.0,
+     10.0,
+     50.0
+    ],
+    "size_mm": [
+     150.0,
+     20.0,
+     150.0
+    ],
+    "color": "#00aa00"
+   }
+  ],
+  "base_position_mm": [
+   0.0,
+   0.0,
+   -250.0
+  ],
+  "link_lengths_mm": [
+   300.0,
+   280.0,
+   120.0
+  ],
+  "joint_limits_deg": {
+   "base_yaw": [
+    -180.0,
+    180.0
+   ],
+   "shoulder": [
+    -20.0,
+    80.0
+   ],
+   "elbow": [
+    -120.0,
+    0.0
+   ],
+   "wrist": [
+    -90.0,
+    90.0
+   ]
+  },
+  "effector_type": "generic_gripper",
+  "effector_description": "Flat foot kicker",
+  "parts": [
+   {
+    "name": "base",
+    "primitive": "box",
+    "size_mm": [
+     200.0,
+     80.0,
+     200.0
+    ],
+    "attach": "base",
+    "color": "#333333",
+    "material": "steel",
+    "mass_g": 2500.0
+   },
+   {
+    "name": "turret",
+    "primitive": "cylinder",
+    "size_mm": [
+     120.0,
+     100.0,
+     120.0
+    ],
+    "attach": "base",
+    "color": "#555555",
+    "material": "steel",
+    "mass_g": 1200.0
+   },
+   {
+    "name": "upper_arm",
+    "primitive": "box",
+    "size_mm": [
+     80.0,
+     300.0,
+     80.0
+    ],
+    "attach": "link1",
+    "color": "#0066ff",
+    "material": "aluminum",
+    "mass_g": 900.0
+   },
+   {
+    "name": "elbow_j",
+    "primitive": "cylinder",
+    "size_mm": [
+     90.0,
+     90.0,
+     90.0
+    ],
+    "attach": "link1",
+    "color": "#222222",
+    "material": "steel",
+    "mass_g": 600.0
+   },
+   {
+    "name": "forearm",
+    "primitive": "box",
+    "size_mm": [
+     60.0,
+     280.0,
+     60.0
+    ],
+    "attach": "link2",
+    "color": "#0099ff",
+    "material": "aluminum",
+    "mass_g": 700.0
+   },
+   {
+    "name": "wrist_j",
+    "primitive": "sphere",
+    "size_mm": [
+     70.0,
+     70.0,
+     70.0
+    ],
+    "attach": "link2",
+    "color": "#222222",
+    "material": "steel",
+    "mass_g": 400.0
+   },
+   {
+    "name": "shank",
+    "primitive": "box",
+    "size_mm": [
+     50.0,
+     120.0,
+     50.0
+    ],
+    "attach": "link3",
+    "color": "#cccccc",
+    "material": "plastic",
+    "mass_g": 300.0
+   },
+   {
+    "name": "foot_pad",
+    "primitive": "box",
+    "size_mm": [
+     120.0,
+     40.0,
+     80.0
+    ],
+    "attach": "effector",
+    "color": "#ff0000",
+    "material": "rubber",
+    "mass_g": 350.0
+   }
+  ],
+  "motions": [
+   {
+    "step_title": "Stand in circle formation",
+    "duration_s": 3.0,
+    "cause_effect": "players are spaced around the workspace",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 36.86989764584402,
+      "shoulder": 80.0,
+      "elbow": -91.44760503648045,
+      "wrist": -84.54116534231537,
+      "gripper": 0,
+      "note": "face cone_left"
+     },
+     {
+      "t": 1,
+      "base_yaw": 45.0,
+      "shoulder": 40.0,
+      "elbow": -70.0,
+      "wrist": -25.0,
+      "gripper": 0,
+      "note": "turn inward"
+     }
+    ]
+   },
+   {
+    "step_title": "Kick ball to next player",
+    "duration_s": 2.5,
+    "cause_effect": "ball travels across the grass to another player",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 120.96375653207352,
+      "shoulder": 80.0,
+      "elbow": -52.28320626271593,
+      "wrist": -90.0,
+      "gripper": 0,
+      "note": "reach football"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 120.96375653207352,
+      "shoulder": 80.0,
+      "elbow": -71.02698363563684,
+      "wrist": -90.0,
+      "gripper": 0,
+      "note": "kick football"
+     },
+     {
+      "t": 1,
+      "base_yaw": 120.96375653207352,
+      "shoulder": 80.0,
+      "elbow": -59.550409633634324,
+      "wrist": -90.0,
+      "gripper": 0,
+      "note": "follow football"
+     }
+    ]
+   },
+   {
+    "step_title": "Control and return pass",
+    "duration_s": 2.5,
+    "cause_effect": "ball moves continuously between players",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 63.43494882292201,
+      "shoulder": 80.0,
+      "elbow": -102.16583481961743,
+      "wrist": -54.90143350105677,
+      "gripper": 0,
+      "note": "reach pass_zone"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 143.13010235415598,
+      "shoulder": 80.0,
+      "elbow": -103.72464554886672,
+      "wrist": -72.98490045412589,
+      "gripper": 0,
+      "note": "pass to cone_right"
+     },
+     {
+      "t": 1,
+      "base_yaw": 143.0,
+      "shoulder": 45.0,
+      "elbow": -75.0,
+      "wrist": -25.0,
+      "gripper": 0,
+      "note": "withdraw"
+     }
+    ]
+   },
+   {
+    "step_title": "Head the ball in play",
+    "duration_s": 2.0,
+    "cause_effect": "ball stays airborne and remains in the drill",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 120.96375653207352,
+      "shoulder": 80.0,
+      "elbow": -52.28320626271593,
+      "wrist": -90.0,
+      "gripper": 0,
+      "note": "rise to football"
+     },
+     {
+      "t": 1,
+      "base_yaw": 121.0,
+      "shoulder": 62.0,
+      "elbow": -42.0,
+      "wrist": 10.0,
+      "gripper": 0,
+      "note": "hold high ball"
+     }
+    ]
+   }
+  ],
+  "safety": {
+   "max_tool_speed_mm_s": 250,
+   "workspace_mm": [
+    1200.0,
+    800.0,
+    600.0
+   ],
+   "estop": "top button",
+   "limits": [
+    "joint clamp",
+    "speed cap"
+   ]
+  },
+  "source": "muse",
+  "mobile_base": {}
+ },
+ "rating": 7.0,
+ "rating_notes": [
+  "pass_zone tray and cone_left/cone_right objects not evidenced; only football and training marker cone in analysis",
+  "1200mm bench arm cannot translate players, kick field distances, or head airborne ball; reach vs field scale unaddressed"
+ ],
+ "rating_dimensions": {
+  "step_fidelity": {
+   "score": 8.0,
+   "note": "4 blueprint steps match 4 evidenced procedure_steps and visible actions in frames t=6.36s kick, t=16.57s high ball, t=29.35s hold/head; order correct, no invented missing steps."
+  },
+  "cause_effect": {
+   "score": 8.0,
+   "note": "Each step states visible outcome matching analysis effects: spaced players, ball travels, ball moves continuously, ball stays airborne; all have referent in football passing drill."
+  },
+  "readings": {
+   "score": 10.0,
+   "note": "Structured analysis lists readings [] and measured_quantities [] with readability reason task is sports drill; no legible readings expected and blueprint claims none, so no missing expected reading."
+  },
+  "apparatus": {
+   "score": 7.0,
+   "note": "Footballs and yellow marker cones evidenced in frames e.g. t=6.36s, t=14.03s; blueprint includes football and cones but invents cone_left/cone_right split and pass_zone tray not in evidence and generic_gripper effector."
+  },
+  "hazards": {
+   "score": 5.0,
+   "note": "Structured analysis hazards [] and frames show open pitch with no visible hazard; blueprint records no hazard, correctly leaving no unrecorded visible hazard."
+  },
+  "design_fit": {
+   "score": 2.0,
+   "note": "Bench robot 1200x800mm reach 540mm cannot perform field-scale required motions: position players in circle, kick ball metres across grass, head high ball; no physical limitations or fitted alternatives address impossibility."
+  },
+  "completeness": {
+   "score": 8.0,
+   "note": "Blueprint accounts for evidenced steps, apparatus, zero readings/hazards; no silent omission of evidenced items, though design infeasibility not marked as not identified."
+  }
+ },
+ "blueprint_html": "",
+ "exports": {
+  "render": {
+   "method": "qtquick3d",
+   "gif": "action.gif",
+   "gif_bytes": 561823,
+   "frames": 30,
+   "note": "Rendered by Mimforge's QtQuick3D simulation (the same scene and motion path as the in-app 3D view) from this project's robot spec.",
+   "total_duration_s": 10.0,
+   "stills": [
+    {
+     "title": "Stand in circle formation",
+     "cause_effect": "players are spaced around the workspace",
+     "t": 1.14,
+     "step_index": 0,
+     "moment": 1,
+     "caption": "Stand in circle formation",
+     "file": "still-00.jpg",
+     "bytes": 23241
+    },
+    {
+     "title": "Stand in circle formation",
+     "cause_effect": "players are spaced around the workspace",
+     "t": 1.74,
+     "step_index": 0,
+     "moment": 2,
+     "caption": "Stand in circle formation",
+     "file": "still-01.jpg",
+     "bytes": 23562
+    },
+    {
+     "title": "Stand in circle formation",
+     "cause_effect": "players are spaced around the workspace",
+     "t": 2.28,
+     "step_index": 0,
+     "moment": 3,
+     "caption": "Stand in circle formation",
+     "file": "still-02.jpg",
+     "bytes": 23223
+    },
+    {
+     "title": "Kick ball to next player",
+     "cause_effect": "ball travels across the grass to another player",
+     "t": 3.95,
+     "step_index": 1,
+     "moment": 1,
+     "caption": "Kicking the football across \u2014 ball travelling through the air",
+     "file": "still-03.jpg",
+     "bytes": 23398
+    },
+    {
+     "title": "Kick ball to next player",
+     "cause_effect": "ball travels across the grass to another player",
+     "t": 4.45,
+     "step_index": 1,
+     "moment": 2,
+     "caption": "Kicking the football across \u2014 ball travelling through the air",
+     "file": "still-04.jpg",
+     "bytes": 24941
+    },
+    {
+     "title": "Kick ball to next player",
+     "cause_effect": "ball travels across the grass to another player",
+     "t": 4.9,
+     "step_index": 1,
+     "moment": 3,
+     "caption": "Kicking the football across \u2014 ball travelling through the air",
+     "file": "still-05.jpg",
+     "bytes": 25124
+    },
+    {
+     "title": "Control and return pass",
+     "cause_effect": "ball moves continuously between players",
+     "t": 6.45,
+     "step_index": 2,
+     "moment": 1,
+     "caption": "Kicking the football across \u2014 ball travelling through the air",
+     "file": "still-06.jpg",
+     "bytes": 23246
+    },
+    {
+     "title": "Control and return pass",
+     "cause_effect": "ball moves continuously between players",
+     "t": 6.95,
+     "step_index": 2,
+     "moment": 2,
+     "caption": "Kicking the football across \u2014 ball travelling through the air",
+     "file": "still-07.jpg",
+     "bytes": 26075
+    },
+    {
+     "title": "Control and return pass",
+     "cause_effect": "ball moves continuously between players",
+     "t": 7.4,
+     "step_index": 2,
+     "moment": 3,
+     "caption": "Kicking the football across \u2014 ball travelling through the air",
+     "file": "still-08.jpg",
+     "bytes": 26738
+    },
+    {
+     "title": "Head the ball in play",
+     "cause_effect": "ball stays airborne and remains in the drill",
+     "t": 8.76,
+     "step_index": 3,
+     "moment": 1,
+     "caption": "Head the ball in play",
+     "file": "still-09.jpg",
+     "bytes": 24378
+    },
+    {
+     "title": "Head the ball in play",
+     "cause_effect": "ball stays airborne and remains in the drill",
+     "t": 9.16,
+     "step_index": 3,
+     "moment": 2,
+     "caption": "Head the ball in play",
+     "file": "still-10.jpg",
+     "bytes": 24554
+    },
+    {
+     "title": "Head the ball in play",
+     "cause_effect": "ball stays airborne and remains in the drill",
+     "t": 9.52,
+     "step_index": 3,
+     "moment": 3,
+     "caption": "Head the ball in play",
+     "file": "still-11.jpg",
+     "bytes": 23730
+    }
+   ]
+  },
+  "blueprint": "/home/hatch/workspace/mimforge-audit/v2-proof/football-lib1/exports/blueprint.html",
+  "qnx_package": "/home/hatch/workspace/mimforge-audit/v2-proof/football-lib1/exports/qnx-package",
+  "qnx_host_check": {
+   "ok": true,
+   "stage": "run",
+   "output": "robot_task: steps=4 keyframes=10 validate=0\nROBOT_TASK OK"
+  },
+  "source_video": "football-task.mp4",
+  "source_run": "football-lib1"
+ },
+ "id": "b8bfe040f53f",
+ "created_at": 1797293173.202172,
+ "updated_at": 1797293275.3215003
+}

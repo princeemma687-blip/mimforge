@@ -1,0 +1,81 @@
+{
+ "run_id": "20261215-000606",
+ "video": "/home/hatch/workspace/your_files/mimforge-test-videos/football-task.mp4",
+ "video_sha256": "21a2e43498e1cab784eb13863f22eb9a868045864337e3b0c8b4c0dfa5532291",
+ "project_id": "b8bfe040f53f",
+ "project_title": "Football Juggling Practical",
+ "task_name": "Football passing drill",
+ "steps": [
+  {
+   "title": "Stand in circle formation",
+   "effect": "players are spaced around the workspace",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Kick ball to next player",
+   "effect": "ball travels across the grass to another player",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Control and return pass",
+   "effect": "ball moves continuously between players",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Head the ball in play",
+   "effect": "ball stays airborne and remains in the drill",
+   "label": "recovered from video"
+  }
+ ],
+ "robot_name": "Pass Drill Bot",
+ "robot_source": "muse",
+ "rating": 7.0,
+ "rating_notes": [
+  "pass_zone tray and cone_left/cone_right objects not evidenced; only football and training marker cone in analysis",
+  "1200mm bench arm cannot translate players, kick field distances, or head airborne ball; reach vs field scale unaddressed"
+ ],
+ "fitted_candidates": [],
+ "qnx_host_check": {
+  "ok": true,
+  "stage": "run",
+  "output": "robot_task: steps=4 keyframes=10 validate=0\nROBOT_TASK OK"
+ },
+ "timings_s": {
+  "analyse_s": 28.6,
+  "build_s": 73.3,
+  "export_s": 0.2
+ },
+ "total_s": 108.6,
+ "station_calls": [
+  {
+   "ts": "2026-12-15T00:06:41+0000",
+   "event": "station_call",
+   "route": "/ai/analyse-video",
+   "status": 200,
+   "latency_s": 9.99,
+   "request": "frames=12 duration_s=30.63",
+   "response_sha256_16": "6c76cca36261bd12",
+   "response_excerpt": "{\"apparatus\": [{\"name\": \"football\", \"quantity\": 3, \"notes\": \"white footballs seen being kicked and headed between players\"}, {\"name\": \"training marker cone\", \"quantity\": 4, \"notes\": \"small yellow markers on grass marking drill area\"}], \"materials\": [], \"hazards\": [], \"actions\": [{\"t_seconds\": 6.36, \"label\": \"translate\"}, {\"t_seconds\": 8.93, \"label\": \"translate\"}, {\"t_seconds\": 14.03, \"label\": \"tra"
+  },
+  {
+   "ts": "2026-12-15T00:07:15+0000",
+   "event": "station_call",
+   "route": "/ai/design",
+   "status": 200,
+   "latency_s": 33.44,
+   "request": "steps=4",
+   "response_sha256_16": "e06280fe878dcdbd",
+   "response_excerpt": "{\"modules\": [\"foot_left\", \"foot_right\", \"carriage\", \"controller\", \"emergency_stop\"], \"end_effector\": \"two_prong_gripper\", \"dimensions_mm\": {\"bench_w\": 1200, \"bench_d\": 800, \"reach\": 540}, \"script_steps\": [{\"title\": \"Stand in circle formation\", \"action\": \"translate\", \"detail\": \"Move to circle spot\"}, {\"title\": \"Kick ball to next player\", \"action\": \"translate\", \"detail\": \"Kick ball across\"}, {\"title"
+  },
+  {
+   "ts": "2026-12-15T00:07:29+0000",
+   "event": "station_call",
+   "route": "/ai/rate-blueprint",
+   "status": 200,
+   "latency_s": 14.17,
+   "request": "round=1",
+   "response_sha256_16": "d1176f95c633bafd",
+   "response_excerpt": "{\"rating\": {\"overall\": 7, \"dimension_scores\": {\"step_fidelity\": 8, \"cause_effect\": 8, \"readings\": 10, \"apparatus\": 7, \"hazards\": 5, \"design_fit\": 2, \"completeness\": 8}, \"dimension_notes\": {\"step_fidelity\": \"4 blueprint steps match 4 evidenced procedure_steps and visible actions in frames t=6.36s kick, t=16.57s high ball, t=29.35s hold/head; order correct, no invented missing steps.\", \"cause_effect"
+  }
+ ]
+}

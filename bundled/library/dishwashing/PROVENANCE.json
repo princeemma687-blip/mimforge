@@ -1,0 +1,96 @@
+{
+ "run_id": "20261214-083539",
+ "video": "/home/hatch/workspace/your_files/mimforge-test-videos/dishwashing-task.mp4",
+ "video_sha256": "3fca1f80ded636063ce509cee4fffd1473aa76e349169fbb83790ef786fcf802",
+ "project_id": "2ae01d097a11",
+ "project_title": "Dishwashing Robot Test",
+ "task_name": "Washing dishes",
+ "steps": [
+  {
+   "title": "Grasp the sponge",
+   "effect": "sponge is held in hand",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Scrub dishes with soap",
+   "effect": "soap suds form and dishes become clean",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Move and rinse across sink",
+   "effect": "soap washes off and water runs clear",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Place finished dishes",
+   "effect": "clean dish is placed in rack",
+   "label": "recovered from video"
+  }
+ ],
+ "robot_name": "Dishwash Mimforge",
+ "robot_source": "muse",
+ "rating": 8.05,
+ "rating_notes": [
+  "Materials vs apparatus not kept separate in blueprint objects list",
+  "Final place into drying rack not clearly seen in frames; only release at t=45.91s with rack at back"
+ ],
+ "fitted_candidates": [
+  "Grasp sponge",
+  "Scrub dishes",
+  "Rinse dishes",
+  "Place dishes"
+ ],
+ "qnx_host_check": {
+  "ok": true,
+  "stage": "run",
+  "output": "robot_task: steps=4 keyframes=15 validate=0\nROBOT_TASK OK"
+ },
+ "timings_s": {
+  "analyse_s": 21.0,
+  "build_s": 148.9,
+  "export_s": 0.9
+ },
+ "total_s": 172.5,
+ "station_calls": [
+  {
+   "ts": "2026-12-14T08:36:01+0000",
+   "event": "station_call",
+   "route": "/ai/analyse-video",
+   "status": 200,
+   "latency_s": 9.2,
+   "request": "frames=12 duration_s=58.02",
+   "response_sha256_16": "acc26e45541ed954",
+   "response_excerpt": "{\"apparatus\": [{\"name\": \"kitchen sink with faucet\", \"quantity\": 1, \"notes\": \"stainless steel sink with running water\"}, {\"name\": \"sponge\", \"quantity\": 1, \"notes\": \"yellow and green scouring sponge held in hand\"}, {\"name\": \"dish drying rack\", \"quantity\": 1, \"notes\": \"white plastic rack at back of sink\"}], \"materials\": [{\"name\": \"water\", \"notes\": \"running tap water in sink\"}, {\"name\": \"dish soap\", \""
+  },
+  {
+   "ts": "2026-12-14T08:36:58+0000",
+   "event": "station_call",
+   "route": "/ai/design",
+   "status": 0,
+   "latency_s": 56.75,
+   "request": "steps=4",
+   "response_sha256_16": "e07a767ef83a98d7",
+   "response_excerpt": "{\"error\": \"Remote end closed connection without response\"}"
+  },
+  {
+   "ts": "2026-12-14T08:37:28+0000",
+   "event": "station_call",
+   "route": "/ai/design",
+   "status": 200,
+   "latency_s": 27.13,
+   "request": "steps=4",
+   "response_sha256_16": "fe6e3ac2854d7dfa",
+   "response_excerpt": "{\"modules\": [\"upright_left\", \"upright_right\", \"carriage\", \"sensor_bracket\", \"controller\", \"emergency_stop\", \"top_beam\", \"foot_left\"], \"end_effector\": \"two_prong_gripper\", \"dimensions_mm\": {\"bench_w\": 800, \"bench_d\": 600, \"arm_l1\": 250, \"arm_l2\": 220, \"tool_l3\": 120}, \"script_steps\": [{\"title\": \"Grasp sponge\", \"action\": \"grasp\", \"detail\": \"Grasp sponge in sink\"}, {\"title\": \"Scrub dishes\", \"action\":"
+  },
+  {
+   "ts": "2026-12-14T08:37:45+0000",
+   "event": "station_call",
+   "route": "/ai/rate-blueprint",
+   "status": 200,
+   "latency_s": 16.75,
+   "request": "round=1",
+   "response_sha256_16": "fdb0111e63aae761",
+   "response_excerpt": "{\"rating\": {\"overall\": 8.05, \"dimension_scores\": {\"step_fidelity\": 8, \"cause_effect\": 8, \"readings\": 9, \"apparatus\": 7, \"hazards\": 8, \"design_fit\": 8, \"completeness\": 8}, \"dimension_notes\": {\"step_fidelity\": \"4 steps match structured procedure_steps content and order; supported by frames t=2.4s grasp, t=7.24s pour, t=16.92s-36.24s scrub, t=41.07s-55.59s rinse/hold; place in rack implied by release"
+  }
+ ]
+}
