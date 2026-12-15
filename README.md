@@ -1,23 +1,23 @@
 # Mimforge
 
-**Teachers demonstrate once. Mimforge builds the machine that teaches it
-again — safely.**
+**Show the task once. Mimforge builds the robot that does it — safely.**
 
-A teacher records a practical once, on video. Mimforge reads that video,
-works out the cause and effect of each action, designs a robot that can
-perform the same task, simulates it in 3D doing the work, and produces
-one self-contained HTML engineering blueprint plus a QNX 8.0 control
-package generated from the robot's own spec.
+A worker, technician or trainer records a task once, on video.
+Mimforge reads that video, works out the cause and effect of each
+action, designs a robot that can perform the same task, simulates it
+in 3D doing the work, and produces one self-contained HTML engineering
+blueprint plus a QNX 8.0 control package generated from the robot's
+own spec.
 
 ## Flow
 
 1. **Projects** — create a project, import a video of a person doing a task.
 2. **Video Analysis** — the analysis station identifies the task and its
-   steps with cause → effect per action. The teacher approves, edits or
+   steps with cause → effect per action.  The user approves, edits or
    declines every step. Anything the video cannot identify is only fitted
-   in with the teacher's explicit approval, and stays labelled
-   *fitted / teacher-approved* — never presented as recovered. Every
-   video returns an answer; no demonstration is met with an error.
+   in with the user's explicit approval, and stays labelled
+   *fitted / user-approved* — never presented as recovered. Every
+   video returns an answer; no task video is met with an error.
 3. **Build** — the design station creates a task-shaped robot (station,
    arm, end effector, dimensions, motions, safety limits) and rates its
    own blueprint draft, correcting below 6.5/10 before rendering.
@@ -41,17 +41,23 @@ serves `/dev/mimforge` devctl commands. Scheduling is SCHED_FIFO with
 the monitor above the controller. The motion table in each exported
 package (`robot_task.c`) is generated from that robot's spec.
 
-Verified on target (QNX 8.0.0 x86_64 under QEMU, CI run 8, 13 Dec
-2026): monitor registered the controller (100 ms heartbeat, 300 ms
+Verified on target (QNX 8.0.0 x86_64 under QEMU, CI run 17,
+15 Dec 2026, https://github.com/princeemma687-blip/mimforge/actions/runs/49488009380):
+monitor registered the controller (100 ms heartbeat, 300 ms
 deadline), 20 timing cycles completed (`state=COMPLETE, edges=41,
 rejected=0`), `/dev/mimforge` served while running, killing the
-controller mid-motion latched a stop (`STOP LATCHED, HEARTBEAT_LOST`).
-Timing honesty: under QEMU software emulation the guest clock ran ~2x
-slow (measured mean period 4.004 s vs 2.0 s target, jitter 0.000011 s;
-control loop 20,275 deadline misses of 40,542, worst lateness
-0.655 ms) — emulation artefacts; the safety behaviour held as designed.
-Host verification: 257 checks, 0 failures (93 timing + 127 safety +
-37 real-time services).
+controller mid-motion latched a stop (`STOP LATCHED, HEARTBEAT_LOST`)
+and the restart supervisor began restarting the controller
+(restart 1/3 in 250 ms; respawn completion on target remains
+unproven). The session closed with `SESSION OK`. Controller
+abilities SPAWN/IO/MEM_PHYS/PRIORITY were denied and locked after
+setup, and sustained deadline misses stepped the speed cap down
+through the degraded-mode levels. Timing honesty: under QEMU
+software emulation the guest clock ran ~2x slow (measured mean
+period 4.004201 s vs 2.0 s target, jitter 0.002805 s; control loop
+20,586 deadline misses of 40,530, worst lateness 3.973 ms) —
+emulation artefacts; the safety behaviour held as designed.
+Host verification: 261 checks, 0 failures.
 
 QNX-native mechanisms in the package (details and evidence states in
 `qnx_template/README.md`): CPU isolation keeps supervision fed: on QNX 8.0 (which discontinued
@@ -70,13 +76,15 @@ re-registration); the controller drops unneeded process abilities
 after setup (`procmgr_ability`); the IFS boot buildfile
 (`qnx_template/boot/mimforge.build`) starts the monitor before the
 controller; state transitions emit tracelogger events. The
-two-process core is proven on target (run 8); the mechanisms added
-14 Dec 2026 are host-tested with their qcc/QEMU evidence run pending.
+two-process core and the mechanisms above are proven on target
+(run 17, 15 Dec 2026); respawn completion remains unproven.
 
 ## Run
 
-Windows: download the installer from the `build-windows` workflow
-artifact (`mimforge-v2-installer`), run it, sign in, import a task video.
+Windows: download the installer from the latest `build-windows` run
+(run 22: https://github.com/princeemma687-blip/mimforge/actions/runs/49487956156,
+artifact `mimforge-v2-installer`), run it, sign in, import a task video.
+Linux: run from source below.
 
 From source (Python 3.12):
 
@@ -91,10 +99,12 @@ PYTHONPATH=src python -m mimforge_v2
 python -m pytest tests/ -q
 ```
 
-38 tests, including controller-path tests (step approval, fitted-step
-accept/decline, sign-off, export files, simulation state), dry-task
-effect tests (sweeping produces dust, never suds), step-splitting
-tests, and a 39/39 live UI control audit (`tools/ui_audit.py`).
+116 tests, including controller-path tests (step approval, fitted-step
+accept/decline, sign-off, export files, simulation state), session
+persistence and account-gating tests, Windows video-path tests,
+dry-task effect tests (sweeping produces dust, never suds),
+step-splitting tests, and a 135/135 live UI control audit at
+1366x768 and 1024x600.
 
 ## QNX evidence
 
