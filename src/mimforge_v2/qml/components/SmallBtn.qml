@@ -12,5 +12,14 @@ Rectangle {
     scale: mouse.pressed ? 0.95 : 1.0
     Behavior on scale { NumberAnimation { duration: 100 } }
     Text { id: label; anchors.centerIn: parent; text: parent.text; color: T.txt; font.pixelSize: 11; font.bold: true }
-    MouseArea { id: mouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: parent.clicked() }
+    MouseArea {
+        id: mouse
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        // Never swallow the wheel: list regions under the button must
+        // keep scrolling (T2 scroll fix).
+        onWheel: (wheel) => { wheel.accepted = false }
+        onClicked: parent.clicked()
+    }
 }

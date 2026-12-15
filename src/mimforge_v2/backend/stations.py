@@ -27,14 +27,31 @@ class Stations:
         self.timeout = timeout
 
     def _post(self, route, payload, request_summary):
+        from .auth import AuthNetworkError
         url = self.base_url + route
         body = json.dumps(payload).encode()
         start = time.time()
-        for attempt in range(2):
+        refreshed_after_401 = False
+        network_retried = False
+        while True:
+            try:
+                # force=True only on the 401 retry: refresh once, then
+                # replay the request once with the fresh token.
+                token = self.auth.token(force=refreshed_after_401)
+            except AuthNetworkError as exc:
+                # Transient refresh failure with no still-valid token:
+                # surface as a station network error (status 0) so the
+                # builder's retry/friendly-offline handling applies.
+                # SessionExpiredError / NotSignedInError propagate
+                # as-is: retrying the station cannot fix them.
+                if self.runlog:
+                    self.runlog.station(route, 0, time.time() - start,
+                                        request_summary, {"error": exc.detail})
+                raise StationError(route, 0, f"network error: {exc.detail}") from exc
             req = urllib.request.Request(
                 url, data=body,
                 headers={"Content-Type": "application/json", "User-Agent": "Mimforge/2.0",
-                         "Authorization": f"Bearer {self.auth.token()}"},
+                         "Authorization": f"Bearer {token}"},
                 method="POST")
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -45,11 +62,19 @@ class Stations:
                 return data
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode(errors="replace")[:500]
+                if exc.code == 401 and not refreshed_after_401:
+                    # Token rejected (expired server-side): refresh
+                    # once and retry the request once.
+                    refreshed_after_401 = True
+                    if self.runlog:
+                        self.runlog.log("station_401_token_refresh", route=route)
+                    continue
                 if self.runlog:
                     self.runlog.station(route, exc.code, time.time() - start, request_summary, {"error": detail})
                 raise StationError(route, exc.code, detail) from exc
             except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as exc:
-                if attempt == 0:
+                if not network_retried:
+                    network_retried = True
                     time.sleep(2)
                     continue
                 reason = getattr(exc, "reason", exc)

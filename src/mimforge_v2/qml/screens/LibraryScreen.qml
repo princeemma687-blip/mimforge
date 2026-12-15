@@ -1,45 +1,68 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 import "../theme.js" as T
 import "../components"
 
 Item {
     property var ctrl
-    Column {
+    ColumnLayout {
         anchors.fill: parent; anchors.margins: 24; spacing: 14
         Text { text: "Library"; color: T.txt; font.pixelSize: 26; font.bold: true }
-        Text { text: "Exported blueprints and QNX control packages from your projects."; color: T.mut; font.pixelSize: 14 }
+        Text { text: "Ready-made practicals to open in simulation, plus exported blueprints and QNX control packages from your projects."; color: T.mut; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
         Text {
             visible: ctrl.libraryItems.length === 0
-            text: "Nothing exported yet. Build a robot, then use Export HTML + QNX on the Blueprint tab."
-            color: T.mut; font.pixelSize: 13
+            text: "Nothing here yet. Build a robot, then use Export HTML + QNX on the Blueprint tab."
+            color: T.mut; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true
         }
         Flickable {
-            width: parent.width; height: parent.height - 120
-            contentHeight: col.height; clip: true
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            id: libScroll
+            objectName: "libraryScroll"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: width
+            contentHeight: col.height
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
             Column {
-                id: col; width: parent.width; spacing: 10
+                id: col; width: libScroll.width - 14; spacing: 10
                 Repeater {
                     model: ctrl.libraryItems
                     delegate: Card {
-                        width: col.width; height: 74
-                        Row {
+                        width: col.width
+                        height: modelData.kind === "practical" ? 92 : 74
+                        RowLayout {
                             anchors.fill: parent; anchors.margins: 14; spacing: 12
-                            Text { text: modelData.kind === "blueprint" ? "📘" : "⚙"; font.pixelSize: 22; anchors.verticalCenter: parent.verticalCenter }
-                            Column {
-                                width: parent.width - 220; anchors.verticalCenter: parent.verticalCenter
-                                Text { text: modelData.project + " — " + (modelData.kind === "blueprint" ? "Engineering Blueprint (HTML)" : "QNX Control Package"); color: T.txt; font.pixelSize: 14; font.bold: true }
-                                Text { text: modelData.path; color: T.mut; font.pixelSize: 11; elide: Text.ElideMiddle; width: parent.width }
+                            Text {
+                                text: modelData.kind === "practical" ? "⬢" : (modelData.kind === "blueprint" ? "📘" : "⚙")
+                                font.pixelSize: 22
                             }
-                            Chip { text: modelData.exists ? "On disk" : "Missing"; chipColor: modelData.exists ? T.ok : T.bad; anchors.verticalCenter: parent.verticalCenter }
+                            Column {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    text: modelData.kind === "practical"
+                                        ? modelData.project
+                                        : modelData.project + " — " + (modelData.kind === "blueprint" ? "Engineering Blueprint (HTML)" : "QNX Control Package")
+                                    color: T.txt; font.pixelSize: 14; font.bold: true; elide: Text.ElideRight; width: parent.width
+                                }
+                                Text {
+                                    visible: modelData.kind === "practical"
+                                    text: "Task: " + (modelData.task || "") + (modelData.robot ? "  ·  Robot: " + modelData.robot : "") + ((modelData.rating || 0) > 0 ? "  ·  Rating " + Number(modelData.rating).toFixed(1) + "/10" : "  ·  Rating unavailable")
+                                    color: T.cyan; font.pixelSize: 12; elide: Text.ElideRight; width: parent.width
+                                }
+                                Text {
+                                    visible: modelData.kind !== "practical"
+                                    text: modelData.path; color: T.mut; font.pixelSize: 11; elide: Text.ElideMiddle; width: parent.width
+                                }
+                            }
+                            Chip { text: modelData.exists ? "On disk" : "Missing"; chipColor: modelData.exists ? T.ok : T.bad }
                             GlowButton {
-                                objectName: "libraryOpenBtn"
-                                text: modelData.kind === "blueprint" ? "Open blueprint" : "Open folder"
-                                primary: false
+                                objectName: modelData.kind === "practical" ? "practicalOpenBtn" : "libraryOpenBtn"
+                                text: modelData.kind === "practical" ? "Open simulation" : (modelData.kind === "blueprint" ? "Open blueprint" : "Open folder")
+                                primary: modelData.kind === "practical"
                                 enabledBtn: modelData.exists
-                                anchors.verticalCenter: parent.verticalCenter
-                                onClicked: ctrl.openPath(modelData.path)
+                                onClicked: modelData.kind === "practical" ? ctrl.openLibraryPractical(modelData.id) : ctrl.openPath(modelData.path)
                             }
                         }
                     }

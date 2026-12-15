@@ -322,6 +322,81 @@ def _ground_object(spec):
     return None
 
 
+def _soil_object(spec):
+    """Earthwork surface for digging strokes (channel bank, soil
+    bed, mud): ground/floor kinds first, then soil-named objects."""
+    ground = _ground_object(spec)
+    if ground:
+        return ground
+    for o in spec.objects:
+        if any(h in o["name"].lower() for h in
+               ("bank", "channel", "soil", "mud", "furrow", "earth", "bed")) \
+                and o["kind"] not in ("tap", "sink", "bottle", "sponge"):
+            return o
+    return None
+
+
+def _press_object(spec):
+    """Work surface for press/flatten strokes (dough slab, board):
+    press/dough-named objects, never fixtures like taps or sinks."""
+    for o in spec.objects:
+        if any(h in o["name"].lower() for h in
+               ("dough", "press", "slab", "board", "flatbread", "roti", "chapati")) \
+                and o["kind"] not in ("tap", "sink", "bottle", "sponge"):
+            return o
+    return None
+
+
+# gripper -> blade centre of the rendered hand tool (RobotScene tool
+# model: blade at 27 scene units, 0.32 u/mm). A short-handled tool:
+# station arms' joint limits cannot place a long tool's blade on a
+# close-in work surface, a trowel-length tool they can.
+_TOOL_BLADE_MM = 85.0
+
+
+def _blade_point(spec, base, yaw, sh, el, wr):
+    """World blade-centre point for a pose (patch offset applied)."""
+    pose = {"base_yaw": yaw, "shoulder": sh, "elbow": el,
+            "wrist": wr, "gripper": 1.0}
+    eff = spec.effector_position(pose)
+    a3 = math.radians(sh + el + wr)
+    yr = math.radians(yaw)
+    ax = [-math.cos(yr) * math.cos(a3), math.sin(a3),
+          math.sin(yr) * math.cos(a3)]
+    blade = [eff[j] + ax[j] * _TOOL_BLADE_MM for j in range(3)]
+    blade[0] += base[0] - spec.base_position_mm[0]
+    return blade
+
+
+def _dig_stroke_pose(spec, base, tip):
+    """Joint pose whose held-tool blade lands closest to `tip`.
+
+    Tries tool pitches the arm's joint limits can actually hold,
+    back-solves the gripper point from the blade point, refines it
+    against the solved pose's real tool axis, and scores each
+    candidate by forward kinematics (IK clamping included). Blade
+    depth error counts double: a buried or hovering blade reads as
+    not digging."""
+    best = None
+    for pitch in (-55.0, -50.0, -45.0, -40.0, -35.0, -30.0):
+        yaw0, _, _, _ = _solve(spec, tip, pitch, base=base)
+        for scale in (0.7, 0.85, 1.0, 1.15, 1.3):
+            for dyaw in (-20.0, -10.0, 0.0, 10.0, 20.0):
+                a3 = math.radians(pitch)
+                yr = math.radians(yaw0 + dyaw)
+                axis = [-math.cos(yr) * math.cos(a3), math.sin(a3),
+                        math.sin(yr) * math.cos(a3)]
+                grip = [tip[j] - axis[j] * _TOOL_BLADE_MM * scale for j in range(3)]
+                yaw, sh, el, wr = _solve(spec, grip, pitch, base=base)
+                blade = _blade_point(spec, base, yaw, sh, el, wr)
+                err = ((blade[0] - tip[0]) ** 2 + 2.0 * (blade[1] - tip[1]) ** 2
+                       + (blade[2] - tip[2]) ** 2)
+                if best is None or err < best[0]:
+                    best = (err, yaw, sh, el, wr)
+    _, yaw, sh, el, wr = best
+    return yaw, sh, el, wr
+
+
 def _patch_base(spec, patch_index):
     from .taskfx import patch_offsets
     offs = patch_offsets(spec)
@@ -350,6 +425,14 @@ def retarget_motions(spec):
             and not title_low.startswith(("grasp", "pick", "grab", "hold"))
         moving = title_low.startswith("move") or any(
             w in title_low for w in ("translate", "reposition", "next patch"))
+        # earthwork strokes are title-gated like sweeping ("Grasp
+        # the hoe" must not gain digging strokes)
+        digging = any(w in title_low for w in (
+            "dig", "hoe", "mud", "soil", "channel", "shape", "shaping",
+            "scrape", "shovel", "rake", "trench", "furrow", "bank",
+            "earth", "clear", "plant", "mould", "mold", "level")) \
+            and not title_low.startswith(("grasp", "pick", "grab", "hold")) \
+            and not moving
         rinsing = any(w in text_all for w in ("rinse", "wet"))
         base = _patch_base(spec, patch_index)
         if moving:
@@ -391,6 +474,32 @@ def retarget_motions(spec):
                                             note=f"sweep stroke — brush contacts {ground['name']}"))
                 motion.keyframes = sorted(motion.keyframes + strokes, key=lambda k: k.t)
                 count += len(strokes)
+        # insert digging strokes: push-pull keyframes that put the
+        # tool into the soil surface, so the motion program itself
+        # performs the earthwork (unseen-proof gap, 2026-12-15: the
+        # station's push/pull keyframes read as near-static holds
+        # because nothing put the tool visibly into the bank).
+        if digging and not any("dig stroke" in k.note for k in motion.keyframes):
+            soil = _soil_object(spec)
+            if soil:
+                off = base[0] - spec.base_position_mm[0]
+                soil_top = soil["position_mm"][1] + soil["size_mm"][1]
+                cx, cz = soil["position_mm"][0] + off, soil["position_mm"][2]
+                strokes = []
+                # Aim the tool BLADE into the soil: the rendered
+                # tool extends ~85 mm past the gripper.
+                # Station joint limits often clamp a nominal pitch,
+                # so search pitch candidates and keep the pose whose
+                # forward-kinematics blade point lands closest to
+                # the desired soil point. Push-pull offsets = strokes.
+                for t, (ox, oz) in ((0.38, (-35, 5)), (0.58, (35, -5)), (0.76, (-10, 18))):
+                    tip = [cx + ox, soil_top - 8, cz + oz]
+                    yaw, sh, el, wr = _dig_stroke_pose(spec, base, tip)
+                    strokes.append(Keyframe(t=t, base_yaw=yaw, shoulder=sh, elbow=el,
+                                            wrist=wr, gripper=1.0,
+                                            note=f"dig stroke — tool works {soil['name']}"))
+                motion.keyframes = sorted(motion.keyframes + strokes, key=lambda k: k.t)
+                count += len(strokes)
         # insert scrub strokes so the motion program itself performs them
         if scrubbing and not any("scrub stroke" in k.note for k in motion.keyframes):
             obj = None
@@ -415,6 +524,35 @@ def retarget_motions(spec):
                                             note=f"scrub stroke — sponge contacts {obj['name']}"))
                 motion.keyframes = sorted(motion.keyframes + strokes, key=lambda k: k.t)
                 count += len(strokes)
+        # insert press strokes: repeated press-down keyframes on the
+        # work surface so flattening/rolling reads as work, not a
+        # hover (obbattu unseen proof, 2026-12-15: station press
+        # keyframes left the gripper floating above the slab).
+        pressing = any(w in title_low for w in (
+            "press", "flatten", "roll out", "knead", "pat down")) \
+            and not title_low.startswith(("grasp", "pick", "grab", "hold")) \
+            and not moving
+        if pressing and not any("press stroke" in k.note for k in motion.keyframes):
+            surf = _press_object(spec)
+            if surf is None:
+                for kf in motion.keyframes:
+                    surf = _target_object(spec, motion, kf)
+                    if surf:
+                        break
+            if surf:
+                off = base[0] - spec.base_position_mm[0]
+                top = surf["position_mm"][1] + surf["size_mm"][1]
+                cx, cz = surf["position_mm"][0] + off, surf["position_mm"][2]
+                strokes = []
+                for t, (ox, oz, dy) in ((0.38, (-24, 4, 6)), (0.58, (24, -4, 6)),
+                                        (0.76, (0, 10, 4))):
+                    yaw, sh, el, wr = _solve(spec, [cx + ox, top + dy, cz + oz],
+                                             -80.0, base=base)
+                    strokes.append(Keyframe(t=t, base_yaw=yaw, shoulder=sh, elbow=el,
+                                            wrist=wr, gripper=0.15,
+                                            note=f"press stroke — press {surf['name']}"))
+                motion.keyframes = sorted(motion.keyframes + strokes, key=lambda k: k.t)
+                count += len(strokes)
         if rinsing and not any("under tap" in k.note.lower() or "rinse" in k.note.lower()
                                for k in motion.keyframes):
             tap = _obj_kind(spec, ("tap",))
@@ -428,13 +566,17 @@ def retarget_motions(spec):
                 motion.keyframes.sort(key=lambda k: k.t)
                 count += 1
         for kf in motion.keyframes:
-            if kf.note.startswith(("scrub stroke —", "sweep stroke —")):
+            if kf.note.startswith(("scrub stroke —", "sweep stroke —", "dig stroke —",
+                                   "press stroke —")):
                 continue  # inserted strokes are already IK-solved
             obj = _target_object(spec, motion, kf)
             if obj is None:
                 continue
             target, pitch = _contact_target(spec, motion, kf, obj)
-            if sweeping and obj is _ground_object(spec):
+            if (sweeping and obj is _ground_object(spec)) or \
+                    (digging and obj is _soil_object(spec)) or \
+                    (pressing and obj is _press_object(spec)):
+                # work happens at the current base patch, not patch 0
                 off = base[0] - spec.base_position_mm[0]
                 target = [target[0] + off, target[1], target[2]]
             yaw, sh, el, wr = _solve(spec, target, pitch, base=base)

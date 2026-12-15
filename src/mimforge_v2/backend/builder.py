@@ -15,7 +15,7 @@ from .qnxgen import generate_qnx_package, host_compile_check
 from .specbuilder import build_spec_from_steps, retarget_motions
 from .stations import StationError
 
-STAGES = ["Analyzing Video", "Creating Robotics", "Analyzing Material Prices",
+STAGES = ["Analyzing Video", "Creating Robotics", "Estimating Material Prices",
           "Checking Blueprint", "Rendering Blueprint"]
 RATING_THRESHOLD = 6.5
 MAX_RATING_ROUNDS = 3
@@ -30,7 +30,45 @@ class Builder:
 
     # ------------------------------------------------------------ analyse
     def analyse(self, project, max_frames=12):
+        try:
+            return self._analyse(project, max_frames=max_frames)
+        except Exception as exc:
+            # No-fail rule: a failed analysis still leaves an honest
+            # answer state on the project — what happened, in plain
+            # words, with the next step — persisted before the
+            # failure is surfaced. Steps stay empty-but-explained;
+            # nothing is invented to fill the gap.
+            reason = self._analysis_failure_reason(exc)
+            if project.steps:
+                # Re-analysis failed: the previous recovered steps
+                # stay (they came from this same video); only the
+                # new attempt is explained as failed.
+                reason += " Your previous analysis below is unchanged."
+            project.cannot_identify = reason
+            try:
+                self.store.save(project)
+            except Exception:
+                pass  # the original failure is the one to surface
+            if self.runlog:
+                self.runlog.log("analysis_failed", error=repr(exc),
+                                detail=getattr(exc, "detail", ""))
+            raise
+
+    @staticmethod
+    def _analysis_failure_reason(exc) -> str:
+        from .friendly import friendly_error
+        if isinstance(exc, StationError) and exc.status == 0:
+            return ("Mimforge couldn't reach its analysis station — check your "
+                    "internet connection and press Analyze again. Your video "
+                    "and projects are safe on this device.")
+        return friendly_error(exc, "analysis")
+
+    def _analyse(self, project, max_frames=12):
         self.progress(0, "Sampling frames from the video…")
+        # Repair paths saved by older builds ("/C:/...") before any
+        # file access, and keep the repaired path on the project.
+        from .frames import normalize_video_path
+        project.video_path = normalize_video_path(project.video_path)
         info = video_info(project.video_path)
         project.video_sha256 = video_sha256(project.video_path)
         frames = sample_frames(project.video_path, max_frames=max_frames)
@@ -38,7 +76,7 @@ class Builder:
         if self.runlog:
             self.runlog.log("video_imported", path=project.video_path,
                             sha256=project.video_sha256, **info)
-        self.progress(0, f"Analysing {len(frames)} frames with the Muse station…")
+        self.progress(0, f"Analysing {len(frames)} frames…")
         hints = ("Split the procedure into distinct steps for each evidenced action "
                  "phase: grasp/pick up the tool, the main repeated action, move/"
                  "translate across the workspace, and place/finish. Never collapse "
@@ -437,6 +475,12 @@ class Builder:
                     break
                 except StationError as exc:
                     if exc.status not in (0, 502, 503) or attempt == 3:
+                        # Build failure leaves the approved steps and
+                        # the saved project untouched; the UI shows a
+                        # plain retry message (friendly mapping).
+                        if self.runlog:
+                            self.runlog.log("build_failed", error=str(exc),
+                                            note="approved steps left intact")
                         raise
                     if self.runlog:
                         self.runlog.log("design_retry", attempt=attempt + 1, error=str(exc))
@@ -462,9 +506,14 @@ class Builder:
                                         reason="no referent in analysis evidence")
                     continue
                 # collapse station-invented patch variants
-                # (dirt_patch_A/_B/_C) into one workspace object:
-                # patches are base positions, not separate apparatus
-                base = o["name"].rsplit("_", 1)[0] if o["name"].rsplit("_", 1)[-1].upper() in ("A", "B", "C", "D") else o["name"]
+                # (dirt_patch_A/_B/_C, channel_patch1/2) into one
+                # workspace object: patches are base positions, not
+                # separate apparatus
+                import re as _re
+                base = _re.sub(r"(_patch\d*|_?\d+)$", "", o["name"]) \
+                    if _re.search(r"(_patch\d*|_\d+|_[A-Da-d])$", o["name"]) else o["name"]
+                if base == o["name"] and o["name"].rsplit("_", 1)[-1].upper() in ("A", "B", "C", "D"):
+                    base = o["name"].rsplit("_", 1)[0]
                 if base != o["name"]:
                     if base in seen_bases:
                         if self.runlog:
@@ -495,36 +544,63 @@ class Builder:
             retargeted = retarget_motions(spec)
             if self.runlog:
                 self.runlog.log("motion_retarget", keyframes=retargeted,
-                                note="IK solved to Muse station objects; layout/semantics from design station")
+                                note="IK solved to station objects; layout/semantics from design station")
             project.robot = spec
             project.design = {**(project.design or {}), "design": design}
             fitted_candidates = self._fitted_candidates(design, approved)
-            self.progress(2, "Estimating material prices…")
+            # Local estimate_costs() from built-in material rates —
+            # not a station call; the blueprint labels them estimates.
+            self.progress(2, "Estimating from local material rates — labelled estimates in the blueprint")
             costs = estimate_costs(spec)
             if self.runlog:
                 self.runlog.log("cost_estimate", tiers=costs["tiers"])
             self.progress(3, f"Checking the blueprint draft (round {round_no})…")
-            draft = self._blueprint_draft(project, spec, costs)
+            draft = self._blueprint_draft(project, spec, costs, analysis)
+            rating_body = None
             try:
                 rating = self.stations.rate_blueprint(
                     frames, duration_s, analysis, draft, design=design,
                     rating_round=round_no, previous_rating=previous_rating)
+                rating_body = rating.get("rating") if isinstance(rating.get("rating"), dict) else rating
             except StationError as exc:
                 if self.runlog:
                     self.runlog.log("rating_failed", error=str(exc))
-                rating = {"overall": 0.0, "gaps": [], "correction_targets": []}
-            rating_body = rating.get("rating") if isinstance(rating.get("rating"), dict) else rating
+            if rating_body is None:
+                # Rating station unreachable: keep this design and
+                # show it honestly as unrated. Never substitute 0.0
+                # (an outage is not a quality score) and never run
+                # correction rounds against empty feedback.
+                if best is None:
+                    best = (None, spec, [], design, {})
+                project.rating = best[0]
+                project.rating_notes = best[2]
+                project.rating_dimensions = best[4]
+                if self.runlog:
+                    self.runlog.log("rating_unavailable", round=round_no)
+                break
             overall = float(rating_body.get("overall") or 0.0)
             notes = [g.get("detail", "") for g in (rating_body.get("gaps") or []) if g.get("detail")]
-            if best is None or overall > best[0]:
-                best = (overall, spec, notes, design)
+            dimensions = self._rating_dimensions(rating_body)
+            if best is None or best[0] is None or overall > best[0]:
+                best = (overall, spec, notes, design, dimensions)
             project.rating = overall
             project.rating_notes = notes
+            project.rating_dimensions = dimensions
             if self.runlog:
                 self.runlog.log("rating", round=round_no, overall=overall)
-            if overall >= RATING_THRESHOLD or round_no == MAX_RATING_ROUNDS:
+            # A passing overall with a failed dimension (e.g. an
+            # invented step scoring design_fit 4/10) is a weak pass:
+            # correct it too, keeping the best overall seen.
+            weak_dims = [name for name, dim in dimensions.items()
+                         if isinstance(dim, dict)
+                         and isinstance(dim.get("score"), (int, float))
+                         and dim["score"] < 5.0]
+            if (overall >= RATING_THRESHOLD and not weak_dims) \
+                    or round_no == MAX_RATING_ROUNDS:
                 break
-            self.progress(3, f"Rating {overall:.1f} is below {RATING_THRESHOLD} — correcting…")
+            self.progress(3, f"Rating {overall:.1f} needs correction"
+                          + (f" ({', '.join(weak_dims)} below 5)" if weak_dims else "")
+                          + " — correcting…")
             previous_rating = rating_body
             corrected = None
             for attempt in range(3):
@@ -562,6 +638,7 @@ class Builder:
                     "dimension_notes": rating_body.get("dimension_notes") or {}}}
         if best is not None:
             project.rating, project.robot, project.rating_notes = best[0], best[1], best[2]
+            project.rating_dimensions = best[4]
         self.progress(4, "Rendering the 3D action proof…")
         from .render3d import render_action, save_render
         render = render_action(project.robot, runlog=self.runlog)
@@ -575,6 +652,35 @@ class Builder:
             render=render)
         self.store.save(project)
         return fitted_candidates
+
+    @staticmethod
+    def _rating_dimensions(rating_body):
+        """Per-dimension scores+notes from a rating station response,
+        normalized to {dimension: {"score": float|None, "note": str}}.
+        Tolerates the station's shapes: dimensions/dimension_scores
+        as {name: score} or {name: {score, note}}, plus a separate
+        dimension_notes {name: note} map."""
+        dims = {}
+        raw = rating_body.get("dimensions") or rating_body.get("dimension_scores") or {}
+        notes = rating_body.get("dimension_notes") or {}
+        if isinstance(raw, dict):
+            for name, value in raw.items():
+                if isinstance(value, dict):
+                    score, note = value.get("score"), value.get("note") or ""
+                else:
+                    score, note = value, ""
+                if isinstance(notes, dict) and notes.get(name):
+                    note = notes[name]
+                try:
+                    score = float(score)
+                except (TypeError, ValueError):
+                    score = None
+                dims[str(name)] = {"score": score, "note": str(note or "")}
+        if isinstance(notes, dict):
+            for name, note in notes.items():
+                if str(name) not in dims and note:
+                    dims[str(name)] = {"score": None, "note": str(note)}
+        return dims
 
     def _design_analysis(self, project, analysis):
         """Analysis trimmed to approved steps so the design matches them."""
@@ -656,12 +762,29 @@ class Builder:
                 s.status = "approved"
         project.steps = fresh
 
-    def _blueprint_draft(self, project, spec, costs):
+    def _blueprint_draft(self, project, spec, costs, analysis=None):
+        analysis = analysis or ((project.design or {}).get("analysis") or {})
+        readings = analysis.get("readings") or []
+        hazards = analysis.get("hazards") or []
+        apparatus = [a.get("name", "") for a in (analysis.get("apparatus") or [])
+                     if isinstance(a, dict) and a.get("name")]
+        materials = [m.get("name", "") for m in (analysis.get("materials") or [])
+                     if isinstance(m, dict) and m.get("name")]
         return {
             "title": project.title,
             "task": project.task_name,
             "steps": [{"title": s.title, "detail": s.detail, "effect": s.cause_effect,
                        "evidence": s.label} for s in project.approved_steps()],
+            # Evidence accounting: the rater scores readings /
+            # apparatus / hazards dimensions, so the draft states
+            # plainly what the video evidences and what it does not.
+            "apparatus_evidence": apparatus,
+            "materials_evidence": materials,
+            "readings": readings if readings else
+            "No legible readings, gauges, instruments or measurements "
+            "appear in the video; no values are claimed.",
+            "hazards": hazards if hazards else
+            "No hazards were identified in the video frames.",
             "robot": {"name": spec.name, "summary": spec.summary, "source": spec.source,
                       "effector": spec.effector_type,
                       "objects": [o["name"] for o in spec.objects],

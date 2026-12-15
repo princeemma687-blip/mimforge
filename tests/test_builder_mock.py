@@ -54,6 +54,7 @@ class FakeStations:
 
     def rate_blueprint(self, frames, duration_s, analysis, draft, design=None, rating_round=1, previous_rating=None):
         self.calls.append(f"rate{rating_round}")
+        self.last_draft = draft
         return {"overall": self.rating, "gaps": [{"detail": "minor gap"}], "correction_targets": []}
 
     def review_correct(self, frames, duration_s, draft_analysis, draft_blueprint, rating_feedback=None):
@@ -106,9 +107,73 @@ def test_build_requires_approved_step(tmp_path):
         assert "Approve at least one step" in str(exc)
 
 
+def test_rating_draft_states_evidence_accounting(tmp_path):
+    # The rater scores readings/apparatus/hazards dimensions: the
+    # draft must state plainly what the video evidences (unseen
+    # irrigation proof, 2026-12-15: readings scored 2/10 because the
+    # draft never said "no readings are claimed").
+    builder, store = _builder(tmp_path)
+    p = Project(title="Dishwashing Robot Test", video_path="x.mp4")
+    builder._apply_analysis(p, ANALYSIS, 58.0)
+    for s in p.steps:
+        s.status = "approved"
+    builder.build(p)
+    draft = builder.stations.last_draft
+    assert draft["apparatus_evidence"] == ["sink", "tap", "sponge"]
+    assert "no values are claimed" in draft["readings"]
+    assert "No hazards were identified" in draft["hazards"]
+
+
+def test_patch_variant_objects_collapse(tmp_path):
+    # channel_patch1/2 are base positions, not separate apparatus.
+    import copy
+    robot = copy.deepcopy(ROBOT)
+    robot["station"]["objects"] = [
+        {"name": "hoe_stand", "kind": "generic", "position_mm": [0, 0, -120], "size_mm": [30, 20, 180], "color": "#8a5a2b"},
+        {"name": "channel_patch1", "kind": "sink", "position_mm": [0, 0, 70], "size_mm": [400, 30, 60], "color": "#4a7a96"},
+        {"name": "channel_patch2", "kind": "sink", "position_mm": [0, 0, 70], "size_mm": [400, 30, 60], "color": "#4a7a96"},
+        {"name": "mud_bank", "kind": "tray", "position_mm": [-120, 20, 40], "size_mm": [200, 40, 100], "color": "#6b4a2b"}]
+    builder, store = _builder(tmp_path)
+    builder.stations.design = lambda analysis, practical_family="": {
+        "modules": [], "end_effector": "", "dimensions_mm": {},
+        "script_steps": [], "notes": [], "robot": robot}
+    p = Project(title="Channel", video_path="x.mp4")
+    builder._apply_analysis(p, ANALYSIS, 58.0)
+    for s in p.steps:
+        s.status = "approved"
+    builder.build(p)
+    names = [o["name"] for o in p.robot.objects]
+    assert names.count("channel") == 1 and "channel_patch1" not in names
+    assert "mud_bank" in names and "hoe_stand" in names
+
+
 def test_cannot_identify_is_honest(tmp_path):
     builder, store = _builder(tmp_path)
     p = Project(title="t", video_path="x.mp4")
     builder._apply_analysis(p, {"readability": {"readable": False, "reasons": ["too dark"]},
                                 "procedure_steps": []}, 10.0)
     assert "could not identify" in p.cannot_identify
+
+
+def test_weak_dimension_triggers_correction_despite_passing_overall(tmp_path):
+    # Obbattu unseen proof: overall 6.95 passed, but design_fit 4/10
+    # (invented step) shipped uncorrected. A failed dimension must
+    # trigger correction rounds too.
+    builder, store = _builder(tmp_path, rating=7.0)
+    orig_rate = builder.stations.rate_blueprint
+
+    def rate_with_weak_dim(frames, duration_s, analysis, draft, design=None,
+                           rating_round=1, previous_rating=None):
+        out = orig_rate(frames, duration_s, analysis, draft, design,
+                        rating_round, previous_rating)
+        out["dimension_scores"] = {"design_fit": 4.0, "step_fidelity": 8.0}
+        return out
+
+    builder.stations.rate_blueprint = rate_with_weak_dim
+    p = Project(title="t", video_path="x.mp4")
+    builder._apply_analysis(p, ANALYSIS, 58.0)
+    for s in p.steps:
+        s.status = "approved"
+    builder.build(p)
+    assert "correct" in builder.stations.calls
+    assert p.rating == 7.0  # best overall kept

@@ -86,6 +86,10 @@ def _render_qt(spec, frames, stills, workdir: Path):
         env["PYTHONPATH"] = pkg_parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     if sys.platform.startswith("linux") and not env.get("DISPLAY") and shutil.which("xvfb-run"):
         cmd = ["xvfb-run", "-a"] + cmd
+        # Quick3D geometry renders blank under the offscreen platform;
+        # under xvfb the worker must use xcb (football proof renders
+        # came out empty when offscreen leaked in from the parent env)
+        env["QT_QPA_PLATFORM"] = "xcb"
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=300)
     manifest = out / "manifest.json"
     qml_errors = [ln for ln in (proc.stderr or "").splitlines()
@@ -425,7 +429,7 @@ def render_html_section(render, e) -> str:
 <img class="render-gif" src="data:image/gif;base64,{gif_b64}" alt="Animated 3D render of the robot performing the task">
 <p class="note">{e(render['note'])} Animation: {render['frames']} frames over the
 {render['total_duration_s']:.0f} s motion program ({render['gif_size'] / 1024:.0f} KB embedded GIF).
-The robot, station objects and motions come from this project's Muse-designed spec —
+The robot, station objects and motions come from this project's station-designed spec —
 the same simulation the app plays in its 3D View.</p>
 <div class="stills">{stills_html}</div>
 </div>"""

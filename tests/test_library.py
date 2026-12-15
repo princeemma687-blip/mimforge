@@ -1,260 +1,169 @@
-"""The practicals library (Prince's no-single-practical-preview
-rule, 2026-11-26): the library is a set of equals.
-
-- The registry lists every bundled template; pendulum is one
-  among several, not the face of the app.
-- Loading a template REQUIRES an explicit name -- there is no
-  default practical anywhere in the loader.
-- The Projects picker opens on a neutral prompt; a project is
-  created only from an explicit choice.
-- The four static practicals (Hooke, moments, density, optics)
-  verify through the engine's static shape: their worked tables
-  recover their constants inside their own tolerance bands, a
-  demonstration-measured table is judged identically, and a
-  badly-off table FAILS -- the verdict is earned, not automatic.
-- No new practical's specifics leak into core code: core routes
-  on exactly the seven known practicals (the five bundled
-  templates plus titration and electrolysis, whose template
-  data is project data) plus the generated-practical route for
-  any other video (see the anti-leak test below), and no
-  practical's worked values live in core -- their readings and
-  results are template data.
-"""
-
-from __future__ import annotations
-
+"""Library practicals: bundled app-produced projects, seeded on first
+run, fully usable offline, and never mixed into user projects."""
 import os
+import sys
 from pathlib import Path
 
-import pytest
-
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from mimforge.templates import (  # noqa: E402
-    list_templates,
-    load_template,
-    load_template_data,
-    template_from_data,
-)
-from mimforge.verification import run_verification  # noqa: E402
+from mimforge_v2.backend import library as lib
+from mimforge_v2.backend.models import Project
+from mimforge_v2.backend.store import Store
+from mimforge_v2.backend.taskfx import state_at
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "mimforge"
-#: The seven shipped templates. (The per-practical routing keys
-#: further down are a different set, owned by
-#: blueprint3d/variations.)
-LIBRARY = {
-    "pendulum",
-    "hooke",
-    "moments",
-    "density",
-    "optics",
-    "titration",
-    "electrolysis",
-}
+BUNDLED = lib.bundled_library_dir()
+EXPECTED = {"dishwashing", "yard-sweeping", "chai-pouring", "ironing",
+            "football-juggling", "hammering-a-nail", "ballistic-pendulum"}
 
 
-# ------------------------------------------------------------- registry
+def _seeded_store(tmp_path):
+    store = Store(root=tmp_path / "projects")
+    seeded = store.seed_library()
+    return store, seeded
 
 
-def test_registry_lists_the_whole_library():
-    names = {entry["name"] for entry in list_templates()}
-    assert names == LIBRARY
-    for entry in list_templates():
-        assert entry["title"] and entry["subject"]
+def test_bundled_manifest_has_seven_practicals():
+    manifest = lib.load_manifest()
+    slugs = {e["slug"] for e in manifest["practicals"]}
+    assert slugs == EXPECTED, slugs
+    for e in manifest["practicals"]:
+        d = BUNDLED / e["slug"]
+        assert (d / "project.json").is_file()
+        assert (d / "blueprint.html").stat().st_size > 5000
+        assert (d / "qnx-package" / "ROBOT_SPEC.md").is_file()
+        assert (d / "PROVENANCE.json").is_file()
 
 
-def test_every_library_template_loads_as_a_template():
-    for name in LIBRARY:
-        template = load_template(name)
-        data = load_template_data(name)
-        assert template.id == data["template_id"]
-        assert len(template.steps) >= 5
-        assert template.practical.apparatus
-        spec = data["observation_spec"]
-        assert spec["rows"] and spec["tolerance"]["expected_value"]
+def test_seeding_creates_seven_valid_practicals(tmp_path):
+    store, seeded = _seeded_store(tmp_path)
+    assert set(seeded) == EXPECTED
+    items = store.list_library()
+    assert [s for s, _ in items] and {s for s, _ in items} == EXPECTED
+    for slug, p in items:
+        assert isinstance(p, Project)
+        assert p.robot is not None, slug
+        assert len(p.robot.motions) >= 2, slug
+        assert all(m.keyframes for m in p.robot.motions), slug
+        assert p.steps and all(s.included for s in p.steps), slug
+        d = store.library_dir(slug)
+        assert (d / "blueprint.html").is_file()
+        assert (d / "qnx-package" / "ROBOT_SPEC.md").is_file()
+        # seeded export paths point at the seeded copies, not the
+        # build machine's proof folders
+        assert p.exports["blueprint"] == str(d / "blueprint.html")
+        assert p.exports["qnx_package"] == str(d / "qnx-package")
+        assert p.video_path == ""
 
 
-def test_loader_has_no_default_practical():
-    with pytest.raises(TypeError):
-        load_template()  # noqa: the missing name IS the test
-    with pytest.raises(TypeError):
-        load_template_data()  # noqa: the missing name IS the test
+def test_reseeding_is_idempotent(tmp_path):
+    store, _ = _seeded_store(tmp_path)
+    before = {s: (store.library_dir(s) / "project.json").stat().st_mtime_ns
+              for s, _ in store.list_library()}
+    assert store.seed_library() == []
+    after = {s: (store.library_dir(s) / "project.json").stat().st_mtime_ns
+             for s, _ in store.list_library()}
+    assert before == after
 
 
-# ------------------------------------------------- static verification
+def test_practicals_are_not_user_projects(tmp_path):
+    store, _ = _seeded_store(tmp_path)
+    assert store.list_projects() == []
+    # library lives outside the projects root entirely
+    assert store.library_root.parent == store.root.parent
+    assert store.library_root != store.root
 
 
-@pytest.mark.parametrize(
-    "name", ["hooke", "moments", "density", "optics"]
-)
-def test_static_templates_verify_on_their_worked_tables(name):
-    outcome = run_verification(load_template(name), load_template_data(name))
-    assert outcome.passed
-    assert outcome.engine == "static-fit"
-    assert outcome.track_basis == "readings"
-    assert outcome.replay is None
-    recovered = float(outcome.teacher_fit["recovered_value"])
-    gap = abs(recovered - outcome.expected_value) / outcome.expected_value
-    assert gap * 100 <= outcome.band_percent
+def test_practicals_simulate_offline_without_stations(tmp_path, monkeypatch):
+    """Load + simulation path must make zero station calls: poison
+    every Stations entry point, then load each practical and walk its
+    whole motion program (pose + task effects)."""
+    from mimforge_v2.backend import stations as stations_mod
+
+    def boom(*a, **k):
+        raise AssertionError("station call in library load/sim path")
+
+    for name in ("health", "analyse_video", "design", "rate_blueprint",
+                 "review_correct", "polish", "_post"):
+        if hasattr(stations_mod.Stations, name):
+            monkeypatch.setattr(stations_mod.Stations, name, boom)
+
+    store, _ = _seeded_store(tmp_path)
+    for slug, p in store.list_library():
+        total = p.robot.total_duration_s
+        assert total > 0, slug
+        captions = set()
+        for i in range(21):
+            t = total * i / 20
+            pose, idx, _local = p.robot.pose_at(t)
+            assert set(pose) == {"base_yaw", "shoulder", "elbow", "wrist", "gripper"}, slug
+            st = state_at(p.robot, t)
+            assert "effects" in st and "caption" in st, slug
+            captions.add(st["caption"])
+        assert len(captions) >= 2, f"{slug}: scene never changes"
+        path = p.robot.motion_path()
+        assert len(path) == 61 and all("x" in pt for pt in path), slug
 
 
-@pytest.mark.parametrize(
-    "name,rows",
-    [
-        (
-            "hooke",
-            [
-                {"mass_g": 100, "load_N": 0.981, "extension_cm": 4.0, "extension_m": 0.040},
-                {"mass_g": 200, "load_N": 1.962, "extension_cm": 7.8, "extension_m": 0.078},
-                {"mass_g": 300, "load_N": 2.943, "extension_cm": 11.9, "extension_m": 0.119},
-                {"mass_g": 400, "load_N": 3.924, "extension_cm": 15.6, "extension_m": 0.156},
-                {"mass_g": 500, "load_N": 4.905, "extension_cm": 19.8, "extension_m": 0.198},
-            ],
-        ),
-        (
-            "moments",
-            [
-                {"known_mass_g": 100, "a_cm": 12.0, "b_cm": 15.2},
-                {"known_mass_g": 100, "a_cm": 16.0, "b_cm": 19.8},
-                {"known_mass_g": 100, "a_cm": 20.0, "b_cm": 25.1},
-                {"known_mass_g": 100, "a_cm": 24.0, "b_cm": 30.2},
-                {"known_mass_g": 100, "a_cm": 28.0, "b_cm": 34.9},
-            ],
-        ),
-    ],
-)
-def test_static_verification_judges_a_measured_table(name, rows):
-    outcome = run_verification(
-        load_template(name), load_template_data(name), measured_rows=rows
-    )
-    assert outcome.passed
-    assert outcome.track_basis == "demonstration"
+def test_practicals_render_frames_offline(tmp_path):
+    """The app's own renderer produces action frames from each
+    practical's spec with no network (software path; QtQuick3D path is
+    exercised by the frozen-build verification)."""
+    from mimforge_v2.backend.render3d import render_action
+
+    store, _ = _seeded_store(tmp_path)
+    for slug, p in store.list_library():
+        render = render_action(p.robot, prefer_qt=False)
+        assert render["frames"] >= 10, slug
+        assert len(render["gif_bytes"]) > 1000, slug
+        assert render["stills"] and all(s["jpeg_bytes"] for s in render["stills"]), slug
 
 
-@pytest.mark.parametrize(
-    "name", ["hooke", "moments", "density", "optics"]
-)
-def test_static_verification_fails_a_badly_off_table(name):
-    data = load_template_data(name)
-    spec = data["observation_spec"]
-    y_key = spec["graph_spec"]["y_quantity"]
-    bad = [dict(r) for r in spec["rows"]]
-    for row in bad:
-        row[y_key] = row[y_key] * 1.3
-    outcome = run_verification(
-        load_template(name), data, measured_rows=bad
-    )
-    assert not outcome.passed
-    assert "outcome-vs-expected" in outcome.report.check_ids
+def test_frozen_bundle_resolution(tmp_path, monkeypatch):
+    """Simulate the PyInstaller layout: _MEIPASS/bundled/library must
+    resolve and seed exactly like the source tree."""
+    import shutil
+    meipass = tmp_path / "_internal"
+    shutil.copytree(BUNDLED, meipass / "bundled" / "library")
+    monkeypatch.setattr(sys, "_MEIPASS", str(meipass), raising=False)
+    assert lib.bundled_library_dir() == meipass / "bundled" / "library"
+    store = Store(root=tmp_path / "data" / "projects")
+    assert set(store.seed_library()) == EXPECTED
+    assert len(store.list_library()) == 7
 
 
-# ------------------------------------------------------- anti-leak scan
+def test_controller_library_items_and_open(tmp_path, monkeypatch):
+    from PySide6.QtGui import QGuiApplication
+    _app = QGuiApplication.instance() or QGuiApplication([])
+    monkeypatch.setenv("MIMFORGE_V2_HOME", str(tmp_path))
+    from mimforge_v2.controller import Controller
 
-# 2026-12-07 (Stage B2b): the word-leak scan that used to live here
-# forbade "hooke" / "spring" anywhere in core. The owner-ordered
-# per-practical features (B1 apparatus pricing, B2a demo + inspector,
-# B2b variations) route on practical keys by design, so a scan that
-# forbids the keys themselves could not stand. What still holds, and
-# what this test pins: core routes on exactly the known practicals
-# -- no other practical's specifics may be hardcoded -- and no
-# practical's worked values live in core. Picker neutrality is
-# enforced by test_picker_opens_neutral_and_creates_only_on_choice.
-#
-# Wave 5: density and optics joined the library as bundled
-# templates, so the known set is seven -- the five bundled
-# templates plus titration and electrolysis (project data in the
-# proof generator) -- and the eighth route is "generated": any
-# other practical video builds a generated practical, labelled
-# teacher-to-confirm, never a library practical's machinery
-# borrowed under a new name.
+    ctrl = Controller()
+    items = ctrl.libraryItems
+    practicals = [i for i in items if i["kind"] == "practical"]
+    assert {i["id"] for i in practicals} == EXPECTED
+    assert all(i["exists"] for i in practicals)
+    kinds = {(i["id"], i["kind"]) for i in items if i.get("id")}
+    for slug in EXPECTED:
+        assert (slug, "blueprint") in kinds and (slug, "qnx_package") in kinds
+    # practicals are not user drafts
+    assert ctrl.projects == []
+    assert ctrl.stats["total"] == 0
 
-KNOWN_PRACTICAL_KEYS = {
-    "hooke", "moments", "pendulum", "titration", "electrolysis",
-    "density", "optics",
-}
-
-
-def test_per_practical_core_features_route_only_on_known_keys():
-    from mimforge.blueprint3d import (
-        _PRACTICAL_KEYS,
-        _TEMPLATE_KEYS,
-        practical_key_for_template,
-    )
-    from mimforge.variations import _BUILDERS, build_variations
-
-    assert set(_PRACTICAL_KEYS.values()) == KNOWN_PRACTICAL_KEYS
-    assert set(_TEMPLATE_KEYS.values()) == KNOWN_PRACTICAL_KEYS
-    assert set(_BUILDERS) == KNOWN_PRACTICAL_KEYS | {"generated"}
-    # The generated route: built-from-video metadata (or a
-    # generated-* id) routes to "generated", winning over any
-    # library id the data might also carry.
-    assert practical_key_for_template(
-        {"generated_practical": {"built_from_video": True}}
-    ) == "generated"
-    assert practical_key_for_template(
-        {"template_id": "generated-something-else"}
-    ) == "generated"
-    assert practical_key_for_template(
-        {
-            "template_id": "waec-physics-density-upthrust",
-            "generated_practical": {"built_from_video": True},
-        }
-    ) == "generated"
-    generated = build_variations(
-        {
-            "template_id": "generated-something-else",
-            "generated_practical": {"built_from_video": True},
-            "steps": [],
-            "observation_spec": {
-                "verification_mode": "teacher_confirm",
-                "columns": [],
-                "rows": [],
-            },
-        }
-    )
-    assert generated is not None
-    assert generated["key"] == "generated"
-    assert "TEACHER TO CONFIRM" in generated["title"]
-
-
-def test_unknown_practical_gets_no_variations():
-    from mimforge.variations import build_variations
-
-    assert build_variations({"practical": {"id": "not-a-practical"}}) is None
-    assert build_variations({}) is None
-
-
-# ------------------------------------------------------ picker neutrality
-
-
-@pytest.fixture(scope="module")
-def app():
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
-def test_picker_opens_neutral_and_creates_only_on_choice(app, tmp_path):
-    from mimforge.ui.main_window import MainWindow
-
-    window = MainWindow(projects_dir=tmp_path / "projects")
-    panel = window.projects_panel
-    # A fresh first run: no project, no practical pre-selected,
-    # the whole library listed behind a neutral prompt.
-    assert window.current_project is None
-    assert panel.template_combo.currentData() is None
-    assert panel.template_combo.count() >= 1 + len(LIBRARY)
-    assert panel.title_edit.text() == ""
-    panel.create_button.click()
-    assert window.current_project is None
-    assert "CHOOSE A PRACTICAL" in panel.status_label.text()
-    # An explicit choice creates a project from THAT practical.
-    index = panel.template_combo.findData("hooke")
-    assert index > 0
-    panel.template_combo.setCurrentIndex(index)
-    assert "Hooke" in panel.title_edit.text()
-    panel.create_button.click()
-    assert window.current_project is not None
-    record = window.current_project.get_record("template", "current")
-    assert record["name"] == "hooke"
+    nav = []
+    ctrl.navigate.connect(nav.append)
+    ctrl.openLibraryPractical("dishwashing")
+    assert nav and nav[-1] == "robot"
+    assert ctrl.project["isLibrary"] is True
+    assert ctrl.robot["name"]
+    assert ctrl.simDuration > 0
+    assert ctrl.blueprintUrl.endswith("blueprint.html")
+    assert Path(ctrl.blueprintUrl.replace("file://", "")).is_file()
+    # playback advances the pose offline
+    ctrl.setSimTime(ctrl.simDuration / 2)
+    assert ctrl.sceneState.get("caption")
+    # read-only: step edits are refused and nothing lands in projects
+    step_id = ctrl.steps[0]["id"]
+    ctrl.editStep(step_id, "HACKED", "", "")
+    assert ctrl.steps[0]["title"] != "HACKED"
+    assert ctrl.projects == []

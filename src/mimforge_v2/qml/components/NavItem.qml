@@ -24,6 +24,7 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onWheel: (wheel) => { wheel.accepted = false }
         onClicked: root.clicked()
     }
 }

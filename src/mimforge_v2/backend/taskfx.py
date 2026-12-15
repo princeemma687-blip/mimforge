@@ -29,7 +29,31 @@ _VERBS = [
     ("pick", ("pick", "grasp", "lift", "take", "grab", "reach", "hold")),
     ("stir", ("stir", "mix", "whisk")),
     ("cut", ("cut", "slice", "chop")),
+    ("kick", ("kick", "juggle", "juggling", "pass", "shoot", "dribble",
+              "keep up", "keep-up", "header", "volley")),
+    # earthwork: digging/shaping soil with a hand tool (hoe, shovel).
+    # Without this group a "Work mud with hoe" step fell through to
+    # the pick/hold branch via keyframe-note wording ("reach bank")
+    # and the sim showed the robot "Holding the flow" (unseen-proof
+    # gap, 2026-12-15).
+    ("dig", ("dig", "digging", "hoe", "hoeing", "shovel", "spade", "rake",
+             "scrape", "scraping", "trench", "furrow", "channel", "soil",
+             "mud", "earth", "mould", "mold", "shape", "shaping")),
+    # press/flatten work on a surface (dough, flatbread) and cooking
+    # on a hot surface: without these the obbattu unseen proof
+    # showed a hovering gripper and a cold griddle (2026-12-15).
+    ("press", ("press", "pressing", "flatten", "roll out", "knead",
+               "pat down", "rolling pin")),
+    ("cook", ("cook", "cooking", "fry", "frying", "grill", "bake",
+              "baking", "roast", "toast", "flip", "griddle")),
 ]
+
+_SOIL_HINTS = ("bank", "channel", "soil", "mud", "ground", "earth",
+               "dirt", "furrow", "bed", "floor", "yard")
+_WATER_HINTS = ("flow", "water", "stream", "channel", "irrigat")
+_TOOL_HINTS = ("hoe", "shovel", "spade", "rake", "fork", "trowel",
+               "broom", "brush", "hammer", "knife", "saw", "axe",
+               "machete", "cutlass", "sickle", "pickaxe", "watering")
 
 _WET_KINDS = ("sink", "tap", "sponge", "bottle")
 _WET_WORDS = ("water", "soap", "rinse", "wet", "dish", "suds", "foam", "detergent")
@@ -40,6 +64,18 @@ def human_name(name: str) -> str:
     """Scene-object identifier -> readable caption text ('dirt_ground'
     becomes 'dirt ground'). Raw identifiers never reach the user."""
     return " ".join(str(name).replace("_", " ").replace("-", " ").split())
+
+
+def _tool_label(name: str) -> str:
+    """Caption label for a hand tool: station fixture suffixes
+    ('hoe_stand', 'sponge_holder') name the fixture, not the tool
+    in the gripper — captions say 'the hoe', not 'the hoe stand'."""
+    label = str(name)
+    for suffix in ("_stand", "_holder", "_rack", "_rest"):
+        if label.lower().endswith(suffix):
+            label = label[: -len(suffix)]
+            break
+    return human_name(label)
 
 
 def _is_wet(spec, text: str) -> bool:
@@ -56,6 +92,61 @@ def _ground_for(spec):
         if o["kind"] in ("ground", "floor") or any(h in o["name"].lower() for h in _GROUND_HINTS):
             return o
     return None
+
+
+def _soil_for(spec):
+    """The earthwork surface a digging step acts on (channel bank,
+    soil bed, mud). Station designs name it bank/channel/soil and
+    kind it tray/ground/generic — never a vessel."""
+    for o in spec.objects:
+        if o["kind"] in ("ground", "floor"):
+            return o
+    for o in spec.objects:
+        if any(h in o["name"].lower() for h in _SOIL_HINTS) \
+                and o["kind"] not in ("tap", "sink", "bottle", "sponge"):
+            return o
+    return None
+
+
+_EARTHWORK_HINTS = ("bank", "channel", "soil", "mud", "furrow", "flow",
+                    "stream", "earth", "dirt", "ground")
+
+
+def _is_soil_or_water(o) -> bool:
+    """Earthwork surfaces (channel bank, soil, the water flow) are
+    worked in place, never items the gripper picks up and holds.
+    Deliberately narrower than "mentions water": a water bowl or
+    watering can stays a normal holdable item."""
+    if o is None:
+        return False
+    if o["kind"] in ("ground", "floor", "sink", "tap"):
+        return True
+    name = o["name"].lower()
+    return any(h in name for h in _EARTHWORK_HINTS)
+
+
+def _tool_object_for(spec, text=""):
+    """Hand-tool station object (hoe, shovel, rake...), preferring
+    one named in the step text."""
+    low = (text or "").lower()
+    named = None
+    any_tool = None
+    for o in spec.objects:
+        name = o["name"].lower()
+        if any(h in name for h in _TOOL_HINTS) and not _is_soil_or_water(o):
+            if any_tool is None:
+                any_tool = o
+            if name in low:
+                named = o
+    return named or any_tool
+
+
+def _water_evidence(spec, text="") -> bool:
+    low = (text or "").lower()
+    if any(h in low for h in ("irrigat", "water", "channel", "flow")):
+        return True
+    return any(any(h in o["name"].lower() for h in _WATER_HINTS)
+               for o in spec.objects)
 
 
 def patch_offsets(spec):
@@ -94,20 +185,64 @@ def _obj_by_kind(spec, kinds):
     return None
 
 
+_FIXED_HINTS = ("griddle", "stove", "oven", "slab", "cooker", "sink", "tap")
+
+
+def _is_fixed_apparatus(obj) -> bool:
+    """Station fixtures that are never carried: a 'Set down the
+    flat griddle' step must not show the robot carrying the
+    griddle (obbattu unseen proof, 2026-12-15)."""
+    if obj is None:
+        return False
+    if obj["kind"] in ("sink", "tap"):
+        return True
+    return any(h in obj["name"].lower() for h in _FIXED_HINTS)
+
+
 def _target_for(spec, motion, verbs):
     """Primary object the step acts on (the worked item, not the tool)."""
     text = (motion.step_title + " " + motion.cause_effect).lower()
     work_kinds = ("bowl", "plate_stack", "cup", "pot", "tray")
+    grasp_title = motion.step_title.lower().startswith(
+        ("grasp", "pick", "grab", "hold", "take", "lift"))
+    if "dig" in verbs and not grasp_title:
+        soil = _soil_for(spec)
+        if soil is not None:
+            return soil
+    if "press" in verbs and not grasp_title:
+        for o in spec.objects:
+            if any(h in o["name"].lower() for h in
+                   ("dough", "press", "slab", "board", "flatbread")) \
+                    and o["kind"] not in ("tap", "sink", "bottle", "sponge"):
+                return o
+    if "cook" in verbs and not grasp_title:
+        for o in spec.objects:
+            if any(h in o["name"].lower() for h in
+                   ("griddle", "pan", "stove", "oven", "tawa", "skillet")) \
+                    or o["kind"] in ("pot",):
+                return o
+    if "pick" in verbs and not ({"scrub", "rinse", "place", "pour", "soap"} & verbs):
+        # A grasp step acts on the named tool/item ("Grasp the hoe"),
+        # never on a soil/water surface that merely appears in the
+        # effect wording ("...over muddy bank").
+        tool = _tool_object_for(spec, text)
+        if tool is not None:
+            return tool
+        for o in spec.objects:
+            if o["name"].lower() in text and not _is_soil_or_water(o) \
+                    and o["kind"] not in ("tap", "sink", "sponge", "bottle"):
+                return o
     if "soap" in verbs and not ({"scrub", "rinse"} & verbs):
         return _obj_by_kind(spec, ("sponge", "bottle"))
     if "scrub" in verbs or "rinse" in verbs or "place" in verbs or "pick" in verbs:
         for o in spec.objects:
-            if o["kind"] in work_kinds and (o["name"].lower() in text or o["kind"] in text
-                                            or ("plate" in text and o["kind"] == "plate_stack")):
+            if o["kind"] in work_kinds and not _is_soil_or_water(o) \
+                    and (o["name"].lower() in text or o["kind"] in text
+                         or ("plate" in text and o["kind"] == "plate_stack")):
                 return o
-        item = _obj_by_kind(spec, work_kinds)
-        if item:
-            return item
+        for o in spec.objects:
+            if o["kind"] in work_kinds and not _is_soil_or_water(o):
+                return o
     if "soap" in verbs:
         return _obj_by_kind(spec, ("sponge", "bottle"))
     if "pour" in verbs:
@@ -177,11 +312,13 @@ def state_at(spec, t: float) -> dict:
             "kind": o["kind"], "dust": 1.0, "debris": 0.0,
         }
     effects = {"waterOn": False, "soapStream": False, "pourStream": False,
-               "scrubbing": False, "dusting": False, "contact": "",
+               "scrubbing": False, "dusting": False, "digging": False,
+               "contact": "",
                "heldTool": "", "heldItem": "", "steam": False,
                "baseOffset": [0.0, 0.0, 0.0], "mobileBase": bool(patch_offsets(spec)[-1])}
     offsets = patch_offsets(spec)
     patch_index = 0
+    held_tool = None   # hand tool grasped in an earlier step, still in hand
     caption = ""
     phase = "idle"
     current_target = ""
@@ -241,6 +378,15 @@ def state_at(spec, t: float) -> dict:
             and not title_text.startswith(("grasp", "pick", "grab", "hold"))
         move_primary = title_text.startswith("move") or any(
             w in title_text for w in ("translate", "reposition", "next patch"))
+        # earthwork is title-gated like sweeping: "Grasp the hoe" is
+        # not digging, "Work mud with hoe" is.
+        dig_primary = any(w in title_text for w in (
+            "dig", "hoe", "mud", "soil", "channel", "shape", "shaping",
+            "scrape", "shovel", "rake", "trench", "furrow", "bank",
+            "earth", "clear", "plant", "mould", "mold", "level",
+            "pack")) \
+            and not title_text.startswith(("grasp", "pick", "grab", "hold")) \
+            and not move_primary
 
         # --- sweep (dry): brush strokes move dust/debris; NO foam/suds
         if sweep_primary:
@@ -265,6 +411,68 @@ def state_at(spec, t: float) -> dict:
                     effects["contact"] = f"brush on {human_name(ground['name'])}"
                     caption = (f"Sweeping the {human_name(ground['name'])} — "
                                "dust and debris moving across the surface")
+
+        # --- dig: hand tool works soil/channel; soil shifts, the
+        # bank takes shape, irrigation water runs along the channel.
+        # The tool grasped earlier stays in the gripper (see the
+        # held-tool handling below) — never "holding" the soil.
+        if dig_primary:
+            soil = _soil_for(spec) or (target if target and _is_soil_or_water(target) else None)
+            tool_obj = held_tool or _tool_object_for(
+                spec, motion.step_title + " " + motion.cause_effect)
+            water = _water_evidence(spec, motion.step_title + " " + motion.cause_effect)
+            if soil:
+                s = st(soil)
+                s["debris"] = max(s["debris"], p)          # soil moved aside
+                s["dust"] = min(s["dust"], 1.0 - 0.5 * p)  # loose surface worked
+                s["clean"] = max(s["clean"], 0.6 * p)      # channel cleared
+                if water:
+                    s["wet"] = True
+                    s["liquid"] = max(s["liquid"], 0.5 * p)
+                if in_contact:
+                    effects["digging"] = True
+                    effects["dusting"] = True   # soil puffs at the tool
+                    tool_name = _tool_label(tool_obj["name"]) if tool_obj else "tool"
+                    soil_name = human_name(soil["name"])
+                    shaping = any(w in title_text for w in
+                                  ("shape", "shaping", "mould", "mold", "level", "press"))
+                    effects["contact"] = f"{tool_name} in {soil_name}"
+                    if shaping:
+                        caption = (f"Shaping the {soil_name} — bank pressed into form"
+                                   + (", water directed along the channel" if water else ""))
+                    else:
+                        caption = (f"Digging the {soil_name} with the {tool_name} — "
+                                   "soil shifting, channel clearing"
+                                   + (" as water flows through" if water else ""))
+                    if water:
+                        effects["waterOn"] = True
+
+        # --- press/flatten: repeated presses spread the worked
+        # item on its surface (dough sheet forming). Title-gated
+        # like digging: "Grasp dough for pressing" is a grasp.
+        press_primary = any(w in title_text for w in (
+            "press", "flatten", "roll out", "knead", "pat down")) \
+            and not title_text.startswith(("grasp", "pick", "grab", "hold")) \
+            and not move_primary and not dig_primary
+        if press_primary and target:
+            s = st(target)
+            s["clean"] = max(s["clean"], 0.2 + 0.8 * p)
+            if current and in_contact:
+                effects["contact"] = f"pressing {human_name(target['name'])}"
+                item = "dough" if "dough" in (motion.step_title + motion.cause_effect).lower() \
+                    else human_name(target["name"])
+                caption = f"Pressing the {item} flat — sheet spreading under the press"
+
+        # --- cook: hot-surface work steams and browns
+        if "cook" in verbs and target and not dig_primary:
+            s = st(target)
+            s["clean"] = max(s["clean"], 0.3 + 0.7 * p)
+            if current:
+                effects["steam"] = True
+                if in_contact:
+                    effects["contact"] = f"on the {human_name(target['name'])} (hot)"
+                    caption = (f"Cooking on the {human_name(target['name'])} — "
+                               "steam rising as the bread browns")
 
         # --- move: mobile base repositions to the next work patch
         if move_primary:
@@ -373,8 +581,14 @@ def state_at(spec, t: float) -> dict:
                        for w in ("tea", "hot", "chai", "coffee", "boil")):
                     effects["steam"] = True
 
-        # --- place: item moves to destination and stays
-        if "place" in verbs and target and dest and "rinse" not in verbs:
+        # --- place: item moves to destination and stays. Not a
+        # place when target IS the destination ("Place and pack
+        # mud" on the mud bank is packing, handled by the dig
+        # block) — that produced "Placing the mud bank in the
+        # mud bank".
+        if "place" in verbs and target and dest and target is not dest \
+                and not dig_primary and not _is_fixed_apparatus(target) \
+                and "rinse" not in verbs:
             s = st(target)
             rack_top = [dest["position_mm"][0], dest["position_mm"][1] + dest["size_mm"][1],
                         dest["position_mm"][2]]
@@ -389,19 +603,103 @@ def state_at(spec, t: float) -> dict:
                 s["pos"] = rack_top
                 s["held"] = False
 
+        # --- kick/juggle/pass: the ball itself moves — hops in place
+        # while juggled, arcs through the air when passed or shot.
+        # Without this the ball sat static and occluded (football
+        # proof, 2026-12-14).
+        if "kick" in verbs:
+            ball = None
+            for o in spec.objects:
+                if o["kind"] == "ball" or "ball" in o["name"].lower():
+                    ball = o
+                    break
+            if ball:
+                s = st(ball)
+                start = list(ball["position_mm"])
+                text_low = (motion.step_title + " " + motion.cause_effect).lower()
+                juggling = any(w in text_low for w in
+                               ("juggle", "juggling", "keep up", "keep-up"))
+                # destination: farthest other station object (a cone /
+                # teammate marker), else the mirrored side of the bench
+                dest_pos = [-start[0], start[1], start[2]]
+                best_d = -1.0
+                for o in spec.objects:
+                    if o is ball or o["kind"] in ("tray", "ground", "floor"):
+                        continue
+                    d = sum((o["position_mm"][j] - start[j]) ** 2 for j in range(3))
+                    if d > best_d:
+                        best_d = d
+                        dest_pos = [o["position_mm"][0], start[1], o["position_mm"][2]]
+                if juggling:
+                    if current:
+                        # two parabolic hops across the contact window
+                        f = max(0.0, min(1.0, (lt - CONTACT_START) /
+                                         (CONTACT_END - CONTACT_START)))
+                        hop_phase = (f * 2.0) % 1.0
+                        hop = 110.0 * 4.0 * hop_phase * (1.0 - hop_phase)
+                        s["pos"] = [start[0], start[1] + hop, start[2]]
+                        if in_contact:
+                            effects["contact"] = f"paddle tapping {human_name(ball['name'])}"
+                            caption = (f"Juggling the {human_name(ball['name'])} — "
+                                       "taps keep it airborne")
+                    else:
+                        s["pos"] = start
+                else:
+                    if current:
+                        f = _smooth((lt - CONTACT_START) /
+                                    (CONTACT_END - CONTACT_START))
+                        arc = 130.0 * 4.0 * f * (1.0 - f)
+                        pos = _lerp(start, dest_pos, f)
+                        s["pos"] = [pos[0], pos[1] + arc, pos[2]]
+                        if in_contact:
+                            effects["contact"] = f"kicking {human_name(ball['name'])}"
+                            caption = (f"Kicking the {human_name(ball['name'])} across — "
+                                       "ball travelling through the air")
+                    else:
+                        s["pos"] = dest_pos
+
         # --- pick: item attaches to the gripper (never overrides a
-        # sweep/scrub contact caption: "Grasp broom and sweep" is a
-        # sweeping step, not a holding step)
+        # sweep/scrub/dig contact caption: "Grasp broom and sweep"
+        # is a sweeping step, not a holding step). Grasping a hand
+        # tool (hoe, shovel...) puts the TOOL in hand: it stays
+        # held through later work steps instead of the sim claiming
+        # the robot holds the soil or the water.
         if "pick" in verbs and target and not sweep_primary and not move_primary \
+                and not dig_primary and not _is_fixed_apparatus(target) \
                 and not ({"scrub", "rinse", "place", "pour", "soap"} & verbs):
             s = st(target)
+            is_tool = any(h in target["name"].lower() for h in _TOOL_HINTS) \
+                and not _is_soil_or_water(target)
+            if is_tool and (not current or (pose["gripper"] > 0.4 and lt >= 0.25)):
+                held_tool = target
             if current and pose["gripper"] > 0.4 and lt >= 0.25:
                 s["held"] = True
                 s["pos"] = [eff_pos[j] + axis[j] * 80 for j in range(3)]
-                effects["heldItem"] = target["name"]
-                if in_contact:
-                    effects["contact"] = f"gripper holding {human_name(target['name'])}"
-                    caption = f"Holding the {human_name(target['name'])}"
+                if is_tool:
+                    s["visible"] = False   # the gripper's tool model shows it
+                    effects["heldTool"] = target["name"]
+                    if in_contact:
+                        effects["contact"] = f"gripper grasping {human_name(target['name'])}"
+                        caption = f"Grasping the {_tool_label(target['name'])} — tool in hand"
+                else:
+                    effects["heldItem"] = target["name"]
+                    if in_contact:
+                        effects["contact"] = f"gripper holding {human_name(target['name'])}"
+                        caption = f"Holding the {human_name(target['name'])}"
+
+        # --- held hand tool persists across work steps until placed
+        if held_tool is not None:
+            motion_text = (motion.step_title + " " + motion.cause_effect).lower()
+            if "place" in verbs and held_tool["name"].lower() in motion_text:
+                if not current or lt > CONTACT_END:
+                    held_tool = None
+            if held_tool is not None:
+                ts = st(held_tool)
+                ts["held"] = True
+                ts["visible"] = False
+                if current and pose["gripper"] > 0.4:
+                    ts["pos"] = [eff_pos[j] + axis[j] * 80 for j in range(3)]
+                    effects["heldTool"] = held_tool["name"]
 
         # --- stir: tool circles inside target, liquid swirls (steam if hot)
         if "stir" in verbs and target:

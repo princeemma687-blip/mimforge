@@ -271,9 +271,26 @@ def parse_robot_spec(raw, source="muse"):
     )
 
 
+def spec_source_label(source: str) -> str:
+    """Display name for a robot spec's internal source value.
+
+    The internal values ("muse" / "app-derived") stay unchanged in
+    stored projects; user-facing documents map them here so working
+    screens and exports never name the station provider.
+    """
+    return {"muse": "Mimforge design station",
+            "app-derived": "app-derived (local fallback)"}.get(
+                source, "Mimforge design station")
+
+
 @dataclass
 class Project:
     title: str
+    # Account that created the project ("" = guest). Project files
+    # written before ownership existed have no owner_email field and
+    # load as "" (guest-owned): they stay visible signed in or out,
+    # while stamped projects are visible only to their account.
+    owner_email: str = ""
     video_path: str = ""
     video_sha256: str = ""
     task_name: str = ""
@@ -283,8 +300,14 @@ class Project:
     cannot_identify: str = ""
     design: dict = field(default_factory=dict)          # raw design station output
     robot: object = None                                # RobotSpec | None
-    rating: float = 0.0
+    # None = not rated (no rating yet, or the rating station was
+    # unreachable). Never 0.0 as a stand-in for "unavailable": a
+    # station outage must not masquerade as a quality score.
+    rating: object = None                               # float | None
     rating_notes: list = field(default_factory=list)
+    # Per-dimension rating detail from the rating station:
+    # {dimension: {"score": float | None, "note": str}}.
+    rating_dimensions: dict = field(default_factory=dict)
     blueprint_html: str = ""
     exports: dict = field(default_factory=dict)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])

@@ -31,7 +31,7 @@ Item {
     }
     function cleanColor(o) {
         var c = Qt.color(o.color), d = Qt.color("#7a6a55"), f = st(o).clean
-        if (o.kind === "sink" || o.kind === "tap" || o.kind === "rack" || o.kind === "sponge" || o.kind === "bottle") return c
+        if (o.kind === "sink" || o.kind === "tap" || o.kind === "rack" || o.kind === "sponge" || o.kind === "bottle" || o.kind === "ball" || /ball/i.test(o.name)) return c
         return Qt.rgba(d.r + (c.r-d.r)*f, d.g + (c.g-d.g)*f, d.b + (c.b-d.b)*f, 1)
     }
     function effPos() {
@@ -43,6 +43,58 @@ Item {
         var objs = robot.objects || []
         for (var i = 0; i < objs.length; i++) if (objs[i].name === name) return objs[i]
         return null
+    }
+    // generic hand tool currently in the gripper (hoe/shovel/rake),
+    // as reported by taskfx; sponge/bottle keep their own models
+    function heldToolObj() {
+        var name = (sceneState.effects && sceneState.effects.heldTool) || ""
+        if (!name) return null
+        var objs = robot.objects || []
+        for (var i = 0; i < objs.length; i++)
+            if (objs[i].name === name && objs[i].kind !== "sponge" && objs[i].kind !== "bottle")
+                return objs[i]
+        return null
+    }
+
+
+    // ---- station-designed parts (robot.parts): rendered as simple
+    // primitives on their attach node so the 3D robot visibly carries
+    // its designed parts (sponge, pour spout, brackets, ...).
+    function partsFor(attach) {
+        var out = []
+        var parts = root.robot.parts || []
+        for (var i = 0; i < parts.length; i++)
+            if ((parts[i].attach || "base") === attach) out.push(parts[i])
+        return out
+    }
+    function partSource(part) {
+        return part.primitive === "cylinder" ? "#Cylinder"
+             : part.primitive === "sphere" ? "#Sphere" : "#Cube"
+    }
+    function partScale(part) {
+        var sz = part.size_mm || [40, 40, 40]
+        return Qt.vector3d(Math.max(root.px(sz[0]) / 100, 0.02),
+                           Math.max(root.px(sz[1]) / 100, 0.02),
+                           Math.max(root.px(sz[2]) / 100, 0.02))
+    }
+    // Placement within the attach node's local space. Parts carry no
+    // position of their own, so spread them deterministically: base
+    // parts ring the pedestal, link parts ride along their link offset
+    // to the side, effector parts stack at the tool point.
+    function partPos(part, idx) {
+        var sz = part.size_mm || [40, 40, 40]
+        var attach = part.attach || "base"
+        if (attach === "base") {
+            var ang = idx * 2.39996  // golden angle spread
+            return Qt.vector3d(Math.cos(ang) * 40, root.px(sz[1]) / 2 + 2, Math.sin(ang) * 40)
+        }
+        if (attach === "effector") {
+            return Qt.vector3d((idx % 2 === 0 ? 0 : 10), 12 + idx * (root.px(sz[1]) + 3), 0)
+        }
+        var linkIdx = attach === "link1" ? 0 : attach === "link2" ? 1 : 2
+        var linkLen = root.px(root.robot.links ? root.robot.links[linkIdx] : 200)
+        var f = 0.3 + 0.22 * (idx % 3)
+        return Qt.vector3d(0, linkLen * f, 12 + root.px(sz[2]) / 2)
     }
 
     View3D {
@@ -57,6 +109,7 @@ Item {
         }
         PerspectiveCamera {
             id: cam
+            objectName: "robotCam"
             property real yaw: 32
             property real pitch: -31
             property real dist: 252
@@ -99,7 +152,7 @@ Item {
                 // body (dirty tint washes to clean as the task progresses)
                 Model {
                     visible: modelData.kind !== "sink" && modelData.kind !== "rack"
-                    source: modelData.kind === "plate_stack" || modelData.kind === "bowl" || modelData.kind === "cup" || modelData.kind === "pot" ? "#Cylinder" : "#Cube"
+                    source: modelData.kind === "ball" || /ball/i.test(modelData.name) ? "#Sphere" : (modelData.kind === "plate_stack" || modelData.kind === "bowl" || modelData.kind === "cup" || modelData.kind === "pot" ? "#Cylinder" : "#Cube")
                     scale: Qt.vector3d(root.px(modelData.size_mm[0]) / 100, root.px(modelData.size_mm[1]) / 100, root.px(modelData.size_mm[2]) / 100)
                     position: Qt.vector3d(0, root.px(modelData.size_mm[1]) / 2, 0)
                     materials: PrincipledMaterial {
@@ -110,7 +163,7 @@ Item {
                 }
                 // dust layer on dry ground/floor objects (clears as swept)
                 Model {
-                    visible: (root.st(modelData).dust || 0) > 0.05 && (modelData.kind === "ground" || modelData.kind === "floor" || /ground|floor|dirt|yard/i.test(modelData.name))
+                    visible: (root.st(modelData).dust || 0) > 0.05 && (modelData.kind === "ground" || modelData.kind === "floor" || /ground|floor|dirt|yard|bank|channel|soil|mud|earth/i.test(modelData.name))
                     source: "#Cube"
                     scale: Qt.vector3d(root.px(modelData.size_mm[0] * 0.92) / 100, 0.02, root.px(modelData.size_mm[2] * 0.92) / 100)
                     position: Qt.vector3d(0, root.px(modelData.size_mm[1]) + 1, 0)
@@ -121,7 +174,7 @@ Item {
                 }
                 // debris gathering at the patch edge as sweeping progresses
                 Model {
-                    visible: (root.st(modelData).debris || 0) > 0.05 && (modelData.kind === "ground" || modelData.kind === "floor" || /ground|floor|dirt|yard/i.test(modelData.name))
+                    visible: (root.st(modelData).debris || 0) > 0.05 && (modelData.kind === "ground" || modelData.kind === "floor" || /ground|floor|dirt|yard|bank|channel|soil|mud|earth/i.test(modelData.name))
                     source: "#Sphere"
                     scale: Qt.vector3d(0.2 + 0.5 * (root.st(modelData).debris || 0), 0.08 + 0.12 * (root.st(modelData).debris || 0), 0.25)
                     position: Qt.vector3d(root.px(modelData.size_mm[0]) * 0.38, root.px(modelData.size_mm[1]) + 2, 0)
@@ -311,16 +364,18 @@ Item {
             }
         }
 
-        // dust puffs at the brush while dry sweeping
+        // dust puffs at the brush while dry sweeping; soil puffs at
+        // the tool while digging (bigger, browner)
         Repeater3D {
-            model: root.sceneState.effects && root.sceneState.effects.dusting ? 8 : 0
+            model: root.sceneState.effects && (root.sceneState.effects.dusting || root.sceneState.effects.digging) ? 8 : 0
             delegate: Model {
                 property var tgt: root.targetObj()
-                source: "#Sphere"; scale: Qt.vector3d(0.1 + (index % 3) * 0.05, 0.07, 0.1)
+                property bool digging: !!(root.sceneState.effects && root.sceneState.effects.digging)
+                source: "#Sphere"; scale: Qt.vector3d((digging ? 0.16 : 0.1) + (index % 3) * 0.05, digging ? 0.1 : 0.07, digging ? 0.15 : 0.1)
                 position: tgt ? Qt.vector3d(root.px(root.st(tgt).pos[0]) + (index * 31) % 47 - 23,
                                             root.px(root.st(tgt).pos[1] + tgt.size_mm[1]) + 3 + (index * 5) % 8,
                                             root.px(root.st(tgt).pos[2]) + (index * 43) % 39 - 19) : Qt.vector3d(0,0,0)
-                materials: PrincipledMaterial { baseColor: "#c9b183"; opacity: 0.5; roughness: 1 }
+                materials: PrincipledMaterial { baseColor: digging ? "#a97c50" : "#c9b183"; opacity: 0.55; roughness: 1 }
             }
         }
 
@@ -344,6 +399,21 @@ Item {
             Model {
                 source: "#Cylinder"; scale: Qt.vector3d(0.62, 0.03, 0.62); position: Qt.vector3d(0, 2, 0)
                 materials: PrincipledMaterial { baseColor: "#00b8ff"; emissiveFactor: Qt.vector3d(0.1, 0.5, 0.9) }
+            }
+
+            // designed parts attached here
+            Repeater3D {
+                model: root.partsFor("base")
+                delegate: Model {
+                    source: root.partSource(modelData)
+                    scale: root.partScale(modelData)
+                    position: root.partPos(modelData, index)
+                    materials: PrincipledMaterial {
+                        baseColor: modelData.color || "#9fb3c0"
+                        roughness: 0.4
+                        metalness: 0.25
+                    }
+                }
             }
             Node {
                 id: yawNode
@@ -372,6 +442,21 @@ Item {
                         position: Qt.vector3d(0, root.px(root.robot.links ? root.robot.links[0] : 260) / 2, 0)
                         materials: PrincipledMaterial { baseColor: "#00b8cc"; roughness: 0.3 }
                     }
+
+            // designed parts attached here
+            Repeater3D {
+                model: root.partsFor("link1")
+                delegate: Model {
+                    source: root.partSource(modelData)
+                    scale: root.partScale(modelData)
+                    position: root.partPos(modelData, index)
+                    materials: PrincipledMaterial {
+                        baseColor: modelData.color || "#9fb3c0"
+                        roughness: 0.4
+                        metalness: 0.25
+                    }
+                }
+            }
                     Node {
                         id: elbowNode
                         position: Qt.vector3d(0, root.px(root.robot.links ? root.robot.links[0] : 260), 0)
@@ -386,6 +471,21 @@ Item {
                             position: Qt.vector3d(0, root.px(root.robot.links ? root.robot.links[1] : 240) / 2, 0)
                             materials: PrincipledMaterial { baseColor: "#eef4f8"; roughness: 0.28 }
                         }
+
+            // designed parts attached here
+            Repeater3D {
+                model: root.partsFor("link2")
+                delegate: Model {
+                    source: root.partSource(modelData)
+                    scale: root.partScale(modelData)
+                    position: root.partPos(modelData, index)
+                    materials: PrincipledMaterial {
+                        baseColor: modelData.color || "#9fb3c0"
+                        roughness: 0.4
+                        metalness: 0.25
+                    }
+                }
+            }
                         Node {
                             id: wristNode
                             position: Qt.vector3d(0, root.px(root.robot.links ? root.robot.links[1] : 240), 0)
@@ -400,6 +500,21 @@ Item {
                                 position: Qt.vector3d(0, root.px(root.robot.links ? root.robot.links[2] : 130) / 2, 0)
                                 materials: PrincipledMaterial { baseColor: "#8a929a"; metalness: 0.6; roughness: 0.3 }
                             }
+
+            // designed parts attached here
+            Repeater3D {
+                model: root.partsFor("link3")
+                delegate: Model {
+                    source: root.partSource(modelData)
+                    scale: root.partScale(modelData)
+                    position: root.partPos(modelData, index)
+                    materials: PrincipledMaterial {
+                        baseColor: modelData.color || "#9fb3c0"
+                        roughness: 0.4
+                        metalness: 0.25
+                    }
+                }
+            }
                             Node {
                                 id: toolNode
                                 position: Qt.vector3d(0, root.px(root.robot.links ? root.robot.links[2] : 130), 0)
@@ -413,6 +528,20 @@ Item {
                                     source: "#Cube"; scale: Qt.vector3d(0.05, 0.32, 0.05)
                                     position: Qt.vector3d(4 + (1 - root.pose.gripper) * 7, 13, 0)
                                     materials: PrincipledMaterial { baseColor: "#d94d33"; roughness: 0.35 }
+                                }
+                                // held hand tool (hoe, shovel, rake...): handle
+                                // along the tool axis + blade at the end, shown
+                                // while taskfx reports a generic tool in hand
+                                Node {
+                                    visible: root.pose.gripper > 0.4 && root.heldToolObj() !== null
+                                    Model {
+                                        source: "#Cylinder"; scale: Qt.vector3d(0.07, 0.24, 0.07); position: Qt.vector3d(0, 17, 0)
+                                        materials: PrincipledMaterial { baseColor: "#8a5a2b"; roughness: 0.8 }
+                                    }
+                                    Model {
+                                        source: "#Cube"; scale: Qt.vector3d(0.3, 0.05, 0.2); position: Qt.vector3d(0, 27, 0); eulerRotation.x: 25
+                                        materials: PrincipledMaterial { baseColor: "#6e7a82"; metalness: 0.6; roughness: 0.35 }
+                                    }
                                 }
                                 // held sponge
                                 Model {
@@ -446,6 +575,21 @@ Item {
                                     source: "#Cylinder"; scale: Qt.vector3d(0.2, 0.24, 0.2); position: Qt.vector3d(0, 18, 0)
                                     materials: PrincipledMaterial { baseColor: "#cfe3ea"; roughness: 0.3 }
                                 }
+
+            // designed parts attached here
+            Repeater3D {
+                model: root.partsFor("effector")
+                delegate: Model {
+                    source: root.partSource(modelData)
+                    scale: root.partScale(modelData)
+                    position: root.partPos(modelData, index)
+                    materials: PrincipledMaterial {
+                        baseColor: modelData.color || "#9fb3c0"
+                        roughness: 0.4
+                        metalness: 0.25
+                    }
+                }
+            }
                             }
                         }
                     }

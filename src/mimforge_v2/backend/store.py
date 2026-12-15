@@ -17,9 +17,31 @@ def data_dir() -> Path:
 
 
 class Store:
-    def __init__(self, root=None):
+    def __init__(self, root=None, library_root=None):
         self.root = Path(root) if root else data_dir() / "projects"
         self.root.mkdir(parents=True, exist_ok=True)
+        # Library practicals live beside (never inside) the user
+        # projects store: <data_dir>/library/<slug>/.
+        self.library_root = Path(library_root) if library_root else self.root.parent / "library"
+        self.library_root.mkdir(parents=True, exist_ok=True)
+
+    # ------------------------------------------------------ library
+    def library_dir(self, slug) -> Path:
+        d = self.library_root / slug
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def seed_library(self):
+        from .library import seed_library
+        return seed_library(self.library_root)
+
+    def list_library(self):
+        from .library import list_library
+        return list_library(self.library_root)
+
+    def load_library(self, slug) -> Project:
+        from .library import load_library_project
+        return load_library_project(self.library_root, slug)
 
     def project_dir(self, project_id) -> Path:
         d = self.root / project_id
@@ -34,7 +56,23 @@ class Store:
     def load(self, project_id) -> Project:
         return Project.from_json((self.root / project_id / "project.json").read_text(encoding="utf-8"))
 
-    def list_projects(self):
+    @staticmethod
+    def visible_to(project: Project, owner_email: str) -> bool:
+        """Account gating for project listings.
+
+        A project stamped with an account is visible only to that
+        account. Guest projects (owner_email == "", including legacy
+        project files written before ownership existed, which load
+        with the "" default) are unclaimed local drafts: visible
+        signed in or out, so existing drafts never vanish. Signed
+        out (owner_email == "") therefore shows guest projects only.
+        """
+        return not project.owner_email or project.owner_email == owner_email
+
+    def list_projects(self, owner_email=None):
+        """All projects, or only those visible to `owner_email`
+        ("" = signed out). owner_email=None lists everything
+        (tooling/tests); the app always passes the current account."""
         out = []
         for d in sorted(self.root.iterdir()):
             f = d / "project.json"
@@ -43,6 +81,8 @@ class Store:
                     out.append(Project.from_json(f.read_text(encoding="utf-8")))
                 except Exception:
                     continue
+        if owner_email is not None:
+            out = [p for p in out if self.visible_to(p, owner_email)]
         out.sort(key=lambda p: p.updated_at, reverse=True)
         return out
 

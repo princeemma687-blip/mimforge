@@ -11,6 +11,8 @@ from __future__ import annotations
 import html
 import math
 
+from .models import spec_source_label
+
 # Nigerian material price estimates (₦ per kg, rough market ranges, 2026).
 # Labelled as estimates everywhere they appear.
 _MATERIAL_RATES = [
@@ -218,13 +220,30 @@ def build_blueprint_html(project, run_id="", generated_at="", render=None) -> st
     hazards_html = ("; ".join(e(h) for h in hazards) if hazards else
                     "No hazards were identified in the video frames. Treat hot liquids, "
                     "sharp edges and mains-powered appliances with standard care during any build.")
+    readings = ((project.design or {}).get("analysis") or {}).get("readings") or []
+    readings_html = ("; ".join(e(r) for r in readings) if readings else
+                     "No legible readings, gauges, instruments or measurements appear in "
+                     "the video; no values are claimed.")
     signoff = project.exports.get("signoff") or {}
     ready = ("<p class='ready'>✓ Blueprint Ready for Use</p>"
              + (f"<p class='note'>Signed off by {e(signoff.get('name',''))} on {e(signoff.get('date',''))}.</p>" if signoff else
                 "<p class='note'>Teacher sign-off pending — use Require Sign-Off in the app.</p>"))
-    rating_block = (f"<div class='card'><div class='note'>Self-rating (evidence-based, 0–10)</div>"
-                    f"<div class='big'>{project.rating:.1f} / 10</div>"
-                    + "".join(f"<div class='note'>• {e(n)}</div>" for n in project.rating_notes[:6]) + "</div>")
+    if project.rating is None:
+        rating_block = ("<div class='card'><div class='note'>Self-rating (evidence-based, 0–10)</div>"
+                        "<div class='big'>Unrated</div>"
+                        "<div class='note'>Rating unavailable — the rating station couldn't be "
+                        "reached; the design is shown unrated.</div></div>")
+    else:
+        dimension_rows = "".join(
+            f"<div class='note'>{e(name)}: "
+            + (f"{float(dim.get('score')):.1f} / 10" if isinstance(dim, dict) and dim.get("score") is not None else "—")
+            + (f" — {e(dim.get('note', ''))}" if isinstance(dim, dict) and dim.get("note") else "")
+            + "</div>"
+            for name, dim in (project.rating_dimensions or {}).items())
+        rating_block = (f"<div class='card'><div class='note'>Self-rating (evidence-based, 0–10)</div>"
+                        f"<div class='big'>{float(project.rating):.1f} / 10</div>"
+                        + dimension_rows
+                        + "".join(f"<div class='note'>• {e(n)}</div>" for n in project.rating_notes[:6]) + "</div>")
     from .render3d import render_html_section
     render_section = render_html_section(render, e)
     mb = getattr(spec, "mobile_base", None) or {}
@@ -246,7 +265,7 @@ def build_blueprint_html(project, run_id="", generated_at="", render=None) -> st
 </div></div>
 <div class="sub">{e(spec.summary) or e(project.task_summary)}</div>
 <div class="sub">Task: <b>{e(project.task_name or project.title)}</b> · Source video sha256 {e(project.video_sha256[:16])}… ·
-Robot spec source: {e(spec.source)}</div>
+Robot spec source: {e(spec_source_label(spec.source))}</div>
 {ready}
 </header>
 
@@ -284,6 +303,9 @@ Joint limits: """ + ", ".join(f"{j} [{v[0]:.0f}°, {v[1]:.0f}°]" for j, v in sp
 <pre>{e(machine_code_python(spec))}</pre>
 <p class="note">Joint angles are solved by the app's inverse kinematics so the effector reaches the station objects in the design; the layout, step semantics, timing and gripper states come from the design station. The exported QNX package contains the same motion table in C (robot_task.c) compiled with qcc.</p>
 
+<h2>Readings Observed in the Video</h2>
+<div class="card"><p>{readings_html}</p></div>
+
 <h2>Hazards Observed in the Video</h2>
 <div class="card"><p>{hazards_html}</p></div>
 
@@ -300,8 +322,13 @@ Timing evidence from the verified QNX run: session completed 20 cycles / 41 edge
 proven by fault injection; under QEMU software emulation the guest clock ran ~2× slow (measured mean
 period 4.004 s vs 2.0 s target) — timing on real hardware is expected closer to target and is not
 overclaimed here.</p>
-<p>QNX-native real-time mechanisms in the exported package: APS partitions guarantee the safety
-monitor 20% CPU (5 ms critical budget) against the controller's 30%; heartbeats are true QNX pulses
+<p>QNX-native real-time mechanisms in the exported package: QNX 8.0 removed APS partitions, so on
+QNX 8.0 CPU budgets use POSIX SCHED_SPORADIC supervision on top of SCHED_FIFO priority separation —
+the safety monitor runs SCHED_FIFO-critical (priority 60, 20 ms budget per 100 ms period, dropping to
+priority 10 when its budget is exhausted) and the controller runs below it (priority 50, 30 ms per
+100 ms), so the monitor's critical path is never starved by control work; APS partitions (safety 20%
+with a 5 ms critical budget, controller 30%) apply only on APS-capable targets (QNX 7.1 and earlier),
+where the same package selects that path. Heartbeats are true QNX pulses
 with a SIGEV_PULSE watchdog timer; shared state uses priority-inheritance mutexes; the system tick is
 set to the 1 ms control period (ClockPeriod) and sustained deadline misses step the speed cap down
 (100%→75%→50%→25%) until the loop recovers; the monitor respawns a lost controller a bounded number

@@ -34,6 +34,9 @@ Rectangle {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         enabled: root.enabledBtn
+        // Never swallow the wheel: scrolling regions under/around the
+        // button must keep receiving wheel events (T2 scroll fix).
+        onWheel: (wheel) => { wheel.accepted = false }
         onClicked: root.clicked()
     }
 }
