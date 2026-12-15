@@ -1,0 +1,1050 @@
+{
+ "title": "Hammering a Nail Practical",
+ "owner_email": "",
+ "video_path": "/home/hatch/workspace/your_files/mimforge-test-videos/hammer-uhd.mp4",
+ "video_sha256": "908877e6c56bedae5bcbaa91e0f69e0b6d0d2e4ef520920dc263ee84fd7b7632",
+ "task_name": "Hammering a nail into wood",
+ "task_summary": "Hold wood steady and repeatedly strike nail with hammer to drive it into plank",
+ "apparatus": [
+  "hammer"
+ ],
+ "steps": [
+  {
+   "title": "Grasp hammer",
+   "detail": "Grasp hammer handle with gloved hand and hold over nail",
+   "cause_effect": "hammer is held above workpiece",
+   "action": "grasp",
+   "start_s": 0.0,
+   "end_s": 4.3,
+   "confidence": 0.85,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "dbdf2a565ea8"
+  },
+  {
+   "title": "Hold workpiece",
+   "detail": "Hold wooden plank steady with other gloved hand while hammering",
+   "cause_effect": "plank remains in position on work surface",
+   "action": "hold",
+   "start_s": 4.3,
+   "end_s": 8.6,
+   "confidence": 0.85,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "f373c5234ef2"
+  },
+  {
+   "title": "Hammer nail into wood",
+   "detail": "Repeatedly swing hammer down onto nail head to drive nail into plank",
+   "cause_effect": "nail is driven progressively into the wood",
+   "action": "oscillate",
+   "start_s": 8.6,
+   "end_s": 12.9,
+   "confidence": 0.85,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "d46fc69769f4"
+  }
+ ],
+ "cannot_identify": "",
+ "design": {
+  "analysis": {
+   "apparatus": [
+    {
+     "name": "hammer",
+     "quantity": 1,
+     "notes": "claw / joiners hammer held in gloved hand"
+    }
+   ],
+   "materials": [
+    {
+     "name": "wooden plank",
+     "notes": "light-coloured planks stacked on work surface, one with marked line"
+    },
+    {
+     "name": "nails",
+     "notes": "two nails partly inserted in top plank"
+    }
+   ],
+   "hazards": [],
+   "actions": [
+    {
+     "t_seconds": 0.52,
+     "label": "grasp"
+    },
+    {
+     "t_seconds": 1.6,
+     "label": "hold"
+    },
+    {
+     "t_seconds": 2.68,
+     "label": "oscillate"
+    },
+    {
+     "t_seconds": 3.72,
+     "label": "oscillate"
+    },
+    {
+     "t_seconds": 11.24,
+     "label": "oscillate"
+    }
+   ],
+   "sequence": "Hold wood steady and repeatedly strike nail with hammer to drive it into plank",
+   "quantities": {},
+   "confidence": {
+    "apparatus": 0.95,
+    "materials": 0.9,
+    "actions": 0.85,
+    "overall": 0.85
+   },
+   "practical_title": "Hammering a nail into wood",
+   "subject": "",
+   "procedure_steps": [
+    {
+     "title": "Grasp hammer",
+     "detail": "Grasp hammer handle with gloved hand and hold over nail",
+     "action": "grasp",
+     "effect": "hammer is held above workpiece"
+    },
+    {
+     "title": "Hold workpiece",
+     "detail": "Hold wooden plank steady with other gloved hand while hammering",
+     "action": "hold",
+     "effect": "plank remains in position on work surface"
+    },
+    {
+     "title": "Hammer nail into wood",
+     "detail": "Repeatedly swing hammer down onto nail head to drive nail into plank",
+     "action": "oscillate",
+     "effect": "nail is driven progressively into the wood"
+    }
+   ],
+   "measured_quantities": [],
+   "variation_axes": [],
+   "readings": [],
+   "readability": {
+    "readable": true,
+    "reasons": [
+     "DIY woodworking task, not a school science practical, but procedure is clearly visible"
+    ]
+   },
+   "meta": {
+    "dropped": {
+     "apparatus": 0,
+     "materials": 0,
+     "hazards": 0,
+     "actions": 0,
+     "procedure_steps": 0,
+     "measured_quantities": 0,
+     "variation_axes": 0,
+     "readings": 0
+    }
+   }
+  },
+  "design": {
+   "modules": [
+    "upright_left",
+    "upright_right",
+    "carriage",
+    "pivot",
+    "release",
+    "controller",
+    "emergency_stop"
+   ],
+   "end_effector": "two_prong_gripper",
+   "dimensions_mm": {
+    "bench_w": 800,
+    "reach_mm": 430,
+    "hammer_len_mm": 300
+   },
+   "script_steps": [
+    {
+     "title": "Grasp hammer",
+     "action": "grasp",
+     "detail": "Grasp hammer handle and lift over nail"
+    },
+    {
+     "title": "Hold workpiece",
+     "action": "hold",
+     "detail": "Hold wooden plank steady"
+    },
+    {
+     "title": "Hammer nail into wood",
+     "action": "oscillate",
+     "detail": "Swing hammer down onto nail head"
+    }
+   ],
+   "notes": [
+    "hammer gripper holds hammer",
+    "plank fixture holds wood",
+    "oscillate drives nail"
+   ],
+   "robot": {
+    "name": "NailHammer Bot",
+    "summary": "Holds plank and hammers nail into wood",
+    "station": {
+     "bench_mm": {
+      "w": 800,
+      "d": 600,
+      "h": 40
+     },
+     "objects": [
+      {
+       "name": "wooden_plank",
+       "kind": "generic",
+       "position_mm": [
+        0,
+        20,
+        100
+       ],
+       "size_mm": [
+        300,
+        40,
+        140
+       ],
+       "color": "#d9b382"
+      },
+      {
+       "name": "hammer",
+       "kind": "generic",
+       "position_mm": [
+        -150,
+        20,
+        50
+       ],
+       "size_mm": [
+        280,
+        30,
+        30
+       ],
+       "color": "#7a7a7a"
+      },
+      {
+       "name": "nail",
+       "kind": "generic",
+       "position_mm": [
+        0,
+        50,
+        100
+       ],
+       "size_mm": [
+        10,
+        30,
+        10
+       ],
+       "color": "#c0c0c0"
+      },
+      {
+       "name": "work_mat",
+       "kind": "tray",
+       "position_mm": [
+        0,
+        5,
+        100
+       ],
+       "size_mm": [
+        400,
+        10,
+        250
+       ],
+       "color": "#3a3a3a"
+      }
+     ]
+    },
+    "arm": {
+     "base_position_mm": [
+      -200,
+      0,
+      -150
+     ],
+     "link_lengths_mm": [
+      250,
+      220,
+      120
+     ],
+     "joint_limits_deg": {
+      "base_yaw": [
+       -180,
+       180
+      ],
+      "shoulder": [
+       -10,
+       90
+      ],
+      "elbow": [
+       -120,
+       0
+      ],
+      "wrist": [
+       -90,
+       90
+      ]
+     }
+    },
+    "end_effector_spec": {
+     "type": "generic_gripper",
+     "description": "two finger hammer gripper"
+    },
+    "parts": [
+     {
+      "name": "base",
+      "primitive": "cylinder",
+      "size_mm": [
+       120,
+       80,
+       120
+      ],
+      "attach": "base",
+      "color": "#333333",
+      "material": "steel",
+      "mass_g": 1500
+     },
+     {
+      "name": "link1_arm",
+      "primitive": "box",
+      "size_mm": [
+       60,
+       250,
+       60
+      ],
+      "attach": "link1",
+      "color": "#ff8800",
+      "material": "aluminum",
+      "mass_g": 800
+     },
+     {
+      "name": "shoulder_joint",
+      "primitive": "cylinder",
+      "size_mm": [
+       80,
+       60,
+       80
+      ],
+      "attach": "link1",
+      "color": "#222222",
+      "material": "steel",
+      "mass_g": 400
+     },
+     {
+      "name": "link2_arm",
+      "primitive": "box",
+      "size_mm": [
+       50,
+       220,
+       50
+      ],
+      "attach": "link2",
+      "color": "#ff8800",
+      "material": "aluminum",
+      "mass_g": 600
+     },
+     {
+      "name": "elbow_joint",
+      "primitive": "cylinder",
+      "size_mm": [
+       70,
+       50,
+       70
+      ],
+      "attach": "link2",
+      "color": "#222222",
+      "material": "steel",
+      "mass_g": 350
+     },
+     {
+      "name": "link3_wrist",
+      "primitive": "box",
+      "size_mm": [
+       40,
+       120,
+       40
+      ],
+      "attach": "link3",
+      "color": "#ffaa33",
+      "material": "aluminum",
+      "mass_g": 300
+     },
+     {
+      "name": "gripper_left",
+      "primitive": "box",
+      "size_mm": [
+       20,
+       80,
+       20
+      ],
+      "attach": "effector",
+      "color": "#111111",
+      "material": "steel",
+      "mass_g": 150
+     },
+     {
+      "name": "gripper_right",
+      "primitive": "box",
+      "size_mm": [
+       20,
+       80,
+       20
+      ],
+      "attach": "effector",
+      "color": "#111111",
+      "material": "steel",
+      "mass_g": 150
+     },
+     {
+      "name": "hammer_head",
+      "primitive": "box",
+      "size_mm": [
+       100,
+       30,
+       30
+      ],
+      "attach": "effector",
+      "color": "#888888",
+      "material": "steel",
+      "mass_g": 500
+     },
+     {
+      "name": "plank_clamp",
+      "primitive": "box",
+      "size_mm": [
+       400,
+       20,
+       250
+      ],
+      "attach": "base",
+      "color": "#555555",
+      "material": "plastic",
+      "mass_g": 700
+     }
+    ],
+    "motions": [
+     {
+      "step_title": "Grasp hammer",
+      "duration_s": 2,
+      "cause_effect": "hammer is held above workpiece",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 153.4,
+        "shoulder": 25,
+        "elbow": -30,
+        "wrist": 5,
+        "gripper": 0,
+        "note": "reach hammer"
+       },
+       {
+        "t": 0.6,
+        "base_yaw": 153.4,
+        "shoulder": 15,
+        "elbow": -20,
+        "wrist": 5,
+        "gripper": 1,
+        "note": "grasp hammer"
+       },
+       {
+        "t": 1,
+        "base_yaw": 128.7,
+        "shoulder": 35,
+        "elbow": -40,
+        "wrist": 5,
+        "gripper": 1,
+        "note": "lift over nail"
+       }
+      ]
+     },
+     {
+      "step_title": "Hold workpiece",
+      "duration_s": 1.5,
+      "cause_effect": "plank remains in position",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 128.7,
+        "shoulder": 35,
+        "elbow": -40,
+        "wrist": 5,
+        "gripper": 1,
+        "note": "hold over nail"
+       },
+       {
+        "t": 1,
+        "base_yaw": 128.7,
+        "shoulder": 20,
+        "elbow": -25,
+        "wrist": 0,
+        "gripper": 1,
+        "note": "press plank steady"
+       }
+      ]
+     },
+     {
+      "step_title": "Hammer nail into wood",
+      "duration_s": 4,
+      "cause_effect": "nail is driven progressively into wood",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 128.7,
+        "shoulder": 45,
+        "elbow": -50,
+        "wrist": 10,
+        "gripper": 1,
+        "note": "raise over nail"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 128.7,
+        "shoulder": 15,
+        "elbow": -20,
+        "wrist": -10,
+        "gripper": 1,
+        "note": "strike nail"
+       },
+       {
+        "t": 0.75,
+        "base_yaw": 128.7,
+        "shoulder": 45,
+        "elbow": -50,
+        "wrist": 10,
+        "gripper": 1,
+        "note": "raise again"
+       },
+       {
+        "t": 1,
+        "base_yaw": 128.7,
+        "shoulder": 15,
+        "elbow": -20,
+        "wrist": -10,
+        "gripper": 1,
+        "note": "strike nail again"
+       }
+      ]
+     }
+    ],
+    "safety": {
+     "max_tool_speed_mm_s": 200,
+     "workspace_mm": [
+      800,
+      600,
+      500
+     ],
+     "estop": "bench button",
+     "limits": [
+      "joint limits enforced",
+      "hammer zone guarded"
+     ]
+    }
+   },
+   "meta": {
+    "dropped_steps": 0,
+    "dropped_modules": 0,
+    "robot_present": true
+   }
+  }
+ },
+ "robot": {
+  "name": "NailHammer Bot",
+  "summary": "Holds plank and hammers nail into wood",
+  "bench_mm": {
+   "w": 800.0,
+   "d": 600.0,
+   "h": 40.0
+  },
+  "objects": [
+   {
+    "name": "wooden_plank",
+    "kind": "generic",
+    "position_mm": [
+     0.0,
+     20.0,
+     100.0
+    ],
+    "size_mm": [
+     300.0,
+     40.0,
+     140.0
+    ],
+    "color": "#d9b382"
+   },
+   {
+    "name": "hammer",
+    "kind": "generic",
+    "position_mm": [
+     -150.0,
+     20.0,
+     50.0
+    ],
+    "size_mm": [
+     280.0,
+     30.0,
+     30.0
+    ],
+    "color": "#7a7a7a"
+   },
+   {
+    "name": "nail",
+    "kind": "generic",
+    "position_mm": [
+     0.0,
+     50.0,
+     100.0
+    ],
+    "size_mm": [
+     10.0,
+     30.0,
+     10.0
+    ],
+    "color": "#c0c0c0"
+   },
+   {
+    "name": "work_mat",
+    "kind": "tray",
+    "position_mm": [
+     0.0,
+     5.0,
+     100.0
+    ],
+    "size_mm": [
+     400.0,
+     10.0,
+     250.0
+    ],
+    "color": "#3a3a3a"
+   }
+  ],
+  "base_position_mm": [
+   -200.0,
+   0.0,
+   -150.0
+  ],
+  "link_lengths_mm": [
+   250.0,
+   220.0,
+   120.0
+  ],
+  "joint_limits_deg": {
+   "base_yaw": [
+    -180.0,
+    180.0
+   ],
+   "shoulder": [
+    -10.0,
+    90.0
+   ],
+   "elbow": [
+    -120.0,
+    0.0
+   ],
+   "wrist": [
+    -90.0,
+    90.0
+   ]
+  },
+  "effector_type": "generic_gripper",
+  "effector_description": "two finger hammer gripper",
+  "parts": [
+   {
+    "name": "base",
+    "primitive": "cylinder",
+    "size_mm": [
+     120.0,
+     80.0,
+     120.0
+    ],
+    "attach": "base",
+    "color": "#333333",
+    "material": "steel",
+    "mass_g": 1500.0
+   },
+   {
+    "name": "link1_arm",
+    "primitive": "box",
+    "size_mm": [
+     60.0,
+     250.0,
+     60.0
+    ],
+    "attach": "link1",
+    "color": "#ff8800",
+    "material": "aluminum",
+    "mass_g": 800.0
+   },
+   {
+    "name": "shoulder_joint",
+    "primitive": "cylinder",
+    "size_mm": [
+     80.0,
+     60.0,
+     80.0
+    ],
+    "attach": "link1",
+    "color": "#222222",
+    "material": "steel",
+    "mass_g": 400.0
+   },
+   {
+    "name": "link2_arm",
+    "primitive": "box",
+    "size_mm": [
+     50.0,
+     220.0,
+     50.0
+    ],
+    "attach": "link2",
+    "color": "#ff8800",
+    "material": "aluminum",
+    "mass_g": 600.0
+   },
+   {
+    "name": "elbow_joint",
+    "primitive": "cylinder",
+    "size_mm": [
+     70.0,
+     50.0,
+     70.0
+    ],
+    "attach": "link2",
+    "color": "#222222",
+    "material": "steel",
+    "mass_g": 350.0
+   },
+   {
+    "name": "link3_wrist",
+    "primitive": "box",
+    "size_mm": [
+     40.0,
+     120.0,
+     40.0
+    ],
+    "attach": "link3",
+    "color": "#ffaa33",
+    "material": "aluminum",
+    "mass_g": 300.0
+   },
+   {
+    "name": "gripper_left",
+    "primitive": "box",
+    "size_mm": [
+     20.0,
+     80.0,
+     20.0
+    ],
+    "attach": "effector",
+    "color": "#111111",
+    "material": "steel",
+    "mass_g": 150.0
+   },
+   {
+    "name": "gripper_right",
+    "primitive": "box",
+    "size_mm": [
+     20.0,
+     80.0,
+     20.0
+    ],
+    "attach": "effector",
+    "color": "#111111",
+    "material": "steel",
+    "mass_g": 150.0
+   },
+   {
+    "name": "hammer_head",
+    "primitive": "box",
+    "size_mm": [
+     100.0,
+     30.0,
+     30.0
+    ],
+    "attach": "effector",
+    "color": "#888888",
+    "material": "steel",
+    "mass_g": 500.0
+   },
+   {
+    "name": "plank_clamp",
+    "primitive": "box",
+    "size_mm": [
+     400.0,
+     20.0,
+     250.0
+    ],
+    "attach": "base",
+    "color": "#555555",
+    "material": "plastic",
+    "mass_g": 700.0
+   }
+  ],
+  "motions": [
+   {
+    "step_title": "Grasp hammer",
+    "duration_s": 2.0,
+    "cause_effect": "hammer is held above workpiece",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 104.03624346792648,
+      "shoulder": 90.0,
+      "elbow": -106.60739635059183,
+      "wrist": -68.40030763819317,
+      "gripper": 0,
+      "note": "reach hammer"
+     },
+     {
+      "t": 0.6,
+      "base_yaw": 104.03624346792648,
+      "shoulder": 90.0,
+      "elbow": -119.02688340855046,
+      "wrist": -52.40889756795195,
+      "gripper": 1,
+      "note": "grasp hammer"
+     },
+     {
+      "t": 1,
+      "base_yaw": 128.6598082540901,
+      "shoulder": 73.90819397546511,
+      "elbow": -76.32929695693156,
+      "wrist": -72.57889701853355,
+      "gripper": 1,
+      "note": "lift over nail"
+     }
+    ]
+   },
+   {
+    "step_title": "Hold workpiece",
+    "duration_s": 1.5,
+    "cause_effect": "plank remains in position on work surface",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 128.6598082540901,
+      "shoulder": 73.89264067167143,
+      "elbow": -71.09830717100786,
+      "wrist": -77.79433350066358,
+      "gripper": 1,
+      "note": "hold over nail"
+     },
+     {
+      "t": 1,
+      "base_yaw": 128.7,
+      "shoulder": 20.0,
+      "elbow": -25.0,
+      "wrist": 0.0,
+      "gripper": 1,
+      "note": "press plank steady"
+     }
+    ]
+   },
+   {
+    "step_title": "Hammer nail into wood",
+    "duration_s": 4.0,
+    "cause_effect": "nail is driven progressively into the wood",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 128.6598082540901,
+      "shoulder": 73.89264067167143,
+      "elbow": -71.09830717100786,
+      "wrist": -77.79433350066358,
+      "gripper": 1,
+      "note": "raise over nail"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 128.6598082540901,
+      "shoulder": 72.84433555437045,
+      "elbow": -84.63808148124306,
+      "wrist": -63.20625407312738,
+      "gripper": 1,
+      "note": "strike nail"
+     },
+     {
+      "t": 0.75,
+      "base_yaw": 104.03624346792648,
+      "shoulder": 90.0,
+      "elbow": -119.02688340855046,
+      "wrist": -52.40889756795195,
+      "gripper": 1,
+      "note": "raise again"
+     },
+     {
+      "t": 1,
+      "base_yaw": 128.6598082540901,
+      "shoulder": 73.90819397546511,
+      "elbow": -76.32929695693156,
+      "wrist": -72.57889701853355,
+      "gripper": 1,
+      "note": "strike nail again"
+     }
+    ]
+   }
+  ],
+  "safety": {
+   "max_tool_speed_mm_s": 200.0,
+   "workspace_mm": [
+    800.0,
+    600.0,
+    500.0
+   ],
+   "estop": "bench button",
+   "limits": [
+    "joint limits enforced",
+    "hammer zone guarded"
+   ]
+  },
+  "source": "muse",
+  "mobile_base": {}
+ },
+ "rating": 8.3,
+ "rating_notes": [
+  "Protective gloves visible in all frames and work surface/table not listed as apparatus/materials; work_mat object in draft has no frame referent",
+  "No hazard recorded for hammer strike to hand / flying nail despite close hand proximity during strikes"
+ ],
+ "rating_dimensions": {
+  "step_fidelity": {
+   "score": 9.0,
+   "note": "3 steps match structured procedure in order and content, no invented or missing steps, consistent with frames t=0.52s to t=12.32s."
+  },
+  "cause_effect": {
+   "score": 9.0,
+   "note": "Each effect has direct visible referent: held hammer, steady plank, nail driven progressively; no generic template effects."
+  },
+  "readings": {
+   "score": 10.0,
+   "note": "Structured analysis lists readings [] and measured_quantities []; no legible instruments or values in frames, no transcript; blueprint correctly records no readings."
+  },
+  "apparatus": {
+   "score": 7.0,
+   "note": "Hammer, plank and nails evidenced in frames; draft lumps them as robot objects including un-evidenced work_mat and omits gloves visible at frame t=0.52s, blurring apparatus vs materials separation."
+  },
+  "hazards": {
+   "score": 5.0,
+   "note": "Frames show repeated hammer strikes close to gloved hand holding plank (e.g., frame t=3.72s, t=8.04s) implying strike/pinch impact hazard, but blueprint records no explicit hazards, only generic safety limits."
+  },
+  "design_fit": {
+   "score": 8.0,
+   "note": "Arm with two-prong gripper + plank clamp supports grasp, hold, oscillate motions with keyframed cause-effect; dimensions and safety limits provided, no physical impossibility."
+  },
+  "completeness": {
+   "score": 8.0,
+   "note": "Steps, apparatus/materials largely accounted for; no false readings invented; omissions are gloves/work surface detail and hazard marking, not silent loss of major evidence."
+  }
+ },
+ "blueprint_html": "",
+ "exports": {
+  "render": {
+   "method": "qtquick3d",
+   "gif": "action.gif",
+   "gif_bytes": 544042,
+   "frames": 30,
+   "note": "Rendered by Mimforge's QtQuick3D simulation (the same scene and motion path as the in-app 3D view) from this project's robot spec.",
+   "total_duration_s": 7.5,
+   "stills": [
+    {
+     "title": "Grasp hammer",
+     "cause_effect": "hammer is held above workpiece",
+     "t": 0.76,
+     "step_index": 0,
+     "moment": 1,
+     "caption": "Holding the work mat",
+     "file": "still-00.jpg",
+     "bytes": 24947
+    },
+    {
+     "title": "Grasp hammer",
+     "cause_effect": "hammer is held above workpiece",
+     "t": 1.16,
+     "step_index": 0,
+     "moment": 2,
+     "caption": "Holding the work mat",
+     "file": "still-01.jpg",
+     "bytes": 24993
+    },
+    {
+     "title": "Grasp hammer",
+     "cause_effect": "hammer is held above workpiece",
+     "t": 1.52,
+     "step_index": 0,
+     "moment": 3,
+     "caption": "Holding the work mat",
+     "file": "still-02.jpg",
+     "bytes": 25146
+    },
+    {
+     "title": "Hold workpiece",
+     "cause_effect": "plank remains in position on work surface",
+     "t": 2.57,
+     "step_index": 1,
+     "moment": 1,
+     "caption": "Holding the work mat",
+     "file": "still-03.jpg",
+     "bytes": 25871
+    },
+    {
+     "title": "Hold workpiece",
+     "cause_effect": "plank remains in position on work surface",
+     "t": 2.87,
+     "step_index": 1,
+     "moment": 2,
+     "caption": "Holding the work mat",
+     "file": "still-04.jpg",
+     "bytes": 24430
+    },
+    {
+     "title": "Hold workpiece",
+     "cause_effect": "plank remains in position on work surface",
+     "t": 3.14,
+     "step_index": 1,
+     "moment": 3,
+     "caption": "Holding the work mat",
+     "file": "still-05.jpg",
+     "bytes": 24438
+    },
+    {
+     "title": "Hammer nail into wood",
+     "cause_effect": "nail is driven progressively into the wood",
+     "t": 5.02,
+     "step_index": 2,
+     "moment": 1,
+     "caption": "Hammer nail into wood",
+     "file": "still-06.jpg",
+     "bytes": 26030
+    },
+    {
+     "title": "Hammer nail into wood",
+     "cause_effect": "nail is driven progressively into the wood",
+     "t": 5.82,
+     "step_index": 2,
+     "moment": 2,
+     "caption": "Hammer nail into wood",
+     "file": "still-07.jpg",
+     "bytes": 26092
+    },
+    {
+     "title": "Hammer nail into wood",
+     "cause_effect": "nail is driven progressively into the wood",
+     "t": 6.54,
+     "step_index": 2,
+     "moment": 3,
+     "caption": "Hammer nail into wood",
+     "file": "still-08.jpg",
+     "bytes": 26404
+    }
+   ]
+  },
+  "blueprint": "/home/hatch/workspace/mimforge-audit/v2-proof/hammer-lib1/exports/blueprint.html",
+  "qnx_package": "/home/hatch/workspace/mimforge-audit/v2-proof/hammer-lib1/exports/qnx-package",
+  "qnx_host_check": {
+   "ok": true,
+   "stage": "run",
+   "output": "robot_task: steps=3 keyframes=9 validate=0\nROBOT_TASK OK"
+  },
+  "source_video": "hammer-uhd.mp4",
+  "source_run": "hammer-lib1"
+ },
+ "id": "e8f40774a95f",
+ "created_at": 1797292812.116886,
+ "updated_at": 1797292911.1545208
+}

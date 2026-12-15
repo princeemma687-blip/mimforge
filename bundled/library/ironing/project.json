@@ -1,0 +1,1431 @@
+{
+ "title": "Ironing Practical",
+ "owner_email": "",
+ "video_path": "/home/hatch/workspace/your_files/mimforge-test-videos/ironing-task.mp4",
+ "video_sha256": "c47190d90b3c142b06dbffd4161edf0b23c3722196666b2eaa10c57695daa0ff",
+ "task_name": "Ironing a dress",
+ "task_summary": "Turn black dress inside out, insert onto ironing board, grasp iron and press double-thickness parts, reposition dress across board, and press pockets and remaining sections.",
+ "apparatus": [
+  "ironing board",
+  "electric steam iron",
+  "clothes rack with hangers"
+ ],
+ "steps": [
+  {
+   "title": "Turn dress inside out",
+   "detail": "Grasp and manipulate the black dress with both hands to turn it inside out.",
+   "cause_effect": "dress becomes inside-out and held ready for boarding",
+   "action": "rotate",
+   "start_s": 0.0,
+   "end_s": 9.7,
+   "confidence": 0.9,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "813a1dc482f8"
+  },
+  {
+   "title": "Insert dress onto ironing board",
+   "detail": "Pull the inside-out dress over the narrow end of the ironing board and smooth into position.",
+   "cause_effect": "dress is fitted onto board for pressing",
+   "action": "translate",
+   "start_s": 9.7,
+   "end_s": 19.3,
+   "confidence": 0.9,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "1c5f186519be"
+  },
+  {
+   "title": "Pick up iron",
+   "detail": "Grasp the electric iron from its rest position beside the board.",
+   "cause_effect": "iron is held in hand over the dress",
+   "action": "grasp",
+   "start_s": 19.3,
+   "end_s": 29.0,
+   "confidence": 0.9,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "003e56c02767"
+  },
+  {
+   "title": "Iron double-thickness parts",
+   "detail": "Press and slide the hot iron over double-thickness areas while other hand holds fabric.",
+   "cause_effect": "fabric is smoothed under the iron",
+   "action": "heat",
+   "start_s": 29.0,
+   "end_s": 38.7,
+   "confidence": 0.9,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "06db44fca141"
+  },
+  {
+   "title": "Move dress across workspace",
+   "detail": "Release iron, grasp dress and pull/rotate it to a new section along the board.",
+   "cause_effect": "new section of dress is positioned on board and debris/fabric shifts",
+   "action": "translate",
+   "start_s": 38.7,
+   "end_s": 48.4,
+   "confidence": 0.9,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "9dce97c50e33"
+  },
+  {
+   "title": "Iron pockets and finish",
+   "detail": "Grasp iron again and press pocket areas and remaining body, then move dress to lay flat along board.",
+   "cause_effect": "pockets and dress become smooth and lie flat on board",
+   "action": "heat",
+   "start_s": 48.4,
+   "end_s": 58.0,
+   "confidence": 0.9,
+   "status": "approved",
+   "fitted": false,
+   "fit_decision": "",
+   "id": "e5e7298df805"
+  }
+ ],
+ "cannot_identify": "",
+ "design": {
+  "analysis": {
+   "apparatus": [
+    {
+     "name": "ironing board",
+     "quantity": 1,
+     "notes": "white padded board used to support dress"
+    },
+    {
+     "name": "electric steam iron",
+     "quantity": 1,
+     "notes": "white and blue iron seen on board and in hand"
+    },
+    {
+     "name": "clothes rack with hangers",
+     "quantity": 1,
+     "notes": "background rack holding garments"
+    }
+   ],
+   "materials": [
+    {
+     "name": "black dress",
+     "notes": "turned inside out and ironed on board"
+    }
+   ],
+   "hazards": [
+    "hot iron",
+    "mains electricity"
+   ],
+   "actions": [
+    {
+     "t_seconds": 2.4,
+     "label": "grasp"
+    },
+    {
+     "t_seconds": 7.24,
+     "label": "rotate"
+    },
+    {
+     "t_seconds": 12.08,
+     "label": "grasp"
+    },
+    {
+     "t_seconds": 16.92,
+     "label": "hold"
+    },
+    {
+     "t_seconds": 21.76,
+     "label": "grasp"
+    },
+    {
+     "t_seconds": 26.59,
+     "label": "translate"
+    },
+    {
+     "t_seconds": 31.4,
+     "label": "heat"
+    },
+    {
+     "t_seconds": 36.24,
+     "label": "translate"
+    },
+    {
+     "t_seconds": 41.07,
+     "label": "hold"
+    },
+    {
+     "t_seconds": 45.91,
+     "label": "heat"
+    },
+    {
+     "t_seconds": 50.75,
+     "label": "translate"
+    },
+    {
+     "t_seconds": 55.59,
+     "label": "translate"
+    }
+   ],
+   "sequence": "Turn black dress inside out, insert onto ironing board, grasp iron and press double-thickness parts, reposition dress across board, and press pockets and remaining sections.",
+   "quantities": {},
+   "confidence": {
+    "apparatus": 0.95,
+    "materials": 0.95,
+    "actions": 0.85,
+    "overall": 0.9
+   },
+   "practical_title": "Ironing a dress",
+   "subject": "",
+   "procedure_steps": [
+    {
+     "title": "Turn dress inside out",
+     "detail": "Grasp and manipulate the black dress with both hands to turn it inside out.",
+     "action": "rotate",
+     "effect": "dress becomes inside-out and held ready for boarding"
+    },
+    {
+     "title": "Insert dress onto ironing board",
+     "detail": "Pull the inside-out dress over the narrow end of the ironing board and smooth into position.",
+     "action": "translate",
+     "effect": "dress is fitted onto board for pressing"
+    },
+    {
+     "title": "Pick up iron",
+     "detail": "Grasp the electric iron from its rest position beside the board.",
+     "action": "grasp",
+     "effect": "iron is held in hand over the dress"
+    },
+    {
+     "title": "Iron double-thickness parts",
+     "detail": "Press and slide the hot iron over double-thickness areas while other hand holds fabric.",
+     "action": "heat",
+     "effect": "fabric is smoothed under the iron"
+    },
+    {
+     "title": "Move dress across workspace",
+     "detail": "Release iron, grasp dress and pull/rotate it to a new section along the board.",
+     "action": "translate",
+     "effect": "new section of dress is positioned on board and debris/fabric shifts"
+    },
+    {
+     "title": "Iron pockets and finish",
+     "detail": "Grasp iron again and press pocket areas and remaining body, then move dress to lay flat along board.",
+     "action": "heat",
+     "effect": "pockets and dress become smooth and lie flat on board"
+    }
+   ],
+   "measured_quantities": [],
+   "variation_axes": [],
+   "readings": [],
+   "readability": {
+    "readable": true,
+    "reasons": [
+     "non-school task but clear ironing procedure visible with on-screen steps"
+    ]
+   },
+   "meta": {
+    "dropped": {
+     "apparatus": 0,
+     "materials": 0,
+     "hazards": 0,
+     "actions": 0,
+     "procedure_steps": 0,
+     "measured_quantities": 0,
+     "variation_axes": 0,
+     "readings": 0
+    }
+   }
+  },
+  "design": {
+   "modules": [
+    "foot_left",
+    "foot_right",
+    "carriage",
+    "upright_left",
+    "upright_right",
+    "pivot",
+    "sensor_bracket",
+    "controller",
+    "emergency_stop"
+   ],
+   "end_effector": "two_prong_gripper",
+   "dimensions_mm": {
+    "bench_w": 900,
+    "board_l": 600,
+    "iron_h": 140
+   },
+   "script_steps": [
+    {
+     "title": "Turn dress inside out",
+     "action": "rotate",
+     "detail": "Grasp dress and rotate inside out"
+    },
+    {
+     "title": "Insert dress onto ironing board",
+     "action": "translate",
+     "detail": "Pull dress onto board and smooth"
+    },
+    {
+     "title": "Pick up iron",
+     "action": "grasp",
+     "detail": "Grasp iron from rest"
+    },
+    {
+     "title": "Iron double-thickness parts",
+     "action": "heat",
+     "detail": "Press hot iron over thick areas"
+    },
+    {
+     "title": "Move dress across workspace",
+     "action": "translate",
+     "detail": "Reposition dress to new section"
+    },
+    {
+     "title": "Iron pockets and finish",
+     "action": "heat",
+     "detail": "Press pockets and finish flat"
+    }
+   ],
+   "notes": [
+    "heat steps use iron tool",
+    "mobile carriage repositions for move step"
+   ],
+   "robot": {
+    "name": "dress_iron_bot",
+    "summary": "Mobile ironing robot presses dress on board",
+    "station": {
+     "bench_mm": {
+      "w": 900,
+      "d": 600,
+      "h": 400
+     },
+     "objects": [
+      {
+       "name": "dress_pile",
+       "kind": "tray",
+       "position_mm": [
+        -150,
+        30,
+        100
+       ],
+       "size_mm": [
+        200,
+        40,
+        180
+       ],
+       "color": "#222222"
+      },
+      {
+       "name": "ironing_board",
+       "kind": "generic",
+       "position_mm": [
+        0,
+        100,
+        50
+       ],
+       "size_mm": [
+        500,
+        40,
+        160
+       ],
+       "color": "#88aacc"
+      },
+      {
+       "name": "iron",
+       "kind": "generic",
+       "position_mm": [
+        180,
+        40,
+        50
+       ],
+       "size_mm": [
+        120,
+        130,
+        60
+       ],
+       "color": "#dddddd"
+      },
+      {
+       "name": "rack",
+       "kind": "rack",
+       "position_mm": [
+        280,
+        150,
+        -50
+       ],
+       "size_mm": [
+        150,
+        300,
+        100
+       ],
+       "color": "#555555"
+      }
+     ]
+    },
+    "arm": {
+     "base_position_mm": [
+      0,
+      0,
+      -200
+     ],
+     "link_lengths_mm": [
+      250,
+      220,
+      80
+     ],
+     "joint_limits_deg": {
+      "base_yaw": [
+       -180,
+       180
+      ],
+      "shoulder": [
+       -10,
+       80
+      ],
+      "elbow": [
+       -120,
+       0
+      ],
+      "wrist": [
+       -90,
+       90
+      ]
+     }
+    },
+    "end_effector_spec": {
+     "type": "generic_gripper",
+     "description": "heat-resistant gripper holds iron and fabric"
+    },
+    "parts": [
+     {
+      "name": "mobile_base",
+      "primitive": "box",
+      "size_mm": [
+       400,
+       100,
+       350
+      ],
+      "attach": "base",
+      "color": "#333333",
+      "material": "steel",
+      "mass_g": 8000
+     },
+     {
+      "name": "mast_left",
+      "primitive": "box",
+      "size_mm": [
+       60,
+       500,
+       60
+      ],
+      "attach": "base",
+      "color": "#888888",
+      "material": "aluminum",
+      "mass_g": 1200
+     },
+     {
+      "name": "mast_right",
+      "primitive": "box",
+      "size_mm": [
+       60,
+       500,
+       60
+      ],
+      "attach": "base",
+      "color": "#888888",
+      "material": "aluminum",
+      "mass_g": 1200
+     },
+     {
+      "name": "link1_arm",
+      "primitive": "box",
+      "size_mm": [
+       80,
+       250,
+       80
+      ],
+      "attach": "link1",
+      "color": "#ffcc00",
+      "material": "aluminum",
+      "mass_g": 1500
+     },
+     {
+      "name": "elbow_joint",
+      "primitive": "cylinder",
+      "size_mm": [
+       90,
+       90,
+       90
+      ],
+      "attach": "link2",
+      "color": "#cc0000",
+      "material": "steel",
+      "mass_g": 800
+     },
+     {
+      "name": "link2_arm",
+      "primitive": "box",
+      "size_mm": [
+       70,
+       220,
+       70
+      ],
+      "attach": "link2",
+      "color": "#ffcc00",
+      "material": "aluminum",
+      "mass_g": 1100
+     },
+     {
+      "name": "wrist_joint",
+      "primitive": "sphere",
+      "size_mm": [
+       60,
+       60,
+       60
+      ],
+      "attach": "link3",
+      "color": "#cc0000",
+      "material": "steel",
+      "mass_g": 400
+     },
+     {
+      "name": "link3_tool",
+      "primitive": "box",
+      "size_mm": [
+       50,
+       80,
+       50
+      ],
+      "attach": "link3",
+      "color": "#aaaaaa",
+      "material": "aluminum",
+      "mass_g": 500
+     },
+     {
+      "name": "gripper_fingers",
+      "primitive": "box",
+      "size_mm": [
+       100,
+       30,
+       60
+      ],
+      "attach": "effector",
+      "color": "#222222",
+      "material": "silicone",
+      "mass_g": 300
+     },
+     {
+      "name": "ironing_board_fixture",
+      "primitive": "box",
+      "size_mm": [
+       500,
+       40,
+       160
+      ],
+      "attach": "base",
+      "color": "#88aacc",
+      "material": "wood",
+      "mass_g": 3000
+     }
+    ],
+    "motions": [
+     {
+      "step_title": "Turn dress inside out",
+      "duration_s": 3,
+      "cause_effect": "grasp and rotate causes dress inside-out ready",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 63.4,
+        "shoulder": 35,
+        "elbow": -20,
+        "wrist": -10,
+        "gripper": 0,
+        "note": "reach dress_pile"
+       },
+       {
+        "t": 0.6,
+        "base_yaw": 63.4,
+        "shoulder": 30,
+        "elbow": -25,
+        "wrist": 20,
+        "gripper": 1,
+        "note": "grasp dress_pile twist"
+       },
+       {
+        "t": 1,
+        "base_yaw": 63.4,
+        "shoulder": 40,
+        "elbow": -15,
+        "wrist": -10,
+        "gripper": 1,
+        "note": "lift dress_pile inside-out"
+       }
+      ]
+     },
+     {
+      "step_title": "Insert dress onto ironing board",
+      "duration_s": 4,
+      "cause_effect": "translate dress onto board causes fitted for pressing",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 63.4,
+        "shoulder": 40,
+        "elbow": -15,
+        "wrist": -10,
+        "gripper": 1,
+        "note": "carry from dress_pile"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 90,
+        "shoulder": 32,
+        "elbow": -22,
+        "wrist": -5,
+        "gripper": 1,
+        "note": "place onto ironing_board"
+       },
+       {
+        "t": 1,
+        "base_yaw": 90,
+        "shoulder": 38,
+        "elbow": -18,
+        "wrist": 0,
+        "gripper": 0.3,
+        "note": "smooth on ironing_board"
+       }
+      ]
+     },
+     {
+      "step_title": "Pick up iron",
+      "duration_s": 2.5,
+      "cause_effect": "grasp iron causes held over dress",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 90,
+        "shoulder": 38,
+        "elbow": -18,
+        "wrist": 0,
+        "gripper": 0.3,
+        "note": "leave ironing_board"
+       },
+       {
+        "t": 0.6,
+        "base_yaw": 125.9,
+        "shoulder": 28,
+        "elbow": -25,
+        "wrist": -5,
+        "gripper": 0,
+        "note": "reach iron"
+       },
+       {
+        "t": 1,
+        "base_yaw": 125.9,
+        "shoulder": 30,
+        "elbow": -20,
+        "wrist": 0,
+        "gripper": 1,
+        "note": "grasp iron"
+       }
+      ]
+     },
+     {
+      "step_title": "Iron double-thickness parts",
+      "duration_s": 5,
+      "cause_effect": "hot slide causes fabric smoothed",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 125.9,
+        "shoulder": 30,
+        "elbow": -20,
+        "wrist": 0,
+        "gripper": 1,
+        "note": "lift iron"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 90,
+        "shoulder": 28,
+        "elbow": -18,
+        "wrist": -15,
+        "gripper": 1,
+        "note": "press iron on ironing_board"
+       },
+       {
+        "t": 1,
+        "base_yaw": 85,
+        "shoulder": 30,
+        "elbow": -20,
+        "wrist": -15,
+        "gripper": 1,
+        "note": "slide iron on ironing_board"
+       }
+      ]
+     },
+     {
+      "step_title": "Move dress across workspace",
+      "duration_s": 4,
+      "cause_effect": "reposition causes new section on board",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 85,
+        "shoulder": 35,
+        "elbow": -15,
+        "wrist": 0,
+        "gripper": 0.5,
+        "note": "park iron on ironing_board"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 90,
+        "shoulder": 32,
+        "elbow": -22,
+        "wrist": 10,
+        "gripper": 1,
+        "note": "grasp ironing_board dress"
+       },
+       {
+        "t": 1,
+        "base_yaw": 95,
+        "shoulder": 30,
+        "elbow": -20,
+        "wrist": 0,
+        "gripper": 0.8,
+        "note": "pull dress on ironing_board"
+       }
+      ]
+     },
+     {
+      "step_title": "Iron pockets and finish",
+      "duration_s": 5,
+      "cause_effect": "press pockets causes smooth flat finish",
+      "keyframes": [
+       {
+        "t": 0,
+        "base_yaw": 125.9,
+        "shoulder": 28,
+        "elbow": -25,
+        "wrist": 0,
+        "gripper": 1,
+        "note": "regasp iron"
+       },
+       {
+        "t": 0.5,
+        "base_yaw": 90,
+        "shoulder": 27,
+        "elbow": -18,
+        "wrist": -15,
+        "gripper": 1,
+        "note": "press pockets on ironing_board"
+       },
+       {
+        "t": 1,
+        "base_yaw": 95,
+        "shoulder": 35,
+        "elbow": -15,
+        "wrist": 0,
+        "gripper": 1,
+        "note": "finish flat on ironing_board"
+       }
+      ]
+     }
+    ],
+    "safety": {
+     "max_tool_speed_mm_s": 200,
+     "workspace_mm": [
+      900,
+      600,
+      600
+     ],
+     "estop": "red button on mast",
+     "limits": [
+      "joint limits enforced",
+      "iron temp capped",
+      "mobile speed limited"
+     ]
+    }
+   },
+   "meta": {
+    "dropped_steps": 0,
+    "dropped_modules": 0,
+    "robot_present": true
+   }
+  }
+ },
+ "robot": {
+  "name": "dress_iron_bot",
+  "summary": "Mobile ironing robot presses dress on board",
+  "bench_mm": {
+   "w": 900.0,
+   "d": 600.0,
+   "h": 400
+  },
+  "objects": [
+   {
+    "name": "ironing_board",
+    "kind": "generic",
+    "position_mm": [
+     0.0,
+     100.0,
+     50.0
+    ],
+    "size_mm": [
+     500.0,
+     40.0,
+     160.0
+    ],
+    "color": "#88aacc"
+   },
+   {
+    "name": "iron",
+    "kind": "generic",
+    "position_mm": [
+     180.0,
+     40.0,
+     50.0
+    ],
+    "size_mm": [
+     120.0,
+     130.0,
+     60.0
+    ],
+    "color": "#dddddd"
+   },
+   {
+    "name": "rack",
+    "kind": "rack",
+    "position_mm": [
+     280.0,
+     150.0,
+     -50.0
+    ],
+    "size_mm": [
+     150.0,
+     300.0,
+     100.0
+    ],
+    "color": "#555555"
+   }
+  ],
+  "base_position_mm": [
+   0.0,
+   0.0,
+   -200.0
+  ],
+  "link_lengths_mm": [
+   250.0,
+   220.0,
+   80.0
+  ],
+  "joint_limits_deg": {
+   "base_yaw": [
+    -180.0,
+    180.0
+   ],
+   "shoulder": [
+    -10.0,
+    80.0
+   ],
+   "elbow": [
+    -120.0,
+    0.0
+   ],
+   "wrist": [
+    -90.0,
+    90.0
+   ]
+  },
+  "effector_type": "generic_gripper",
+  "effector_description": "heat-resistant gripper holds iron and fabric",
+  "parts": [
+   {
+    "name": "mobile_base",
+    "primitive": "box",
+    "size_mm": [
+     400.0,
+     100.0,
+     350.0
+    ],
+    "attach": "base",
+    "color": "#333333",
+    "material": "steel",
+    "mass_g": 8000.0
+   },
+   {
+    "name": "mast_left",
+    "primitive": "box",
+    "size_mm": [
+     60.0,
+     500.0,
+     60.0
+    ],
+    "attach": "base",
+    "color": "#888888",
+    "material": "aluminum",
+    "mass_g": 1200.0
+   },
+   {
+    "name": "mast_right",
+    "primitive": "box",
+    "size_mm": [
+     60.0,
+     500.0,
+     60.0
+    ],
+    "attach": "base",
+    "color": "#888888",
+    "material": "aluminum",
+    "mass_g": 1200.0
+   },
+   {
+    "name": "link1_arm",
+    "primitive": "box",
+    "size_mm": [
+     80.0,
+     250.0,
+     80.0
+    ],
+    "attach": "link1",
+    "color": "#ffcc00",
+    "material": "aluminum",
+    "mass_g": 1500.0
+   },
+   {
+    "name": "elbow_joint",
+    "primitive": "cylinder",
+    "size_mm": [
+     90.0,
+     90.0,
+     90.0
+    ],
+    "attach": "link2",
+    "color": "#cc0000",
+    "material": "steel",
+    "mass_g": 800.0
+   },
+   {
+    "name": "link2_arm",
+    "primitive": "box",
+    "size_mm": [
+     70.0,
+     220.0,
+     70.0
+    ],
+    "attach": "link2",
+    "color": "#ffcc00",
+    "material": "aluminum",
+    "mass_g": 1100.0
+   },
+   {
+    "name": "wrist_joint",
+    "primitive": "sphere",
+    "size_mm": [
+     60.0,
+     60.0,
+     60.0
+    ],
+    "attach": "link3",
+    "color": "#cc0000",
+    "material": "steel",
+    "mass_g": 400.0
+   },
+   {
+    "name": "link3_tool",
+    "primitive": "box",
+    "size_mm": [
+     50.0,
+     80.0,
+     50.0
+    ],
+    "attach": "link3",
+    "color": "#aaaaaa",
+    "material": "aluminum",
+    "mass_g": 500.0
+   },
+   {
+    "name": "gripper_fingers",
+    "primitive": "box",
+    "size_mm": [
+     100.0,
+     30.0,
+     60.0
+    ],
+    "attach": "effector",
+    "color": "#222222",
+    "material": "silicone",
+    "mass_g": 300.0
+   },
+   {
+    "name": "ironing_board_fixture",
+    "primitive": "box",
+    "size_mm": [
+     500.0,
+     40.0,
+     160.0
+    ],
+    "attach": "base",
+    "color": "#88aacc",
+    "material": "wood",
+    "mass_g": 3000.0
+   },
+   {
+    "name": "mobile base",
+    "primitive": "box",
+    "size_mm": [
+     320,
+     70,
+     320
+    ],
+    "attach": "base",
+    "color": "#5a646e",
+    "material": "aluminium + DC gear motors",
+    "mass_g": 2400
+   }
+  ],
+  "motions": [
+   {
+    "step_title": "Turn dress inside out",
+    "duration_s": 3.0,
+    "cause_effect": "dress becomes inside-out and held ready for boarding",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 63.4,
+      "shoulder": 35.0,
+      "elbow": -20.0,
+      "wrist": -10.0,
+      "gripper": 0,
+      "note": "reach dress_pile"
+     },
+     {
+      "t": 0.6,
+      "base_yaw": 63.4,
+      "shoulder": 30.0,
+      "elbow": -25.0,
+      "wrist": 20.0,
+      "gripper": 1,
+      "note": "grasp dress_pile twist"
+     },
+     {
+      "t": 1,
+      "base_yaw": 63.4,
+      "shoulder": 40.0,
+      "elbow": -15.0,
+      "wrist": -10.0,
+      "gripper": 1,
+      "note": "lift dress_pile inside-out"
+     }
+    ]
+   },
+   {
+    "step_title": "Insert dress onto ironing board",
+    "duration_s": 4.0,
+    "cause_effect": "dress is fitted onto board for pressing",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 125.75388725443676,
+      "shoulder": 72.06173581085156,
+      "elbow": -55.033122342963175,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "carry from dress_pile"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 151.82140989004085,
+      "shoulder": 74.89132404851335,
+      "elbow": -29.08922866232959,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "place onto ironing_board"
+     },
+     {
+      "t": 1,
+      "base_yaw": 90.0,
+      "shoulder": 80.0,
+      "elbow": -87.22884518597756,
+      "wrist": -75.63740454616043,
+      "gripper": 0.3,
+      "note": "smooth on ironing_board"
+     }
+    ]
+   },
+   {
+    "step_title": "Pick up iron",
+    "duration_s": 2.5,
+    "cause_effect": "iron is held in hand over the dress",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 90.0,
+      "shoulder": 80.0,
+      "elbow": -81.73687576492162,
+      "wrist": -80.86808354267531,
+      "gripper": 0.3,
+      "note": "leave ironing_board"
+     },
+     {
+      "t": 0.6,
+      "base_yaw": 125.75388725443676,
+      "shoulder": 74.3596356603153,
+      "elbow": -73.17955944708315,
+      "wrist": -76.18007621323214,
+      "gripper": 0,
+      "note": "reach iron"
+     },
+     {
+      "t": 1,
+      "base_yaw": 125.75388725443676,
+      "shoulder": 73.37124253682484,
+      "elbow": -62.17184174311898,
+      "wrist": -86.19940079370585,
+      "gripper": 1,
+      "note": "grasp iron"
+     }
+    ]
+   },
+   {
+    "step_title": "Iron double-thickness parts",
+    "duration_s": 5.0,
+    "cause_effect": "fabric is smoothed under the iron",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 125.75388725443676,
+      "shoulder": 72.06173581085156,
+      "elbow": -55.033122342963175,
+      "wrist": -90.0,
+      "gripper": 1,
+      "note": "lift iron"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 90.0,
+      "shoulder": 80.0,
+      "elbow": -96.25301990570274,
+      "wrist": -65.99423251425817,
+      "gripper": 1,
+      "note": "press iron on ironing_board"
+     },
+     {
+      "t": 1,
+      "base_yaw": 90.0,
+      "shoulder": 80.0,
+      "elbow": -87.22884518597756,
+      "wrist": -75.63740454616043,
+      "gripper": 1,
+      "note": "slide iron on ironing_board"
+     }
+    ]
+   },
+   {
+    "step_title": "Move dress across workspace",
+    "duration_s": 4.0,
+    "cause_effect": "new section of dress is positioned on board and debris/fabric shifts",
+    "keyframes": [
+     {
+      "t": 0.0,
+      "base_yaw": 90.0,
+      "shoulder": 80.0,
+      "elbow": -92.16543093361557,
+      "wrist": -51.096040537751264,
+      "gripper": 1.0,
+      "note": "lift tool clear of the surface"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 90.0,
+      "shoulder": 80.0,
+      "elbow": -112.16543093361557,
+      "wrist": -51.096040537751264,
+      "gripper": 1.0,
+      "note": "base repositioning to the next patch"
+     },
+     {
+      "t": 1.0,
+      "base_yaw": 90.0,
+      "shoulder": 80.0,
+      "elbow": -97.16543093361557,
+      "wrist": -51.096040537751264,
+      "gripper": 1.0,
+      "note": "arrived at fresh patch"
+     }
+    ]
+   },
+   {
+    "step_title": "Iron pockets and finish",
+    "duration_s": 5.0,
+    "cause_effect": "pockets and dress become smooth and lie flat on board",
+    "keyframes": [
+     {
+      "t": 0,
+      "base_yaw": 72.25532837494306,
+      "shoulder": 80.0,
+      "elbow": -69.27427844064532,
+      "wrist": -89.1825098303243,
+      "gripper": 1,
+      "note": "regasp iron"
+     },
+     {
+      "t": 0.5,
+      "base_yaw": 43.87669728592458,
+      "shoulder": 61.308026501582454,
+      "elbow": -62.35745507751504,
+      "wrist": -73.9505714240674,
+      "gripper": 1,
+      "note": "press pockets on ironing_board"
+     },
+     {
+      "t": 1,
+      "base_yaw": 43.87669728592458,
+      "shoulder": 60.60589228620233,
+      "elbow": -51.59470909312113,
+      "wrist": -84.0111831930812,
+      "gripper": 1,
+      "note": "finish flat on ironing_board"
+     }
+    ]
+   }
+  ],
+  "safety": {
+   "max_tool_speed_mm_s": 200.0,
+   "workspace_mm": [
+    900.0,
+    600.0,
+    600.0
+   ],
+   "estop": "red button on mast",
+   "limits": [
+    "joint limits enforced",
+    "iron temp capped",
+    "mobile speed limited"
+   ]
+  },
+  "source": "muse",
+  "mobile_base": {
+   "type": "wheeled mobile base",
+   "travel_mm": 260,
+   "patches": 3,
+   "source": "app-added from translate evidence in the analysis"
+  }
+ },
+ "rating": 7.8,
+ "rating_notes": [
+  "Hot iron and mains electricity hazards not listed in blueprint hazards",
+  "Blueprint omits hazard accounting and does not mark materials handling for black dress"
+ ],
+ "blueprint_html": "",
+ "exports": {
+  "render": {
+   "method": "qtquick3d",
+   "gif": "action.gif",
+   "gif_bytes": 664316,
+   "frames": 30,
+   "note": "Rendered by Mimforge's QtQuick3D simulation (the same scene and motion path as the in-app 3D view) from this project's robot spec.",
+   "total_duration_s": 23.5,
+   "stills": [
+    {
+     "title": "Turn dress inside out",
+     "cause_effect": "dress becomes inside-out and held ready for boarding",
+     "t": 1.14,
+     "step_index": 0,
+     "moment": 1,
+     "caption": "Holding the ironing board",
+     "file": "still-00.jpg",
+     "bytes": 27408
+    },
+    {
+     "title": "Turn dress inside out",
+     "cause_effect": "dress becomes inside-out and held ready for boarding",
+     "t": 1.74,
+     "step_index": 0,
+     "moment": 2,
+     "caption": "Holding the ironing board",
+     "file": "still-01.jpg",
+     "bytes": 27424
+    },
+    {
+     "title": "Turn dress inside out",
+     "cause_effect": "dress becomes inside-out and held ready for boarding",
+     "t": 2.28,
+     "step_index": 0,
+     "moment": 3,
+     "caption": "Holding the ironing board",
+     "file": "still-02.jpg",
+     "bytes": 27493
+    },
+    {
+     "title": "Insert dress onto ironing board",
+     "cause_effect": "dress is fitted onto board for pressing",
+     "t": 4.52,
+     "step_index": 1,
+     "moment": 1,
+     "caption": "Placing the iron in the rack",
+     "file": "still-03.jpg",
+     "bytes": 26856
+    },
+    {
+     "title": "Insert dress onto ironing board",
+     "cause_effect": "dress is fitted onto board for pressing",
+     "t": 5.32,
+     "step_index": 1,
+     "moment": 2,
+     "caption": "Placing the iron in the rack",
+     "file": "still-04.jpg",
+     "bytes": 26397
+    },
+    {
+     "title": "Insert dress onto ironing board",
+     "cause_effect": "dress is fitted onto board for pressing",
+     "t": 6.04,
+     "step_index": 1,
+     "moment": 3,
+     "caption": "Placing the iron in the rack",
+     "file": "still-05.jpg",
+     "bytes": 25195
+    },
+    {
+     "title": "Pick up iron",
+     "cause_effect": "iron is held in hand over the dress",
+     "t": 7.95,
+     "step_index": 2,
+     "moment": 1,
+     "caption": "Pick up iron",
+     "file": "still-06.jpg",
+     "bytes": 23504
+    },
+    {
+     "title": "Pick up iron",
+     "cause_effect": "iron is held in hand over the dress",
+     "t": 8.45,
+     "step_index": 2,
+     "moment": 2,
+     "caption": "Pick up iron",
+     "file": "still-07.jpg",
+     "bytes": 23926
+    },
+    {
+     "title": "Pick up iron",
+     "cause_effect": "iron is held in hand over the dress",
+     "t": 8.9,
+     "step_index": 2,
+     "moment": 3,
+     "caption": "Pick up iron",
+     "file": "still-08.jpg",
+     "bytes": 23995
+    },
+    {
+     "title": "Iron double-thickness parts",
+     "cause_effect": "fabric is smoothed under the iron",
+     "t": 11.4,
+     "step_index": 3,
+     "moment": 1,
+     "caption": "Holding the iron",
+     "file": "still-09.jpg",
+     "bytes": 25432
+    },
+    {
+     "title": "Iron double-thickness parts",
+     "cause_effect": "fabric is smoothed under the iron",
+     "t": 12.4,
+     "step_index": 3,
+     "moment": 2,
+     "caption": "Holding the iron",
+     "file": "still-10.jpg",
+     "bytes": 25623
+    },
+    {
+     "title": "Iron double-thickness parts",
+     "cause_effect": "fabric is smoothed under the iron",
+     "t": 13.3,
+     "step_index": 3,
+     "moment": 3,
+     "caption": "Holding the iron",
+     "file": "still-11.jpg",
+     "bytes": 25640
+    },
+    {
+     "title": "Move dress across workspace",
+     "cause_effect": "new section of dress is positioned on board and debris/fabric shifts",
+     "t": 16.02,
+     "step_index": 4,
+     "moment": 1,
+     "caption": "Moving to the next patch \u2014 base repositioning",
+     "file": "still-12.jpg",
+     "bytes": 26945
+    },
+    {
+     "title": "Move dress across workspace",
+     "cause_effect": "new section of dress is positioned on board and debris/fabric shifts",
+     "t": 16.82,
+     "step_index": 4,
+     "moment": 2,
+     "caption": "Moving to the next patch \u2014 base repositioning",
+     "file": "still-13.jpg",
+     "bytes": 26625
+    },
+    {
+     "title": "Move dress across workspace",
+     "cause_effect": "new section of dress is positioned on board and debris/fabric shifts",
+     "t": 17.54,
+     "step_index": 4,
+     "moment": 3,
+     "caption": "Moving to the next patch \u2014 base repositioning",
+     "file": "still-14.jpg",
+     "bytes": 27415
+    },
+    {
+     "title": "Iron pockets and finish",
+     "cause_effect": "pockets and dress become smooth and lie flat on board",
+     "t": 20.4,
+     "step_index": 5,
+     "moment": 1,
+     "caption": "Iron pockets and finish",
+     "file": "still-15.jpg",
+     "bytes": 26806
+    },
+    {
+     "title": "Iron pockets and finish",
+     "cause_effect": "pockets and dress become smooth and lie flat on board",
+     "t": 21.4,
+     "step_index": 5,
+     "moment": 2,
+     "caption": "Iron pockets and finish",
+     "file": "still-16.jpg",
+     "bytes": 26663
+    },
+    {
+     "title": "Iron pockets and finish",
+     "cause_effect": "pockets and dress become smooth and lie flat on board",
+     "t": 22.3,
+     "step_index": 5,
+     "moment": 3,
+     "caption": "Iron pockets and finish",
+     "file": "still-17.jpg",
+     "bytes": 26690
+    }
+   ]
+  },
+  "blueprint": "/home/hatch/workspace/mimforge-audit/v2-proof/ironing-lib1/exports/blueprint.html",
+  "qnx_package": "/home/hatch/workspace/mimforge-audit/v2-proof/ironing-lib1/exports/qnx-package",
+  "qnx_host_check": {
+   "ok": true,
+   "stage": "run",
+   "output": "robot_task: steps=6 keyframes=18 validate=0\nROBOT_TASK OK"
+  },
+  "source_video": "ironing-task.mp4",
+  "source_run": "ironing-lib1"
+ },
+ "id": "3979f4aa0675",
+ "created_at": 1797292652.7926133,
+ "updated_at": 1797292807.519565
+}

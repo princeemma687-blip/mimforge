@@ -1,0 +1,101 @@
+{
+ "run_id": "20261214-235731",
+ "video": "/home/hatch/workspace/your_files/mimforge-test-videos/ironing-task.mp4",
+ "video_sha256": "c47190d90b3c142b06dbffd4161edf0b23c3722196666b2eaa10c57695daa0ff",
+ "project_id": "3979f4aa0675",
+ "project_title": "Ironing Practical",
+ "task_name": "Ironing a dress",
+ "steps": [
+  {
+   "title": "Turn dress inside out",
+   "effect": "dress becomes inside-out and held ready for boarding",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Insert dress onto ironing board",
+   "effect": "dress is fitted onto board for pressing",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Pick up iron",
+   "effect": "iron is held in hand over the dress",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Iron double-thickness parts",
+   "effect": "fabric is smoothed under the iron",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Move dress across workspace",
+   "effect": "new section of dress is positioned on board and debris/fabric shifts",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Iron pockets and finish",
+   "effect": "pockets and dress become smooth and lie flat on board",
+   "label": "recovered from video"
+  }
+ ],
+ "robot_name": "dress_iron_bot",
+ "robot_source": "muse",
+ "rating": 7.8,
+ "rating_notes": [
+  "Hot iron and mains electricity hazards not listed in blueprint hazards",
+  "Blueprint omits hazard accounting and does not mark materials handling for black dress"
+ ],
+ "fitted_candidates": [],
+ "qnx_host_check": {
+  "ok": true,
+  "stage": "run",
+  "output": "robot_task: steps=6 keyframes=18 validate=0\nROBOT_TASK OK"
+ },
+ "timings_s": {
+  "analyse_s": 27.1,
+  "build_s": 127.0,
+  "export_s": 0.6
+ },
+ "total_s": 156.3,
+ "station_calls": [
+  {
+   "ts": "2026-12-14T23:57:59+0000",
+   "event": "station_call",
+   "route": "/ai/analyse-video",
+   "status": 200,
+   "latency_s": 23.78,
+   "request": "frames=12 duration_s=58.02",
+   "response_sha256_16": "36968d00040daa00",
+   "response_excerpt": "{\"apparatus\": [{\"name\": \"ironing board\", \"quantity\": 1, \"notes\": \"white padded board used to support dress\"}, {\"name\": \"electric steam iron\", \"quantity\": 1, \"notes\": \"white and blue iron seen on board and in hand\"}, {\"name\": \"clothes rack with hangers\", \"quantity\": 1, \"notes\": \"background rack holding garments\"}], \"materials\": [{\"name\": \"black dress\", \"notes\": \"turned inside out and ironed on boar"
+  },
+  {
+   "ts": "2026-12-14T23:58:51+0000",
+   "event": "station_call",
+   "route": "/ai/design",
+   "status": 0,
+   "latency_s": 51.46,
+   "request": "steps=6",
+   "response_sha256_16": "e07a767ef83a98d7",
+   "response_excerpt": "{\"error\": \"Remote end closed connection without response\"}"
+  },
+  {
+   "ts": "2026-12-14T23:59:18+0000",
+   "event": "station_call",
+   "route": "/ai/design",
+   "status": 200,
+   "latency_s": 24.55,
+   "request": "steps=6",
+   "response_sha256_16": "6017c1770f2188bf",
+   "response_excerpt": "{\"modules\": [\"foot_left\", \"foot_right\", \"carriage\", \"upright_left\", \"upright_right\", \"pivot\", \"sensor_bracket\", \"controller\", \"emergency_stop\"], \"end_effector\": \"two_prong_gripper\", \"dimensions_mm\": {\"bench_w\": 900, \"board_l\": 600, \"iron_h\": 140}, \"script_steps\": [{\"title\": \"Turn dress inside out\", \"action\": \"rotate\", \"detail\": \"Grasp dress and rotate inside out\"}, {\"title\": \"Insert dress onto iro"
+  },
+  {
+   "ts": "2026-12-14T23:59:28+0000",
+   "event": "station_call",
+   "route": "/ai/rate-blueprint",
+   "status": 200,
+   "latency_s": 9.69,
+   "request": "round=1",
+   "response_sha256_16": "8d68de3331d651e9",
+   "response_excerpt": "{\"rating\": {\"overall\": 7.8, \"dimension_scores\": {\"step_fidelity\": 9, \"cause_effect\": 8, \"readings\": 10, \"apparatus\": 8, \"hazards\": 3, \"design_fit\": 8, \"completeness\": 6}, \"dimension_notes\": {\"step_fidelity\": \"6 blueprint steps match structured sequence and on-screen captions in frames t=2.4s, t=12.08s, t=21.76s, t=45.91s with correct order, no missing evidenced step.\", \"cause_effect\": \"Each step s"
+  }
+ ]
+}

@@ -1,0 +1,76 @@
+{
+ "run_id": "20261215-000010",
+ "video": "/home/hatch/workspace/your_files/mimforge-test-videos/hammer-uhd.mp4",
+ "video_sha256": "908877e6c56bedae5bcbaa91e0f69e0b6d0d2e4ef520920dc263ee84fd7b7632",
+ "project_id": "e8f40774a95f",
+ "project_title": "Hammering a Nail Practical",
+ "task_name": "Hammering a nail into wood",
+ "steps": [
+  {
+   "title": "Grasp hammer",
+   "effect": "hammer is held above workpiece",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Hold workpiece",
+   "effect": "plank remains in position on work surface",
+   "label": "recovered from video"
+  },
+  {
+   "title": "Hammer nail into wood",
+   "effect": "nail is driven progressively into the wood",
+   "label": "recovered from video"
+  }
+ ],
+ "robot_name": "NailHammer Bot",
+ "robot_source": "muse",
+ "rating": 8.3,
+ "rating_notes": [
+  "Protective gloves visible in all frames and work surface/table not listed as apparatus/materials; work_mat object in draft has no frame referent",
+  "No hazard recorded for hammer strike to hand / flying nail despite close hand proximity during strikes"
+ ],
+ "fitted_candidates": [],
+ "qnx_host_check": {
+  "ok": true,
+  "stage": "run",
+  "output": "robot_task: steps=3 keyframes=9 validate=0\nROBOT_TASK OK"
+ },
+ "timings_s": {
+  "analyse_s": 38.7,
+  "build_s": 60.0,
+  "export_s": 0.4
+ },
+ "total_s": 100.6,
+ "station_calls": [
+  {
+   "ts": "2026-12-15T00:00:50+0000",
+   "event": "station_call",
+   "route": "/ai/analyse-video",
+   "status": 200,
+   "latency_s": 6.5,
+   "request": "frames=12 duration_s=12.88",
+   "response_sha256_16": "4ef1aa8c891cb542",
+   "response_excerpt": "{\"apparatus\": [{\"name\": \"hammer\", \"quantity\": 1, \"notes\": \"claw / joiners hammer held in gloved hand\"}], \"materials\": [{\"name\": \"wooden plank\", \"notes\": \"light-coloured planks stacked on work surface, one with marked line\"}, {\"name\": \"nails\", \"notes\": \"two nails partly inserted in top plank\"}], \"hazards\": [], \"actions\": [{\"t_seconds\": 0.52, \"label\": \"grasp\"}, {\"t_seconds\": 1.6, \"label\": \"hold\"}, {"
+  },
+  {
+   "ts": "2026-12-15T00:01:06+0000",
+   "event": "station_call",
+   "route": "/ai/design",
+   "status": 200,
+   "latency_s": 15.86,
+   "request": "steps=3",
+   "response_sha256_16": "2a0a9f72d4c4f7e3",
+   "response_excerpt": "{\"modules\": [\"upright_left\", \"upright_right\", \"carriage\", \"pivot\", \"release\", \"controller\", \"emergency_stop\"], \"end_effector\": \"two_prong_gripper\", \"dimensions_mm\": {\"bench_w\": 800, \"reach_mm\": 430, \"hammer_len_mm\": 300}, \"script_steps\": [{\"title\": \"Grasp hammer\", \"action\": \"grasp\", \"detail\": \"Grasp hammer handle and lift over nail\"}, {\"title\": \"Hold workpiece\", \"action\": \"hold\", \"detail\": \"Hold w"
+  },
+  {
+   "ts": "2026-12-15T00:01:18+0000",
+   "event": "station_call",
+   "route": "/ai/rate-blueprint",
+   "status": 200,
+   "latency_s": 11.6,
+   "request": "round=1",
+   "response_sha256_16": "e9e673561bfaccc9",
+   "response_excerpt": "{\"rating\": {\"overall\": 8.3, \"dimension_scores\": {\"step_fidelity\": 9, \"cause_effect\": 9, \"readings\": 10, \"apparatus\": 7, \"hazards\": 5, \"design_fit\": 8, \"completeness\": 8}, \"dimension_notes\": {\"step_fidelity\": \"3 steps match structured procedure in order and content, no invented or missing steps, consistent with frames t=0.52s to t=12.32s.\", \"cause_effect\": \"Each effect has direct visible referent: "
+  }
+ ]
+}
